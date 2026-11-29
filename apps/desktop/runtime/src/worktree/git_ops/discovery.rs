@@ -5,6 +5,27 @@ pub(super) fn current_branch(project_path: &str) -> Option<String> {
         .and_then(current_branch_from_repo)
 }
 
+/// Display the checked-out branch or the detached commit, rather than treating
+/// a detached HEAD as a missing branch. Keep this separate from current_branch,
+/// whose callers need an actual branch name for Git operations.
+pub(super) fn current_worktree_branch_label(project_path: &str) -> Option<String> {
+    let repo = crate::git::discover_repository(project_path).ok()?;
+    current_branch_from_repo(&repo).or_else(|| {
+        repo.head_detached().ok().filter(|detached| *detached)?;
+        Some(detached_branch_label(
+            &head_oid_from_repo(&repo).unwrap_or_default(),
+        ))
+    })
+}
+
+pub(super) fn detached_branch_label(head: &str) -> String {
+    if head.trim().is_empty() {
+        "detached HEAD".to_string()
+    } else {
+        format!("detached {}", short_hash(head))
+    }
+}
+
 pub(super) fn repository_root(project_path: &str) -> Option<String> {
     crate::git::discover_repository(project_path)
         .ok()
@@ -13,7 +34,8 @@ pub(super) fn repository_root(project_path: &str) -> Option<String> {
 
 pub(super) fn list_git_worktrees(root_path: &str) -> Result<Vec<GitWorktreeEntry>, String> {
     let mut entries = Vec::new();
-    let repo = crate::git::discover_repository(root_path).map_err(|error| error.message().to_string())?;
+    let repo =
+        crate::git::discover_repository(root_path).map_err(|error| error.message().to_string())?;
     let names = repo
         .worktrees()
         .map_err(|error| error.message().to_string())?;
@@ -59,13 +81,15 @@ pub(super) fn commit_hash(root_path: &str, ref_name: &str) -> Option<String> {
     if ref_name.is_empty() {
         return None;
     }
-    crate::git::discover_repository(root_path).ok().and_then(|repo| {
-        repo.revparse_single(ref_name)
-            .ok()?
-            .peel_to_commit()
-            .ok()
-            .map(|commit| commit.id().to_string())
-    })
+    crate::git::discover_repository(root_path)
+        .ok()
+        .and_then(|repo| {
+            repo.revparse_single(ref_name)
+                .ok()?
+                .peel_to_commit()
+                .ok()
+                .map(|commit| commit.id().to_string())
+        })
 }
 
 pub(super) fn current_branch_from_repo(repo: &GitRepository) -> Option<String> {

@@ -1186,7 +1186,7 @@ fn worktree_row_title(worktree: &WorktreeInfo, no_branch: &str) -> String {
         return no_branch.to_string();
     }
 
-    if worktree.is_default {
+    if worktree.is_default || branch.starts_with("detached ") {
         return branch.to_string();
     }
 
@@ -1236,6 +1236,25 @@ mod tests {
         assert_eq!(
             worktree_row_title(&worktree("Draft", "uninitialized", false), "No Branch"),
             "No Branch"
+        );
+    }
+
+    #[test]
+    fn worktree_row_title_prefers_detached_head_to_stale_name() {
+        assert_eq!(
+            worktree_row_title(&worktree("main", "detached 5b272cc", false), "No Branch"),
+            "detached 5b272cc"
+        );
+        assert_eq!(
+            worktree_row_title(
+                &worktree("detached 5b272cc", "detached 01478cd", false),
+                "No Branch"
+            ),
+            "detached 01478cd"
+        );
+        assert_eq!(
+            worktree_row_title(&worktree("main", "detached 01478cd", true), "No Branch"),
+            "detached 01478cd"
         );
     }
 

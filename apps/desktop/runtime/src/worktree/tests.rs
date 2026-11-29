@@ -543,6 +543,93 @@ fn tauri_snapshot_reports_non_git_repository_without_failing() {
 }
 
 #[test]
+fn detached_default_worktree_reports_commit_instead_of_main() {
+    let repo = temp_dir("worktree-detached-default");
+    create_repo_with_commit(&repo);
+    let git = super::GitRepository::open(&repo).expect("open repo");
+    let head = git.head().expect("head").target().expect("commit");
+    git.set_head_detached(head).expect("detach head");
+    let expected = format!("detached {}", &head.to_string()[..7]);
+    drop(git);
+    let support_dir = temp_dir("worktree-detached-default-support");
+    let service = WorktreeService::new(support_dir.clone());
+    let path = repo.to_str().expect("repo path");
+
+    let initial = service.state_summary(Some("project"), Some(path));
+    assert_eq!(initial.worktrees[0].branch, expected);
+    assert_eq!(initial.worktrees[0].name, expected);
+    let snapshot = service.snapshot("project".to_string(), path.to_string());
+    assert_eq!(snapshot.worktrees[0].branch, expected);
+    let synced = service.sync_from_git("project", path).expect("sync");
+    assert_eq!(synced.worktrees[0].branch, expected);
+    assert_eq!(
+        service.state_summary(Some("project"), Some(path)).worktrees[0].branch,
+        expected
+    );
+
+    fs::remove_dir_all(repo).ok();
+    fs::remove_dir_all(support_dir).ok();
+}
+
+#[test]
+fn detached_linked_worktree_reports_actual_commit_even_after_branch_checkout() {
+    let repo = temp_dir("worktree-detached-linked");
+    create_repo_with_commit(&repo);
+    let path = repo.to_str().expect("repo path");
+    let original_branch = super::git_ops::current_branch(path).expect("original branch");
+    let support_dir = temp_dir("worktree-detached-linked-support");
+    let service = WorktreeService::new(support_dir.clone());
+    let created = service
+        .create_from_request(WorktreeCreateRequest {
+            project_id: "project".to_string(),
+            project_path: path.to_string(),
+            base_branch: None,
+            branch_name: "temporary".to_string(),
+            task_title: None,
+        })
+        .expect("create linked worktree");
+    let linked = created
+        .worktrees
+        .iter()
+        .find(|worktree| !worktree.is_default)
+        .expect("linked worktree");
+    let git = super::GitRepository::open(&linked.path).expect("open linked repo");
+    let head = git.head().expect("head").target().expect("commit");
+    git.set_head_detached(head).expect("detach linked head");
+    let expected = format!("detached {}", &head.to_string()[..7]);
+    drop(git);
+
+    let synced = service
+        .sync_from_git("project", path)
+        .expect("sync detached worktree");
+    assert_eq!(
+        synced
+            .worktrees
+            .iter()
+            .find(|worktree| worktree.is_default)
+            .unwrap()
+            .branch,
+        original_branch
+    );
+    assert_eq!(
+        synced
+            .worktrees
+            .iter()
+            .find(|worktree| worktree.id == linked.id)
+            .unwrap()
+            .branch,
+        expected
+    );
+    // A linked worktree can itself be opened as a project. In that case it is
+    // the default row, but still has a detached HEAD.
+    let opened = service.snapshot("linked-project".to_string(), linked.path.clone());
+    assert_eq!(opened.worktrees[0].branch, expected);
+
+    fs::remove_dir_all(repo).ok();
+    fs::remove_dir_all(support_dir).ok();
+}
+
+#[test]
 fn tauri_create_request_uses_requested_branch_and_task_title() {
     let repo = temp_dir("worktree-tauri-create");
     create_repo_with_commit(&repo);

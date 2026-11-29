@@ -1,8 +1,8 @@
 use serde::{Deserialize, Serialize};
 
 use super::git_ops::{
-    commit_hash, current_branch, list_git_worktrees, normalize_path, repository_root, short_hash,
-    worktree_display_name, worktree_uuid,
+    commit_hash, current_branch, current_worktree_branch_label, detached_branch_label,
+    list_git_worktrees, normalize_path, repository_root, worktree_display_name, worktree_uuid,
 };
 
 #[derive(Clone, Debug)]
@@ -46,12 +46,14 @@ pub(super) fn scan_git_worktrees(
 ) -> Result<ScannedWorktreeSnapshot, String> {
     let root_path = repository_root(project_path).unwrap_or_else(|| normalize_path(project_path));
     let default_branch = current_branch(&root_path).unwrap_or_else(|| "main".to_string());
+    let default_label =
+        current_worktree_branch_label(&root_path).unwrap_or_else(|| default_branch.clone());
     let now = super::git_ops::now_seconds();
     let mut worktrees = vec![ScannedWorktree {
         id: project_id.to_string(),
         project_id: project_id.to_string(),
-        name: default_branch.clone(),
-        branch: default_branch.clone(),
+        name: default_label.clone(),
+        branch: default_label,
         path: root_path.clone(),
         status: "todo".to_string(),
         is_default: true,
@@ -66,11 +68,7 @@ pub(super) fn scan_git_worktrees(
             continue;
         }
         let branch = if entry.branch.trim().is_empty() {
-            if entry.detached && !entry.head.trim().is_empty() {
-                format!("detached {}", short_hash(&entry.head))
-            } else {
-                "detached HEAD".to_string()
-            }
+            detached_branch_label(if entry.detached { &entry.head } else { "" })
         } else {
             entry.branch
         };

@@ -2,7 +2,8 @@ impl WorktreeService {
     pub fn snapshot(&self, project_id: String, project_path: String) -> WorktreeSnapshot {
         let root_path =
             repository_root(&project_path).unwrap_or_else(|| normalize_path(&project_path));
-        let default_branch = current_branch(&root_path).unwrap_or_else(|| "main".to_string());
+        let default_branch =
+            current_worktree_branch_label(&root_path).unwrap_or_else(|| "main".to_string());
         match scan_git_worktrees(&project_id, &project_path) {
             Ok(scanned) => self.snapshot_from_scanned(project_id, scanned, None),
             Err(error) => {

@@ -232,8 +232,8 @@
     },
     {
       "id": "7cd638d9-f35c-44f7-9652-61e8333f0702",
-      "observedAt": "2026-11-24T09:21:55Z",
-      "hash": "519fcb945b284aa90dd14ce4bdab99693777814c3682892192a1db34bd8d32f4",
+      "observedAt": "2026-11-29T14:30:55Z",
+      "hash": "1998abeb72fc7c6b6c51e917ce7b32729d5083b89810d82a4ceec5d8b806d494",
       "claim": "Declared dependencies or calls: Uses workspace services",
       "kind": "source-code",
       "location": {
@@ -242,8 +242,8 @@
     },
     {
       "id": "9d28ab23-9257-45a6-bfbb-b4756c01533c",
-      "observedAt": "2026-11-24T09:21:55Z",
-      "hash": "fa3e4fa66a4c99f6c46b09c1a8ae6c0effb312b7880e3550ec069a1d2dc862d9",
+      "observedAt": "2026-11-29T14:30:55Z",
+      "hash": "0f55fec69624f6102f5466aaa4a2214cd51de17fa1f3dd24bbabf0e28cf85898",
       "claim": "Declared dependencies or calls: Uses runtime domain rules",
       "kind": "source-code",
       "location": {
@@ -252,8 +252,8 @@
     },
     {
       "id": "32503d30-a00d-4574-b21c-78eea1a34d4a",
-      "observedAt": "2026-11-24T09:21:55Z",
-      "hash": "45d585c6b832d907aadf4afb4757ed3b05043d5a5f4a6201211f8ea9872b0b27",
+      "observedAt": "2026-11-29T14:30:55Z",
+      "hash": "d816c0ad36abc96b3a4c03ccb05788f3546ad339709f0208f80ab3cb70df114d",
       "claim": "Declared dependencies or calls: Uses shared memory engine",
       "kind": "source-code",
       "location": {

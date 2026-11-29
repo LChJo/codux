@@ -314,6 +314,11 @@ fn default_project_worktree(
     include_git_stats: bool,
     hosted_path: bool,
 ) -> WorktreeInfo {
+    let branch = if hosted_path {
+        "main".to_string()
+    } else {
+        current_worktree_branch_label(project_path).unwrap_or_else(|| "main".to_string())
+    };
     WorktreeInfo {
         git_summary: if include_git_stats {
             // Counts only; the summary() caller backfills the exact full
@@ -324,12 +329,8 @@ fn default_project_worktree(
         },
         id: project_id.to_string(),
         project_id: project_id.to_string(),
-        name: "main".to_string(),
-        branch: if include_git_stats {
-            current_branch(project_path).unwrap_or_else(|| "main".to_string())
-        } else {
-            "main".to_string()
-        },
+        name: branch.clone(),
+        branch,
         path: project_path.to_string(),
         status: "todo".to_string(),
         is_default: true,
