@@ -7,6 +7,14 @@ on:
         description: Existing release tag on main
         required: true
         type: string
+      architecture:
+        description: Desktop and Agent architectures to recover
+        type: choice
+        default: all
+        options:
+          - all
+          - aarch64
+          - x86_64
       arm_runner:
         description: Runner for Apple Silicon artifacts
         type: choice
@@ -43,17 +51,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - id: macos-aarch64
-            os: ${{ inputs.arm_runner }}
-            target: aarch64-apple-darwin
-          - id: macos-x86_64
-            os: ${{ inputs.intel_runner }}
-            target: x86_64-apple-darwin
-    runs-on: ${{ matrix.os }}
+        arch: ${{ fromJSON(inputs.architecture == 'all' && '["aarch64","x86_64"]' || format('["{0}"]', inputs.architecture)) }}
+    runs-on: ${{ matrix.arch == 'aarch64' && inputs.arm_runner || inputs.intel_runner }}
     env:
       SOURCE_TAG: ${{ inputs.tag }}
-      CARGO_BUILD_TARGET: ${{ matrix.target }}
+      CARGO_BUILD_TARGET: ${{ format('{0}-apple-darwin', matrix.arch) }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -72,7 +74,7 @@ jobs:
           node-version: 22
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: ${{ format('{0}-apple-darwin', matrix.arch) }}
       - name: Build desktop and agent from the tagged source
         shell: bash
         run: |
@@ -81,7 +83,7 @@ jobs:
       - name: Package desktop
         shell: bash
         env:
-          RELEASE_BUILD_ID: desktop-${{ matrix.id }}
+          RELEASE_BUILD_ID: desktop-macos-${{ matrix.arch }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
@@ -93,15 +95,15 @@ jobs:
           node apps/desktop/scripts/release/package-gpui.mjs
       - name: Package agent
         env:
-          RELEASE_BUILD_ID: agent-${{ matrix.id }}
+          RELEASE_BUILD_ID: agent-macos-${{ matrix.arch }}
         run: node apps/agent/scripts/release/package-agent.mjs
       - uses: actions/upload-artifact@v4
         with:
-          name: desktop-${{ matrix.id }}
-          path: release-artifacts/desktop-${{ matrix.id }}/*
+          name: desktop-macos-${{ matrix.arch }}
+          path: release-artifacts/desktop-macos-${{ matrix.arch }}/*
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
-          name: agent-${{ matrix.id }}
-          path: release-artifacts/agent-${{ matrix.id }}/*
+          name: agent-macos-${{ matrix.arch }}
+          path: release-artifacts/agent-macos-${{ matrix.arch }}/*
           if-no-files-found: error
