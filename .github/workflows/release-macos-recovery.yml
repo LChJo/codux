@@ -1,0 +1,107 @@
+name: Release macOS Recovery
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag on main
+        required: true
+        type: string
+      arm_runner:
+        description: Runner for Apple Silicon artifacts
+        type: choice
+        default: macos-15
+        options:
+          - macos-15
+          - macos-26
+          - macos-26-intel
+          - macos-15-intel
+      intel_runner:
+        description: Runner for Intel artifacts
+        type: choice
+        default: macos-26-intel
+        options:
+          - macos-26-intel
+          - macos-15-intel
+          - macos-26
+          - macos-15
+
+permissions:
+  contents: read
+
+env:
+  MACOSX_DEPLOYMENT_TARGET: "14.0"
+  CMAKE_OSX_DEPLOYMENT_TARGET: "14.0"
+  RELEASE_ALLOW_UNSIGNED: "true"
+  MACOS_ADHOC_SIGN: "true"
+  RELEASE_WRITE_SHA256: "true"
+  CODUX_UPDATER_PUBLIC_KEY: ${{ vars.CODUX_UPDATER_PUBLIC_KEY }}
+
+jobs:
+  macos:
+    if: github.repository == 'LChJo/codux'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - id: macos-aarch64
+            os: ${{ inputs.arm_runner }}
+            target: aarch64-apple-darwin
+          - id: macos-x86_64
+            os: ${{ inputs.intel_runner }}
+            target: x86_64-apple-darwin
+    runs-on: ${{ matrix.os }}
+    env:
+      SOURCE_TAG: ${{ inputs.tag }}
+      CARGO_BUILD_TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate and checkout release source
+        shell: bash
+        run: |
+          [[ "$SOURCE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]
+          sha=$(git rev-parse --verify "refs/tags/$SOURCE_TAG^{commit}")
+          git merge-base --is-ancestor "$sha" refs/remotes/origin/main
+          git checkout --detach "$sha"
+          echo "Building $SOURCE_TAG at $sha"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: Build desktop and agent from the tagged source
+        shell: bash
+        run: |
+          node apps/desktop/scripts/release/prepare-release.mjs "$SOURCE_TAG" auto
+          cargo build --locked --release --target "$CARGO_BUILD_TARGET" -p codux -p codux-wrapper-helper -p codux-agent
+      - name: Package desktop
+        shell: bash
+        env:
+          RELEASE_BUILD_ID: desktop-${{ matrix.id }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          if [[ -n "$TAURI_SIGNING_PRIVATE_KEY" && -z "$CODUX_UPDATER_PUBLIC_KEY" ]] ||
+             [[ -z "$TAURI_SIGNING_PRIVATE_KEY" && -n "$CODUX_UPDATER_PUBLIC_KEY" ]]; then
+            echo "::error::Configure both updater signing key and public key, or leave both empty."
+            exit 1
+          fi
+          node apps/desktop/scripts/release/package-gpui.mjs
+      - name: Package agent
+        env:
+          RELEASE_BUILD_ID: agent-${{ matrix.id }}
+        run: node apps/agent/scripts/release/package-agent.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ matrix.id }}
+          path: release-artifacts/desktop-${{ matrix.id }}/*
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: agent-${{ matrix.id }}
+          path: release-artifacts/agent-${{ matrix.id }}/*
+          if-no-files-found: error

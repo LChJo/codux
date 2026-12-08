@@ -13,3 +13,5 @@ CI 在推送或提交 PR 到 `main` 时检查桌面端、Agent、终端运行时
 默认发布提供浏览器下载安装包。若启用应用内验签安装，在 GitHub Actions 配置本仓库的 `CODUX_UPDATER_PUBLIC_KEY` 仓库变量和与之匹配的 `TAURI_SIGNING_PRIVATE_KEY` Secret。密钥有密码时，同时配置 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`。客户端编译时内置公钥，已有未内置该公钥的版本可用浏览器下载安装包。
 
 `Release macOS Formal` 可手动为已有 Release 补充公证后的 macOS 产物。
+
+若正式发布因 macOS Runner 分配失败而缺少产物，可手动运行 `Release macOS Recovery`。输入原发布标签，并为 Apple Silicon 和 Intel 选择可用 Runner。该流程只从标签对应的提交构建两个架构的桌面包和 Agent，产物保存在 Actions 中，不修改 Release 或更新清单。补齐全部平台产物并核对版本后，再发布完整 Release。
