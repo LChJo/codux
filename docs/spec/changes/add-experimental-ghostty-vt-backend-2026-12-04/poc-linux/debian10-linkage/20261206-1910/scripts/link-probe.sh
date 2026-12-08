@@ -15,7 +15,7 @@ echo "== zig version =="
 "$Z" version
 echo "== link probe =="
 set -x
-"$Z" cc -target x86_64-linux-gnu.2.28 -o "$ISO/out/link-probe" "$ISO/out/link-probe.c" -lpthread -ldl
+"$Z" cc -target x86_64-linux-gnu.2.28 -o "$ISO/out/link-probe" "$ISO/scripts/link-probe.c" -lpthread -ldl
 rc=$?
 set +x
 echo "link_rc=$rc"

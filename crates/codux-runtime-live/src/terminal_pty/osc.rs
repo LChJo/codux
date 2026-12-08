@@ -4,7 +4,24 @@ pub(super) enum TerminalOscEvent {
     Notification(TerminalNotificationKind),
     Command(TerminalCommandOscState),
     Title(TerminalTitleAgentSignal),
+    ProgramStatusQuery,
+    ProgramStatus(TerminalProgramStatus),
 }
+
+// Root program lifecycle reported by Pi/Joi via OSC 7501. Child records
+// are not pane lifecycle events and must not replace the root state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum TerminalProgramStatus {
+    Idle,
+    Working,
+    Blocked,
+    Done,
+    Error,
+    Clear,
+}
+
+pub(super) const PROGRAM_STATUS_REPLY: &[u8] =
+    b"\x1b]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth\x1b\\";
 
 // Agent state readable from OSC 0 titles: codex renders a leading braille
 // spinner frame while a turn runs and a fixed "Action Required" prefix while
@@ -46,6 +63,8 @@ const MAX_UNTERMINATED_OSC: usize = 512;
 const TERMINAL_PROGRESS_OSC_PREFIX: &[u8] = b"\x1b]9;";
 const TERMINAL_COMMAND_OSC_PREFIX: &[u8] = b"\x1b]133;";
 const TERMINAL_TITLE_OSC_PREFIX: &[u8] = b"\x1b]0;";
+const TERMINAL_PROGRAM_STATUS_OSC_PREFIX: &[u8] = b"\x1b]7501;";
+const MAX_PROGRAM_STATUS_OSC: usize = 4096;
 
 #[derive(Debug, Default)]
 pub(super) struct TerminalOscParser {
@@ -79,6 +98,7 @@ impl TerminalOscParser {
             if TERMINAL_PROGRESS_OSC_PREFIX.starts_with(rest)
                 || TERMINAL_COMMAND_OSC_PREFIX.starts_with(rest)
                 || TERMINAL_TITLE_OSC_PREFIX.starts_with(rest)
+                || TERMINAL_PROGRAM_STATUS_OSC_PREFIX.starts_with(rest)
             {
                 consumed_until = index;
                 break;
@@ -89,6 +109,11 @@ impl TerminalOscParser {
                 (TERMINAL_COMMAND_OSC_PREFIX.len(), OscPrefixKind::Command)
             } else if rest.starts_with(TERMINAL_TITLE_OSC_PREFIX) {
                 (TERMINAL_TITLE_OSC_PREFIX.len(), OscPrefixKind::Title)
+            } else if rest.starts_with(TERMINAL_PROGRAM_STATUS_OSC_PREFIX) {
+                (
+                    TERMINAL_PROGRAM_STATUS_OSC_PREFIX.len(),
+                    OscPrefixKind::ProgramStatus,
+                )
             } else {
                 index += 1;
                 consumed_until = index;
@@ -99,6 +124,15 @@ impl TerminalOscParser {
                 break;
             };
             match kind {
+                OscPrefixKind::ProgramStatus => {
+                    if payload.len() <= MAX_PROGRAM_STATUS_OSC {
+                        if payload == b"?" {
+                            events.push(TerminalOscEvent::ProgramStatusQuery);
+                        } else if let Some(status) = terminal_program_status(payload) {
+                            events.push(TerminalOscEvent::ProgramStatus(status));
+                        }
+                    }
+                }
                 OscPrefixKind::Command => {
                     if let Some(state) = terminal_command_osc_state(payload) {
                         events.push(TerminalOscEvent::Command(state));
@@ -126,7 +160,12 @@ impl TerminalOscParser {
         // past the cap, drop it entirely so the buffer stays bounded.
         let tail = &scan[consumed_until.min(scan.len())..];
         self.scan_tail.clear();
-        if tail.len() <= MAX_UNTERMINATED_OSC {
+        let limit = if tail.starts_with(TERMINAL_PROGRAM_STATUS_OSC_PREFIX) {
+            MAX_PROGRAM_STATUS_OSC + TERMINAL_PROGRAM_STATUS_OSC_PREFIX.len() + 2
+        } else {
+            MAX_UNTERMINATED_OSC
+        };
+        if tail.len() <= limit {
             self.scan_tail.extend_from_slice(tail);
         }
         events
@@ -134,13 +173,40 @@ impl TerminalOscParser {
 }
 
 fn terminal_osc_payload(body: &[u8]) -> Option<(&[u8], usize)> {
-    if let Some(end) = body.iter().position(|byte| *byte == 0x07) {
-        return Some((&body[..end], 1));
-    }
-    if let Some(end) = body.windows(2).position(|bytes| bytes == b"\x1b\\") {
-        return Some((&body[..end], 2));
+    // A single PTY read can contain both ST and BEL terminated OSCs.
+    for (end, byte) in body.iter().enumerate() {
+        if *byte == 0x07 {
+            return Some((&body[..end], 1));
+        }
+        if body[end..].starts_with(b"\x1b\\") {
+            return Some((&body[..end], 2));
+        }
     }
     None
+}
+
+fn terminal_program_status(payload: &[u8]) -> Option<TerminalProgramStatus> {
+    let text = std::str::from_utf8(payload).ok()?;
+    let mut state = None;
+    for pair in text.split(':') {
+        let Some((key, value)) = pair.split_once('=') else {
+            continue;
+        };
+        match key.trim() {
+            "id" => return None,
+            "state" => state = Some(value.trim()),
+            _ => {}
+        }
+    }
+    match state? {
+        "idle" => Some(TerminalProgramStatus::Idle),
+        "working" => Some(TerminalProgramStatus::Working),
+        "blocked" => Some(TerminalProgramStatus::Blocked),
+        "done" => Some(TerminalProgramStatus::Done),
+        "error" => Some(TerminalProgramStatus::Error),
+        "clear" => Some(TerminalProgramStatus::Clear),
+        _ => None,
+    }
 }
 
 fn terminal_progress_osc_state(payload: &[u8]) -> Option<TerminalProgressOscState> {
@@ -164,6 +230,7 @@ enum OscPrefixKind {
     Progress,
     Command,
     Title,
+    ProgramStatus,
 }
 
 fn terminal_title_agent_signal(payload: &[u8]) -> TerminalTitleAgentSignal {

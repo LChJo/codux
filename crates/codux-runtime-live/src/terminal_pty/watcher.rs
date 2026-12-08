@@ -6,9 +6,14 @@ pub(super) fn attach_ai_runtime_terminal_output_watcher(
     ai_runtime: Arc<AIRuntimeBridge>,
 ) {
     let binding = session.ai_runtime_binding();
-    let watcher = Arc::new(parking_lot::Mutex::new(
-        AIRuntimeTerminalOutputWatcher::new(binding, ai_runtime),
-    ));
+    let mut watcher = AIRuntimeTerminalOutputWatcher::new(binding, ai_runtime);
+    let writer = Arc::clone(&session.stdin_writer);
+    watcher.program_status_responder = Some(Arc::new(move |bytes| {
+        let mut writer = writer.lock();
+        let _ = writer.write_all(bytes);
+        let _ = writer.flush();
+    }));
+    let watcher = Arc::new(parking_lot::Mutex::new(watcher));
     session.subscribe_events(Arc::new(move |event| {
         watcher.lock().handle_terminal_event(&event);
         true
@@ -23,6 +28,9 @@ pub(super) struct AIRuntimeTerminalOutputWatcher {
     last_screen_signal_at: f64,
     // Titles repeat every spinner frame; only signal TRANSITIONS become status.
     last_title_signal: Option<TerminalTitleAgentSignal>,
+    pub(super) program_status_responder: Option<TerminalPtyResponder>,
+    // Explicit program lifecycle is authoritative over older visual hints.
+    has_program_status: bool,
 }
 
 /// Throttle output heartbeats so a chatty turn does not lock the state store on
@@ -39,6 +47,8 @@ impl AIRuntimeTerminalOutputWatcher {
             last_activity_at: 0.0,
             last_screen_signal_at: 0.0,
             last_title_signal: None,
+            program_status_responder: None,
+            has_program_status: false,
         }
     }
 
@@ -75,6 +85,32 @@ impl AIRuntimeTerminalOutputWatcher {
         }
         for progress in self.parser.push(bytes) {
             match progress {
+                TerminalOscEvent::ProgramStatusQuery => {
+                    if let Some(respond) = &self.program_status_responder {
+                        respond(PROGRAM_STATUS_REPLY);
+                    }
+                }
+                TerminalOscEvent::ProgramStatus(status) => {
+                    self.has_program_status = status != TerminalProgramStatus::Clear;
+                    self.last_title_signal = None;
+                    let state = match status {
+                        TerminalProgramStatus::Idle | TerminalProgramStatus::Clear => {
+                            TerminalStatusState::Idle
+                        }
+                        TerminalProgramStatus::Working => TerminalStatusState::Working,
+                        TerminalProgramStatus::Blocked => TerminalStatusState::Waiting,
+                        TerminalProgramStatus::Done => TerminalStatusState::Completed,
+                        TerminalProgramStatus::Error => TerminalStatusState::Error,
+                    };
+                    self.submit_terminal_status(
+                        state,
+                        crate::ai_runtime::terminal_status::TERMINAL_PROGRAM_STATUS_OSC_SOURCE,
+                    );
+                }
+                TerminalOscEvent::Progress(_)
+                | TerminalOscEvent::Notification(_)
+                | TerminalOscEvent::Title(_)
+                    if self.has_program_status => {}
                 TerminalOscEvent::Progress(state) => self.submit_terminal_status(
                     terminal_status_state_for_progress(state),
                     crate::ai_runtime::terminal_status::TERMINAL_PROGRESS_OSC_SOURCE,
@@ -128,6 +164,7 @@ impl AIRuntimeTerminalOutputWatcher {
 
     fn clear_terminal_status(&mut self, source: &str) {
         self.last_title_signal = None;
+        self.has_program_status = false;
         self.submit_terminal_status(TerminalStatusState::Idle, source);
     }
 

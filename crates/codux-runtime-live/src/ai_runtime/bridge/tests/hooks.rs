@@ -629,6 +629,7 @@ fn kimi_wrapper_preserves_native_model_and_managed_agent_progress() {
         .env("DMUX_SESSION_ID", "terminal-1")
         .env("DMUX_RUNTIME_EVENT_DIR", dir.join("events"))
         .env("DMUX_AI_MEMORY_PROMPT_FILE", &prompt_file)
+        .env("CODUX_VT_BACKEND", "alacritty")
         .env_remove("DMUX_ACTIVE_AI_RESOLVED_PATH")
         .output()
         .unwrap();
@@ -642,7 +643,7 @@ fn kimi_wrapper_preserves_native_model_and_managed_agent_progress() {
     assert!(args.lines().any(|arg| arg == "--model"), "{args}");
     assert!(args.lines().any(|arg| arg == "kimi-k2"), "{args}");
     assert!(
-        args.lines().any(|arg| arg == "TERM_PROGRAM=ghostty"),
+        args.lines().any(|arg| arg == "TERM_PROGRAM=alacritty"),
         "{args}"
     );
     assert!(args.lines().any(|arg| arg == "--agent-file"), "{args}");

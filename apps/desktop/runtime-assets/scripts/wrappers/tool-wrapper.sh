@@ -988,7 +988,12 @@ if [[ "$tool_name" == "kimi" || "$tool_name" == "kimi-code" ]]; then
     kimi_index="${kimi_home:A}/session_index.jsonl"
   fi
   write_runtime_binding "${resume_target}" "${launch_model}" "${kimi_index}" "$(runtime_session_origin_for_resume "${resume_target}")"
-  run_wrapped_ai_command "${resume_target}" "${launch_model}" "" env PATH="$runtime_path" TERM_PROGRAM=ghostty DMUX_ACTIVE_AI_TOOL="${tool_name}" DMUX_ACTIVE_AI_MODEL="${launch_model}" "$real_bin" "${launch_args[@]}"
+  # Preserve a managed terminal's actual backend; outside Codux keep the legacy fallback.
+  case "${CODUX_VT_BACKEND:-}" in
+    alacritty|ghostty) kimi_term_program="$CODUX_VT_BACKEND" ;;
+    *) kimi_term_program=ghostty ;;
+  esac
+  run_wrapped_ai_command "${resume_target}" "${launch_model}" "" env PATH="$runtime_path" TERM_PROGRAM="$kimi_term_program" DMUX_ACTIVE_AI_TOOL="${tool_name}" DMUX_ACTIVE_AI_MODEL="${launch_model}" "$real_bin" "${launch_args[@]}"
   exit $?
 fi
 

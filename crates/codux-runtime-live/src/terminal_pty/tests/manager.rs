@@ -114,6 +114,86 @@ fn terminal_instance_identity_fixture() {
     std::thread::sleep(Duration::from_secs(30));
 }
 
+#[cfg(windows)]
+#[test]
+fn terminal_backend_environment_fixture() {
+    if std::env::var_os("CODUX_TEST_BACKEND_ENV_FIXTURE").is_none() {
+        return;
+    }
+    let vars = [
+        "TERM",
+        "COLORTERM",
+        "CODUX_GPUI",
+        "TERM_PROGRAM",
+        "CODUX_VT_BACKEND",
+        "TERM_PROGRAM_VERSION",
+    ];
+    let values = vars.map(|key| std::env::var(key).unwrap_or_default());
+    writeln!(std::io::stdout(), "BACKEND_ENV={}|END", values.join("|")).unwrap();
+    std::thread::sleep(Duration::from_secs(30));
+}
+
+#[test]
+fn terminal_process_declares_actual_backend_environment() {
+    use codux_terminal_core::VtBackendKind;
+    let manager = TerminalManager::new();
+    for requested in [VtBackendKind::Alacritty, VtBackendKind::Ghostty] {
+        let mut config = TerminalPtyConfig {
+            vt_backend: requested,
+            terminal_id: Some(format!("vt-env-{}", Uuid::new_v4())),
+            cwd: Some(std::env::temp_dir().to_string_lossy().into_owned()),
+            env: Some(HashMap::from([
+                ("TERM_PROGRAM".into(), "stale".into()),
+                ("TERM_PROGRAM_VERSION".into(), "99.0".into()),
+                ("CODUX_VT_BACKEND".into(), "stale".into()),
+                ("CODUX_TEST_BACKEND_ENV_FIXTURE".into(), "1".into()),
+            ])),
+            ..Default::default()
+        };
+        #[cfg(windows)]
+        {
+            config.shell = Some(
+                std::env::current_exe()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned(),
+            );
+            config.command =
+                Some("terminal_pty::tests::manager::terminal_backend_environment_fixture".into());
+        }
+        #[cfg(not(windows))]
+        {
+            config.shell = Some("/bin/sh".into());
+            config.command = Some(
+                "printf 'BACKEND_ENV=%s|%s|%s|%s|%s|%s|END\\n' \"$TERM\" \"$COLORTERM\" \"$CODUX_GPUI\" \"$TERM_PROGRAM\" \"$CODUX_VT_BACKEND\" \"${TERM_PROGRAM_VERSION:-}\"; sleep 30".into(),
+            );
+        }
+        let (session, output) = manager
+            .attach_or_create_with_context(config, None, Arc::new(|_| true))
+            .unwrap();
+        let actual = session.screen.lock().backend_kind();
+        let name = match actual {
+            VtBackendKind::Alacritty => "alacritty",
+            VtBackendKind::Ghostty => "ghostty",
+        };
+        let expected = format!("BACKEND_ENV=xterm-256color|truecolor|1|{name}|{name}||END");
+        let text = recv_until_contains(&output, &expected, Duration::from_secs(8));
+        manager.kill_and_wait(session.id(), Duration::from_secs(3)).unwrap();
+        assert!(
+            text.contains(&expected),
+            "requested={requested:?}, actual={actual:?}, output={text:?}"
+        );
+        if requested == VtBackendKind::Alacritty {
+            assert_eq!(actual, VtBackendKind::Alacritty);
+        } else if std::env::var_os("CODUX_T26_EXPECT_GHOSTTY").is_some() {
+            assert_eq!(actual, VtBackendKind::Ghostty);
+        } else if std::env::var_os("CODUX_T42_EXPECT_MISSING_DLL").is_some() {
+            assert_eq!(actual, VtBackendKind::Alacritty);
+        }
+        println!("requested={requested:?}, actual={actual:?}: {expected}");
+    }
+}
+
 #[test]
 fn terminal_process_and_runtime_binding_share_one_generated_instance_identity() {
     let manager = TerminalManager::new();

@@ -1,0 +1,20 @@
+# Generated PoC caches, downloaded materials, and local evidence.
+/poc-e0/*.log
+/poc-e0/*.exit
+/poc-e1-restricted/*.log
+/poc-e1-restricted/*.exit
+/poc-linux/build/
+/poc-linux/vendor/
+/poc-linux/evidence/
+/poc-linux/debian10-linkage/*/evidence/
+/poc-linux/debian10-linkage/*/out/
+/poc-linux/debian10-linkage/*/*.o
+/poc-linux/poc/poc-route-a
+/poc-linux/poc/poc-route-a-glibc228
+/poc-windows/build/
+/poc-windows/evidence/
+/poc-windows/run/
+/poc-windows/reproduction-*/source/
+/poc-windows/reproduction-*/install/
+/poc-windows/reproduction-*/run/
+/poc-windows/reproduction-*/evidence/

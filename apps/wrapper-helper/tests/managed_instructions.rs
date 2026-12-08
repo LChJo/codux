@@ -725,7 +725,13 @@ if($env:TEST_TOOL -eq 'claude'){$launch=@('claude','--append-system-prompt','Use
         std::path::PathBuf::from(format!("{system_root}\\System32")),
     ])
     .unwrap();
-    for tool in ["claude", "codewhale", "kimi"] {
+    for (tool, backend) in [
+        ("claude", None),
+        ("codewhale", None),
+        ("kimi", None),
+        ("kimi", Some("alacritty")),
+        ("kimi", Some("ghostty")),
+    ] {
         let output = Command::new("powershell.exe")
             .args([
                 "-NoLogo",
@@ -748,6 +754,7 @@ if($env:TEST_TOOL -eq 'claude'){$launch=@('claude','--append-system-prompt','Use
             .env("TEST_ROOT", &root)
             .env("TEST_TOOL", tool)
             .env("TERM_PROGRAM", "codux-t42-original")
+            .env("CODUX_VT_BACKEND", backend.unwrap_or_default())
             .env("DMUX_AI_MEMORY_PROMPT_FILE", root.join("context.md"))
             .env(
                 "DMUX_TOOL_PERMISSION_SETTINGS_FILE",
@@ -789,7 +796,7 @@ if($env:TEST_TOOL -eq 'claude'){$launch=@('claude','--append-system-prompt','Use
             );
         } else {
             assert_eq!(result["args"], json!(["--model", "mine", "Initial task"]));
-            assert_eq!(result["termProgram"], "ghostty");
+            assert_eq!(result["termProgram"], backend.unwrap_or("ghostty"));
         }
         if tool != "kimi" {
             assert_eq!(result["termProgram"], "codux-t42-original");

@@ -24,7 +24,8 @@ use crate::ai_runtime::{
     store::{probe_request_for_session, should_poll_runtime_session},
     terminal_status::{
         TERMINAL_COMMAND_OSC_SOURCE, TERMINAL_LIFECYCLE_SOURCE, TERMINAL_NOTIFICATION_OSC_SOURCE,
-        TERMINAL_TITLE_OSC_SOURCE, TerminalStatusEvent, TerminalStatusState,
+        TERMINAL_PROGRAM_STATUS_OSC_SOURCE, TERMINAL_TITLE_OSC_SOURCE, TerminalStatusEvent,
+        TerminalStatusState,
     },
     tool_driver::{runtime_screen_patterns, screen_starts_idle_tool},
 };
@@ -648,6 +649,7 @@ fn expire_unconfirmed_terminal_hints(
                 .filter(|status| {
                     (status.state == TerminalStatusState::Waiting
                         && status.source != CODEX_RUNTIME_STATUS_SOURCE
+                        && status.source != TERMINAL_PROGRAM_STATUS_OSC_SOURCE
                         && now - status.updated_at >= NEEDS_INPUT_VISIBLE_SECONDS)
                         || (status.state == TerminalStatusState::Working
                             && status.source == TERMINAL_TITLE_OSC_SOURCE
@@ -785,7 +787,9 @@ fn publish_terminal_status(context: &AIRuntimeSupervisorLoopContext, status: Ter
                         TerminalStatusState::Working | TerminalStatusState::Waiting
                     ) || matches!(
                         status.source.as_str(),
-                        TERMINAL_LIFECYCLE_SOURCE | CODEX_RUNTIME_STATUS_SOURCE
+                        TERMINAL_LIFECYCLE_SOURCE
+                            | CODEX_RUNTIME_STATUS_SOURCE
+                            | TERMINAL_PROGRAM_STATUS_OSC_SOURCE
                     ))
             }) {
                 statuses.remove(&status.terminal_id);
@@ -1422,6 +1426,41 @@ mod tests {
             AIRuntimeSupervisorEvent::TerminalStatus { status }
                 if status.terminal_id == "term" && status.state == TerminalStatusState::Idle
         )));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn poll_preserves_explicit_program_status_wait_until_replaced() {
+        let supervisor = AIRuntimeSupervisor::new();
+        let dir = std::env::temp_dir().join(format!("codux-program-wait-{}", uuid::Uuid::new_v4()));
+        supervisor
+            .start(
+                AIRuntimeRegistry::shared(),
+                dir.join("events"),
+                dir.join("bindings"),
+            )
+            .unwrap();
+        let mut status = TerminalStatusEvent {
+            terminal_id: "pi-term".to_string(),
+            terminal_instance_id: None,
+            project_id: None,
+            worktree_id: None,
+            state: TerminalStatusState::Waiting,
+            updated_at: now_seconds() - NEEDS_INPUT_VISIBLE_SECONDS - 1.0,
+            source: TERMINAL_PROGRAM_STATUS_OSC_SOURCE.to_string(),
+        };
+        supervisor.submit_terminal_status(status.clone()).unwrap();
+        supervisor.poll_once().unwrap();
+        assert!(!supervisor.remove_session("queue-barrier"));
+        assert_eq!(
+            supervisor.terminal_statuses_snapshot(),
+            vec![status.clone()]
+        );
+        status.state = TerminalStatusState::Idle;
+        status.updated_at = now_seconds();
+        supervisor.submit_terminal_status(status).unwrap();
+        assert!(!supervisor.remove_session("queue-barrier"));
+        assert!(supervisor.terminal_statuses_snapshot().is_empty());
         let _ = std::fs::remove_dir_all(dir);
     }
 

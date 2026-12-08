@@ -447,6 +447,28 @@ pub fn terminal_environment(
     values
 }
 
+/// Declare the engine that was actually constructed for the child PTY.
+/// Apply this after launch overrides so they cannot advertise a stale preference.
+pub(super) fn apply_terminal_backend_environment(
+    values: &mut HashMap<String, String>,
+    backend: codux_terminal_core::VtBackendKind,
+) {
+    use codux_terminal_core::VtBackendKind;
+    let name = match backend {
+        VtBackendKind::Alacritty => "alacritty",
+        VtBackendKind::Ghostty => "ghostty",
+    };
+    // Windows environment names are case-insensitive. Drop inherited program
+    // versions too, since they might describe the outer terminal application.
+    values.retain(|key, _| {
+        !["TERM_PROGRAM", "TERM_PROGRAM_VERSION", "CODUX_VT_BACKEND"]
+            .iter()
+            .any(|reserved| key.eq_ignore_ascii_case(reserved))
+    });
+    values.insert("TERM_PROGRAM".into(), name.into());
+    values.insert("CODUX_VT_BACKEND".into(), name.into());
+}
+
 fn prepare_blackboard_context(values: &mut HashMap<String, String>) {
     let Some(root) = values
         .get("DMUX_APP_SUPPORT_ROOT")

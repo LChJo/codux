@@ -10,6 +10,7 @@ type TerminalPtySpawnResult = (
     Box<dyn Write + Send>,
     Box<dyn Read + Send>,
 );
+type TerminalStdinWriter = Arc<parking_lot::Mutex<Box<dyn Write + Send>>>;
 
 pub(super) type TerminalExitCallback = Arc<dyn Fn(&str) + Send + Sync + 'static>;
 
@@ -161,7 +162,7 @@ pub struct TerminalPtySession {
     // The hosted logical session key can be reused across PTY lifetimes.
     // A history proof is valid only for this in-memory PTY instance.
     history_instance_id: String,
-    pub(super) stdin_writer: Arc<parking_lot::Mutex<Box<dyn Write + Send>>>,
+    pub(super) stdin_writer: TerminalStdinWriter,
     pub(super) input_capture: Arc<parking_lot::Mutex<TerminalInputCapture>>,
     pub(super) output_capture: Arc<parking_lot::Mutex<TerminalOutputCapture>>,
     pub(super) history: Arc<parking_lot::Mutex<RingHistory>>,
@@ -236,7 +237,36 @@ impl TerminalPtySession {
             .clone()
             .filter(|value| !value.trim().is_empty());
 
-        let environment = terminal_environment(&shell, cwd.as_deref(), &id, &config, context);
+        // Construct the actual engine before launching the shell. Initialization
+        // can fall back to Alacritty even when Ghostty is the saved preference.
+        // No output reaches the screen until the PTY writer is bound.
+        let writer_slot = Arc::new(std::sync::OnceLock::<TerminalStdinWriter>::new());
+        let responder: TerminalPtyResponder = {
+            let writer_slot = Arc::clone(&writer_slot);
+            Arc::new(move |bytes: &[u8]| {
+                if let Some(stdin_writer) = writer_slot.get() {
+                    let mut writer = stdin_writer.lock();
+                    let _ = writer.write_all(bytes);
+                    let _ = writer.flush();
+                }
+            })
+        };
+        let remote_screen_scrollback = remote_screen_scrollback_lines(config.scrollback_lines);
+        let initial_remote_screen_scrollback =
+            initial_remote_screen_scrollback_lines(remote_screen_scrollback);
+        let mut terminal_screen = HeadlessTerminalScreen::new_with_backend(
+            config.vt_backend,
+            cols as usize,
+            rows as usize,
+            initial_remote_screen_scrollback,
+            Some(responder),
+        );
+        let mut environment =
+            terminal_environment(&shell, cwd.as_deref(), &id, &config, context);
+        super::environment::apply_terminal_backend_environment(
+            &mut environment,
+            terminal_screen.backend_kind(),
+        );
         let process = spawn_local_pty(LocalPtySpawnConfig {
             shell: shell.clone(),
             cwd: cwd.clone(),
@@ -257,6 +287,7 @@ impl TerminalPtySession {
         })
         .with_context(|| format!("failed to spawn shell {shell}"))?;
         let stdin_writer = Arc::new(parking_lot::Mutex::new(process.writer));
+        let _ = writer_slot.set(Arc::clone(&stdin_writer));
         let input_capture = Arc::new(parking_lot::Mutex::new(TerminalInputCapture::new(
             INPUT_CAPTURE_LIMIT,
         )));
@@ -266,24 +297,6 @@ impl TerminalPtySession {
         let history = Arc::new(parking_lot::Mutex::new(RingHistory::new(
             terminal_history_bytes(config.scrollback_lines, cols),
         )));
-        let remote_screen_scrollback = remote_screen_scrollback_lines(config.scrollback_lines);
-        let initial_remote_screen_scrollback =
-            initial_remote_screen_scrollback_lines(remote_screen_scrollback);
-        let responder: TerminalPtyResponder = {
-            let stdin_writer = Arc::clone(&stdin_writer);
-            Arc::new(move |bytes: &[u8]| {
-                let mut writer = stdin_writer.lock();
-                let _ = writer.write_all(bytes);
-                let _ = writer.flush();
-            })
-        };
-        let mut terminal_screen = HeadlessTerminalScreen::new_with_backend(
-            config.vt_backend,
-            cols as usize,
-            rows as usize,
-            initial_remote_screen_scrollback,
-            Some(responder),
-        );
         if let Some(reason) = terminal_screen.backend_fallback_reason() {
             crate::ai_runtime::runtime_log_line(
                 "terminal",

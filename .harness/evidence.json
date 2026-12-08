@@ -12,9 +12,9 @@
     },
     {
       "id": "f01500b8-70ac-404d-879d-535593dcff91",
-      "observedAt": "2026-12-08T06:19:01.157Z",
-      "hash": "2d06da620969108cc83d899aa3696aa187a3a578c767d8a57a111b56b229905e",
-      "claim": "Rust and GPUI workspace UI, terminal rendering, project/worktree orchestration and native desktop integration. Windows x64 local and CI release builds include Ghostty and its pinned DLL and licenses by default, while runtime defaults to Alacritty.",
+      "observedAt": "2026-12-08T08:50:01.056Z",
+      "hash": "059736213c4b30df55f5795783c45d943c8b630b5fc0c69ea13ef5dba6f487a2",
+      "claim": "Rust and GPUI workspace UI, terminal rendering, project/worktree orchestration and native desktop integration. Windows x64 local and CI release builds include Ghostty and its pinned DLL and licenses by default, while runtime defaults to Alacritty. New PTYs report the host's actual engine in TERM_PROGRAM and CODUX_VT_BACKEND while retaining xterm-256color compatibility.",
       "kind": "document",
       "location": {
         "path": "apps/desktop/README.md"
@@ -372,9 +372,9 @@
     },
     {
       "id": "04f1f824-9014-4a16-80ca-053af31eacc0",
-      "observedAt": "2026-11-17T10:00:11.463414Z",
-      "hash": "f490345f24cb97b50e37ee2f7c513f4335be19b7054bd66fb5c34518b69048c8",
-      "claim": "Explicit tool configuration allowlist includes model and feature settings, registry/cloud credentials and certificates. Host-issued browser/app transports and runtime paths are inherited only from the current process, refreshed ahead of cached shell values, and excluded from tool dotenv loading; project and launch overrides retain precedence.",
+      "observedAt": "2026-12-08T08:50:01.056Z",
+      "hash": "fe7df139097de8b0639fa894c4002dd88cdefc3312239362ffa2c06bc8f7ccc6",
+      "claim": "Explicit tool configuration allowlist includes model and feature settings, registry/cloud credentials and certificates. Host-issued browser/app transports and runtime paths are inherited only from the current process, refreshed ahead of cached shell values, and excluded from tool dotenv loading; project and launch overrides retain precedence. Actual backend identity is applied after all launch overrides, removing stale program names and versions.",
       "kind": "source-code",
       "location": {
         "path": "crates/codux-runtime-live/src/terminal_pty/environment.rs"
@@ -392,9 +392,9 @@
     },
     {
       "id": "6ab0bf23-0508-4bba-99e7-d1398b81f26c",
-      "observedAt": "2026-11-17T10:00:11.463414Z",
-      "hash": "90b4748dd48efb8778c81b19d831f10428513c043a9e491b282c9d909408bdba",
-      "claim": "An isolated child process verifies tool settings and current host transports reach terminal_environment, stale host values are removed, blank and unrelated values and runtime-specific identities are excluded, and explicit launch overrides win. Tool dotenv fixtures verify settings loading and exclusion of host transports.",
+      "observedAt": "2026-12-08T08:50:01.056Z",
+      "hash": "f971abeb7baf5fcb0220ce33ae151d492495c9569d0199072e836eeac9d4da7a",
+      "claim": "An isolated child process verifies tool settings and current host transports reach terminal_environment, stale host values are removed, blank and unrelated values and runtime-specific identities are excluded, and explicit launch overrides win. Tool dotenv fixtures verify settings loading and exclusion of host transports. Backend identity tests preserve compatibility defaults while replacing stale names and versions.",
       "kind": "source-code",
       "location": {
         "path": "crates/codux-runtime-live/src/terminal_pty/tests/environment.rs"
@@ -432,9 +432,9 @@
     },
     {
       "id": "9df6de7c-41f6-4f20-95a0-2cd9339eff08",
-      "observedAt": "2026-11-17T10:00:11.463414Z",
-      "hash": "2c07b71073956da3922fc770a4216ba280f8414add50ac6231a4682e319c57e9",
-      "claim": "Windows CLI wrappers forward native model, effort and permission options while retaining managed context, memory and runtime tracking; no settings-derived defaults are injected.",
+      "observedAt": "2026-12-08T08:50:01.056Z",
+      "hash": "b921eed009b0f159baf02d0a4eabe462af66726f05d6e3be40ec0abd92e7fdd5",
+      "claim": "Windows CLI wrappers forward native model, effort and permission options while retaining managed context, memory and runtime tracking; no settings-derived defaults are injected. Managed Kimi launches use the actual Codux VT identity instead of forcing Ghostty; unmanaged launches retain the legacy fallback.",
       "kind": "source-code",
       "location": {
         "path": "apps/desktop/runtime-assets/scripts/wrappers/tool-wrapper.ps1"
@@ -442,9 +442,9 @@
     },
     {
       "id": "b530ac47-6da3-485a-86f0-7f220c14a693",
-      "observedAt": "2026-11-17T10:00:11.463414Z",
-      "hash": "54954a6a2d3aede856c60a5f672a037a18512327f26625ab1af9cd248ec268d4",
-      "claim": "Unix CLI wrappers forward native model, effort and permission options while retaining managed context, memory and runtime tracking; no settings-derived defaults are injected.",
+      "observedAt": "2026-12-08T08:50:01.056Z",
+      "hash": "164f8163ce0a8d5407d833d5f7a924ec837d762525f5da11d421a21b76b9b25d",
+      "claim": "Unix CLI wrappers forward native model, effort and permission options while retaining managed context, memory and runtime tracking; no settings-derived defaults are injected. Managed Kimi launches use the actual Codux VT identity instead of forcing Ghostty; unmanaged launches retain the legacy fallback.",
       "kind": "source-code",
       "location": {
         "path": "apps/desktop/runtime-assets/scripts/wrappers/tool-wrapper.sh"
@@ -482,9 +482,9 @@
     },
     {
       "id": "df0a6675-5699-41b4-a97b-a834a1632389",
-      "observedAt": "2026-11-24T05:52:42Z",
-      "hash": "8d0194a187af0c59213c2f91167d889a2b438e71f7b73c8eb575e6c7e0577603",
-      "claim": "The supervisor reconciles Codex rollout ownership using the matching terminal instance and native process, preserves confirmed completions, and clears unconfirmed title-only work, expired waits, and removed terminal badges.",
+      "observedAt": "2026-12-08T08:55:17.971903Z",
+      "hash": "1eacfc1617cd423dc323c942040acd5def3380939030d9b8ac3dda17ae265dbd",
+      "claim": "The supervisor reconciles Codex rollout ownership using the matching terminal instance and native process, preserves confirmed completions, and clears unconfirmed title-only work, expired waits, and removed terminal badges. Explicit OSC 7501 program waiting does not expire as an unconfirmed hint, and explicit idle clears previous completion or error.",
       "kind": "source-code",
       "location": {
         "path": "crates/codux-runtime-live/src/ai_runtime/supervisor.rs"
@@ -958,6 +958,76 @@
       "kind": "source-code",
       "location": {
         "path": "apps/desktop/scripts/release/package-gpui.mjs"
+      }
+    },
+    {
+      "id": "13f7086a-c267-4a59-b4d1-840710ca3299",
+      "observedAt": "2026-12-08T08:50:01.056Z",
+      "hash": "c9c3f21e92b9ab6d567f904eb73936b6e49fddbe262a25a606d2d252e72a4089",
+      "claim": "The actual host VT engine is constructed before the PTY child starts; its identity is applied to the final environment, and the responder writer is bound before output is processed.",
+      "kind": "source-code",
+      "location": {
+        "path": "crates/codux-runtime-live/src/terminal_pty/session.rs"
+      }
+    },
+    {
+      "id": "3fe2165c-47b0-4bcf-8a7b-4a24f14c18bf",
+      "observedAt": "2026-12-08T08:50:01.056Z",
+      "hash": "19614fbd14b93edb1bb0666ffac731cff07866709d78eb1c904fe793cf345396",
+      "claim": "A real PTY child reports TERM, COLORTERM, CODUX_GPUI, TERM_PROGRAM and CODUX_VT_BACKEND; the test checks the actual screen engine and feature-on or fallback expectations.",
+      "kind": "source-code",
+      "location": {
+        "path": "crates/codux-runtime-live/src/terminal_pty/tests/manager.rs"
+      }
+    },
+    {
+      "id": "5962a476-093a-49a0-9a03-047f8b020ec7",
+      "observedAt": "2026-12-08T08:50:01.056Z",
+      "hash": "0de5c0eb6742b814c0b877e33a339eaa42e138f5b823b217796aada020af8fa8",
+      "claim": "The Windows wrapper launches a fake Kimi executable with both actual backend names and the unmanaged fallback, checking the received TERM_PROGRAM.",
+      "kind": "source-code",
+      "location": {
+        "path": "apps/wrapper-helper/tests/managed_instructions.rs"
+      }
+    },
+    {
+      "id": "3e7ca3ab-ce92-4592-ae37-802e388af179",
+      "observedAt": "2026-12-08T08:55:17.971903Z",
+      "hash": "0b50040f5604277e569cab3c77e94f71fc738166e824742d29eeae54db0ef60f",
+      "claim": "Parse bounded root OSC 7501 status and capability query, honoring split output and the earliest BEL or ST terminator.",
+      "kind": "source-code",
+      "location": {
+        "path": "crates/codux-runtime-live/src/terminal_pty/osc.rs"
+      }
+    },
+    {
+      "id": "352e4b00-ef4e-4406-8165-5fcbc6ccd5ea",
+      "observedAt": "2026-12-08T08:55:17.971903Z",
+      "hash": "cfaeb97ee78419bf7efcd2915e6a7f7f2fe86ca47be5f3a980a057a5b9ebce1a",
+      "claim": "Live PTY responds to OSC 7501 capability query, maps explicit Pi/Joi lifecycle to terminal status and suppresses legacy progress/title/notification hints until cleared.",
+      "kind": "source-code",
+      "location": {
+        "path": "crates/codux-runtime-live/src/terminal_pty/watcher.rs"
+      }
+    },
+    {
+      "id": "567a5012-aaad-4621-9c93-05938a696d94",
+      "observedAt": "2026-12-08T08:55:17.971903Z",
+      "hash": "73415a4ab1b312d8588b87dceeb241a785bb9258f6bc98a5edd8fab5fc8fcc7a",
+      "claim": "Regression tests verify full Pi/Joi state transitions, legacy hint precedence, split metadata, plus opt-in real installed Joi offline startup over Windows PTY with query and report.",
+      "kind": "source-code",
+      "location": {
+        "path": "crates/codux-runtime-live/src/terminal_pty/tests/osc.rs"
+      }
+    },
+    {
+      "id": "cac4cb3c-7070-497e-beca-a96f12ef2940",
+      "observedAt": "2026-12-08T08:55:17.971903Z",
+      "hash": "a6539784c0f6c42a071073086c358f0a3248a182c83490c1bc27dca129070505",
+      "claim": "Dedicated terminal-program-status-osc source identifies explicit program lifecycle status.",
+      "kind": "source-code",
+      "location": {
+        "path": "crates/codux-runtime-live/src/ai_runtime/terminal_status.rs"
       }
     }
   ],

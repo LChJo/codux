@@ -51,6 +51,128 @@ fn push_exit(watcher: &mut AIRuntimeTerminalOutputWatcher, terminal_id: &str) {
 }
 
 #[test]
+fn pi_program_status_tracks_turns_while_shell_command_is_running() {
+    let (dir, bridge, terminal_id, mut watcher) = watcher_fixture("pi-program-status");
+    let replies = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let received = Arc::clone(&replies);
+    watcher.program_status_responder = Some(Arc::new(move |bytes| {
+        received.lock().extend_from_slice(bytes);
+    }));
+    push_output(&mut watcher, &terminal_id, b"\x1b]75");
+    push_output(&mut watcher, &terminal_id, b"01;?\x1b\\");
+    assert_eq!(replies.lock().as_slice(), PROGRAM_STATUS_REPLY);
+    push_output(&mut watcher, &terminal_id, b"\x1b]133;C\x07");
+    wait_for_terminal_status(&bridge, &terminal_id, TerminalStatusState::Working);
+
+    // Joi/Pi keeps the interactive process alive between agent turns.
+    for (report, expected) in [
+        ("idle", TerminalStatusState::Idle),
+        ("working", TerminalStatusState::Working),
+        ("blocked", TerminalStatusState::Waiting),
+        ("working", TerminalStatusState::Working),
+        ("done", TerminalStatusState::Completed),
+        ("idle", TerminalStatusState::Idle),
+        ("working", TerminalStatusState::Working),
+        ("error", TerminalStatusState::Error),
+        ("idle", TerminalStatusState::Idle),
+        ("working", TerminalStatusState::Working),
+        ("idle", TerminalStatusState::Idle),
+    ] {
+        // Older progress hints sharing the same output read must not override
+        // the explicit lifecycle, and BEL must not swallow the preceding ST.
+        let sequence = format!("\x1b]7501;state={report}:app=pi\x1b\\\x1b]9;4;3\x07");
+        push_output(&mut watcher, &terminal_id, sequence.as_bytes());
+        let status = wait_for_terminal_status(&bridge, &terminal_id, expected);
+        assert_eq!(status.source, "terminal-program-status-osc");
+    }
+    assert!(bridge.terminal_statuses_snapshot().is_empty());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "requires installed Joi CLI and Node paths; offline, no model request"]
+fn joi_installed_tui_negotiates_program_status_over_pty() {
+    let node = std::env::var("CODUX_TEST_JOI_NODE").expect("Node executable path");
+    let cli = std::env::var("CODUX_TEST_JOI_CLI").expect("Joi CLI script path");
+    let dir = std::env::temp_dir().join(format!("codux-joi-pty-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let bridge = Arc::new(AIRuntimeBridge::with_paths(
+        dir.join("root"),
+        dir.join("temp"),
+        dir.join("home"),
+    ));
+    let manager = TerminalManager::with_ai_runtime(Arc::clone(&bridge));
+    let (session, rx) = manager.attach_or_create_with_context(
+        TerminalPtyConfig {
+            shell: Some("powershell.exe".into()),
+            command: Some(format!("& '{node}' '{cli}' --agent-dir '{}' --offline --no-session --no-approve --no-extensions", dir.join("agent").display())),
+            cwd: Some(dir.to_string_lossy().into_owned()),
+            env: Some(HashMap::from([("PI_PROGRAM_STATUS".into(), "".into())])),
+            ..Default::default()
+        }, None, Arc::new(|_| true),
+    ).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut status = None;
+    let mut output = Vec::new();
+    while Instant::now() < deadline && status.is_none() {
+        for bytes in rx.try_iter() {
+            output.extend(bytes);
+        }
+        for event in bridge.drain_supervisor_events() {
+            if let AIRuntimeSupervisorEvent::TerminalStatus { status: candidate } = event {
+                if candidate.terminal_id == session.id()
+                    && candidate.source == "terminal-program-status-osc"
+                {
+                    status = Some(candidate.state);
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    manager
+        .kill_and_wait(session.id(), Duration::from_secs(5))
+        .unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+    let query_seen = output
+        .windows(b"\x1b]7501;?".len())
+        .any(|w| w == b"\x1b]7501;?");
+    let report_seen = output
+        .windows(b"\x1b]7501;state=".len())
+        .any(|w| w == b"\x1b]7501;state=");
+    assert!(
+        query_seen && report_seen,
+        "expected a native Joi query and report"
+    );
+    assert!(
+        matches!(
+            status,
+            Some(TerminalStatusState::Idle | TerminalStatusState::Waiting)
+        ),
+        "Joi did not report an initial idle or blocked state: {status:?}, query={query_seen}, report={report_seen}, bytes={}",
+        output.len()
+    );
+}
+
+#[test]
+fn pi_program_status_parser_handles_split_metadata_and_ignores_child_records() {
+    let mut parser = TerminalOscParser::default();
+    assert!(parser.push(b"\x1b]7501;state=done:id=child\x07").is_empty());
+    assert!(parser.push(b"\x1b]7501;state=unknown\x07").is_empty());
+    let report = format!(
+        "\x1b]7501;state=working:app=pi:msg={}\x1b\\",
+        "YWFh".repeat(300)
+    );
+    assert!(parser.push(&report.as_bytes()[..700]).is_empty());
+    assert_eq!(
+        parser.push(&report.as_bytes()[700..]),
+        vec![TerminalOscEvent::ProgramStatus(
+            TerminalProgramStatus::Working
+        )]
+    );
+}
+
+#[test]
 fn terminal_progress_osc_emits_working_status_without_session_mutation() {
     let (dir, bridge, terminal_id, mut watcher) = watcher_fixture("terminal-progress-start");
 

@@ -101,7 +101,6 @@ fn t42_windows_installed_cli_help() {
                         scrollback_lines: Some(500),
                         env: Some(
                             [
-                                ("TERM_PROGRAM".into(), "ghostty".into()),
                                 ("DISABLE_AUTOUPDATER".into(), "1".into()),
                                 ("DISABLE_TELEMETRY".into(), "1".into()),
                                 (
@@ -142,7 +141,7 @@ fn t42_windows_installed_cli_help() {
                     .contains("Usage:"),
                 "{tool} help missing from VT cells"
             );
-            println!("T42 {backend:?} {tool} --help PASS exit=0; TERM_PROGRAM=ghostty");
+            println!("T42 {backend:?} {tool} --help PASS exit=0");
         }
     }
 }

@@ -289,6 +289,33 @@ fn terminal_environment_preserves_real_term_program() {
 }
 
 #[test]
+fn terminal_backend_environment_overrides_stale_identity_only() {
+    use codux_terminal_core::VtBackendKind;
+    for (backend, name) in [
+        (VtBackendKind::Alacritty, "alacritty"),
+        (VtBackendKind::Ghostty, "ghostty"),
+    ] {
+        let mut env = HashMap::from([
+            ("TERM".into(), "xterm-256color".into()),
+            ("COLORTERM".into(), "truecolor".into()),
+            ("CODUX_GPUI".into(), "1".into()),
+            ("term_program".into(), "outer-terminal".into()),
+            ("TERM_PROGRAM_VERSION".into(), "99.0".into()),
+            ("codux_vt_backend".into(), "stale".into()),
+        ]);
+        super::super::environment::apply_terminal_backend_environment(&mut env, backend);
+        assert_eq!(env.get("TERM_PROGRAM").map(String::as_str), Some(name));
+        assert_eq!(env.get("CODUX_VT_BACKEND").map(String::as_str), Some(name));
+        assert!(!env.contains_key("term_program"));
+        assert!(!env.contains_key("TERM_PROGRAM_VERSION"));
+        assert!(!env.contains_key("codux_vt_backend"));
+        assert_eq!(env["TERM"], "xterm-256color");
+        assert_eq!(env["COLORTERM"], "truecolor");
+        assert_eq!(env["CODUX_GPUI"], "1");
+    }
+}
+
+#[test]
 fn terminal_environment_applies_project_env_before_runtime_env() {
     let config = TerminalPtyConfig {
         project_env: Some(HashMap::from([

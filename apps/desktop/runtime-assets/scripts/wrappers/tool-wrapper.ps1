@@ -863,7 +863,9 @@ if ($Tool -eq "opencode" -or $Tool -eq "mimo") {
 }
 
 if ($Tool -eq "kimi" -or $Tool -eq "kimi-code") {
-  $env:TERM_PROGRAM = "ghostty"
+  # A managed terminal already knows its actual backend. Retain the legacy
+  # fallback only for wrappers invoked outside a Codux terminal.
+  $env:TERM_PROGRAM = if ($env:CODUX_VT_BACKEND -in @("ghostty", "alacritty")) { $env:CODUX_VT_BACKEND } else { "ghostty" }
   $env:DMUX_ACTIVE_AI_TOOL = $Tool
 }
 

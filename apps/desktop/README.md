@@ -40,3 +40,10 @@ build the Release installer. The local and CI release builds include the
 experimental Ghostty VT backend and its pinned DLL and licenses automatically.
 Alacritty remains the default terminal backend; users can opt into Ghostty in
 Settings → General for new terminals. No packaging option is required.
+
+New terminal processes keep the compatibility defaults `TERM=xterm-256color`,
+`COLORTERM=truecolor`, and `CODUX_GPUI=1`. Both `TERM_PROGRAM` and
+`CODUX_VT_BACKEND` are set to `alacritty` or `ghostty` according to the
+actual VT engine on the PTY host. If Ghostty initialization falls back to
+Alacritty, both values are `alacritty`. Changing the preference does not
+change the environment of an already running terminal.
