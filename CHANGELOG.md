@@ -4,12 +4,20 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.1.7] - 2026-12-08
+
 ### Added
 
+- Added an opt-in experimental Ghostty VT backend for Windows x64 installers. Alacritty remains the default. The terminal setting applies to new sessions, and an unavailable Ghostty backend falls back safely to Alacritty.
+- New terminal processes keep the xterm-256color compatibility profile and expose the actual VT engine through `TERM_PROGRAM` and `CODUX_VT_BACKEND`.
+- Added Pi/Joi program-state negotiation and lifecycle reporting through terminal OSC messages, including working, waiting, and idle states.
 - Added **Handoff records**, replacing the Session History list in the task column. Every completed AI turn now produces a durable record of where the work stopped — goal, host-verified facts, constraints, decisions, unfinished steps, blockers, the live plan snapshot, and the final result — stored in a new `handoff.sqlite3` with an integrity digest and a monotonic revision per session. Records are built deterministically from user-authored transcript lines and runtime state, so they are reproducible and never present model text as fact.
 - Added **draggable handoff artifacts**: plan documents, task documents, the turn's final result, the changed-file list, and the cleaned transcript tail are each staged as an individually addressable, content-addressed product. Drag one onto any terminal to attach it — the resolved path is pasted into the AI CLI's input line, so a single unfinished tail can be handed to different work instead of forking the whole session.
 - Added a **Record Handoff Point** action that fixes a named snapshot on demand, plus open-document, reveal-artifacts, rename, delete, and resume-session actions on each handoff row.
 - Added a delivery ledger recording which artifact was handed to which terminal, so "which tail went where" is answerable after the fact.
+- Added separate Kimi API (Open Platform) and Kimi Code (membership) provider presets with their respective endpoints, model IDs, and authentication schemes for built-in AI features such as memory extraction; 401 errors now point out likely key/product mismatches.
+- Added a show-hidden-files toggle to the folder and file pickers: an eye button in the picker toolbar and the standard Ctrl/Cmd+Shift+. shortcut reveal dot-prefixed entries (such as `.config` or `.claude`) when browsing local, WSL, and remote directories; remote hosts that predate the toggle keep hiding them until updated.
+- Added an extraction-provider picker to the Memory Manager sidebar so the default memory extraction provider can be set from the memory page itself, with a hint when no eligible provider is enabled.
 
 ### Changed
 
@@ -19,16 +27,10 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- Corrected detached worktree commit labels and stale terminal activity badges.
+- Follow active Codex session switches and clear terminal status when a session closes.
+- Close terminals without blocking on the AI runtime supervisor.
 - Handoff artifacts whose source file changed or disappeared after staging are now reported as unavailable and refused at drop time, instead of delivering a stale copy as if it were current.
-
-### Added
-
-- Added separate Kimi API (Open Platform) and Kimi Code (membership) provider presets with their respective endpoints, model IDs, and authentication schemes for built-in AI features such as memory extraction; 401 errors now point out likely key/product mismatches.
-- Added a show-hidden-files toggle to the folder and file pickers: an eye button in the picker toolbar and the standard Ctrl/Cmd+Shift+. shortcut reveal dot-prefixed entries (such as `.config` or `.claude`) when browsing local, WSL, and remote directories; remote hosts that predate the toggle keep hiding them until updated.
-- Added an extraction-provider picker to the Memory Manager sidebar so the default memory extraction provider can be set from the memory page itself, with a hint when no eligible provider is enabled.
-
-### Fixed
-
 - Paused automatic memory queue processing when no eligible extraction provider is configured, preventing repeated failures and UI refresh churn while preserving queued work until a provider becomes available.
 - Fixed providers created before the `useForMemoryExtraction` flag (or hand-edited without it) disappearing from the extraction-provider picker: the settings summary now defaults the flag to on, matching what the extraction engine already does.
 - Enforced the previously inert `maxInjectedSummaryTokens` memory setting: the existing user summary injected into the extraction prompt is now capped at the configured token budget, so a runaway summary can no longer inflate every extraction request.
