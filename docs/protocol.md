@@ -39,6 +39,74 @@ fields and missing fields. For terminal recovery, v3.2 hosts advertise:
 - `terminalViewport.ownership`, `state`, `scroll`, `keyframe`.
 - `domains.hostMetrics` for pull-based remote host resource metrics.
 
+## Terminal history recovery proof (V1)
+
+The narrow history recovery contract is additive to v3.2, not a change to
+transport sequence or normal terminal input/resize/live-only subscription.
+A proof-capable host advertises `terminalBuffer.historyProofVersion: 1`. A
+controller requests V1 with `historyProofVersion: 1` and a nonempty payload
+`requestId` on its baseline request (including session resource subscription).
+A successful V1 response echoes that request and includes `historyProof` on
+every chunk. The request and proof version together constitute per-request
+negotiation; host.info is discovery, not permission to accept an unproved reply.
+
+```json
+{
+  "version": 1,
+  "sessionId": "terminal-1",
+  "sessionInstanceId": "in-memory-pty-lifetime-uuid",
+  "requestId": "request-1",
+  "baselineId": "unique-baseline-uuid",
+  "cols": 80,
+  "rows": 24,
+  "marginRows": 0,
+  "marginRowsBelow": 0,
+  "bufferEnd": 1234,
+  "bufferLength": 456,
+  "outputSeq": 7,
+  "primaryOriginComplete": true,
+  "lineLimitTruncated": false,
+  "charLimitTruncated": false
+}
+```
+
+The host derives the proof from the same queued screen/export reply and raw
+watermark as the existing baseline. The PTY-lifetime UUID is ephemeral and
+independent of the logical terminal/AI identity; it never persists. A request
+UUID is the recovery generation; an old generation or mixed snapshot must not
+install history. V1 uses an unstacked physical keyframe (zero margins); the
+screen dimensions and wrapped rows must match the consumer grid. A viewport
+request may still resize/claim according to existing ownership rules.
+Duplicates must be identical; all chunk metadata, proof, request and snapshot
+identity must agree, offsets must be contiguous and assembled character
+length must equal the bound compact length. `bufferEnd` is the existing raw
+lifetime character watermark, not the compact transfer length. `outputSeq`
+is the existing flush sequence, not an absolute row identity.
+
+Only `primaryOriginComplete: true` and both independent truncation flags
+explicitly `false` permit a compact primary candidate. Missing/null export
+flags mean unknown (e.g. alt/raw), and false origin means unproved, not
+necessarily observed eviction. These are necessary, not sufficient: prefix,
+capacity, local geometry/instance, request generation and live/acceptance
+checks still apply. Raw/alternate history is not attested by V1. No old
+`hasPrevious`, `truncated`, watermark or sequence field is repurposed as proof.
+
+On an unnegotiated or unproved historical transfer the new host sends a
+non-renderable correlated `terminal.output` buffer failure
+(`baselineFailed: true`, `baselineError`, empty `data`, no `screenData`).
+If negotiated, available failed-proof metadata is retained for diagnosis; it
+is not a successful snapshot and cannot be assembled or installed. Old offset
+history transfers cannot be safely distinguished from legacy recovery and
+are also refused, rather than exposing an unprotected recovery path.
+Live-only subscriptions and normal input, resize, listing and creation
+are not gated. A new controller refuses a response lacking its negotiated
+proof, preserves existing history/scroll/selection and displays a recovery
+failure; a new pane never installs that history. Retry is bounded and there
+is no fallback to the old history path. The new/new combination permits
+bounded, complete compact recovery when all checks pass. New/old and old/new
+refuse unknown history. Old/old remains unchanged, with its residual
+ambiguity; this protocol does not protect already deployed old/old peers.
+
 ## Terminal Input Delivery
 
 The desktop host advertises `terminalInput: {"idempotent": true, "ordered": true,

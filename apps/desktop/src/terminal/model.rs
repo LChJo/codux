@@ -9,7 +9,13 @@ struct TerminalModel {
     stdin_writer: Arc<Mutex<Box<dyn Write + Send>>>,
     session_event_rx: flume::Receiver<TerminalUiEvent>,
     events: VecDeque<TerminalInternalEvent>,
-    pending_output_bytes: Vec<u8>,
+    pending_output: VecDeque<RuntimeTerminalOutput>,
+    scrollback: usize,
+    hosted_recovery_failed: bool,
+    hosted_recovery_instance: Option<String>,
+    hosted_recovery_watermark: Option<usize>,
+    #[cfg(all(test, feature = "smoke-loopback"))]
+    truncate_next_recovery_for_test: bool,
     output_flush_pending: bool,
     snapshot_dirty: bool,
     snapshot_publish_pending: bool,
@@ -64,7 +70,7 @@ enum TerminalInternalEvent {
 impl TerminalModel {
     fn new<W>(
         stdin_writer: W,
-        bytes_rx: flume::Receiver<Vec<u8>>,
+        bytes_rx: TerminalOutputReceiver,
         session_event_rx: flume::Receiver<TerminalUiEvent>,
         session_event_wake_rx: flume::Receiver<()>,
         config: &TerminalConfig,
@@ -76,11 +82,24 @@ impl TerminalModel {
     {
         let stdin_writer: Arc<Mutex<Box<dyn Write + Send>>> =
             Arc::new(Mutex::new(Box::new(stdin_writer)));
-        let screen = Arc::new(Mutex::new(HeadlessTerminalScreen::new(
+        let screen = HeadlessTerminalScreen::new_with_backend(
+            config.vt_backend,
             config.cols,
             config.rows,
             config.scrollback,
-        )));
+            None,
+        );
+        if let Some(reason) = screen.backend_fallback_reason() {
+            codux_runtime::ai_runtime::runtime_log_line(
+                "terminal",
+                &format!(
+                    "VT backend fallback source=desktop actual={:?} reason={}",
+                    screen.backend_kind(),
+                    reason.replace(['\r', '\n'], " ")
+                ),
+            );
+        }
+        let screen = Arc::new(Mutex::new(screen));
         // Transient engine events (OSC 52 stores, BEL) hop from the worker
         // thread to the UI thread, where clipboard and bell live.
         let (engine_event_tx, engine_event_rx) =
@@ -130,7 +149,7 @@ impl TerminalModel {
             ..TerminalScreenSnapshot::default()
         });
         let reader_task = cx.spawn(async move |this: WeakEntity<Self>, cx| {
-            while let Ok(bytes) = bytes_rx.recv_async().await {
+            while let Ok(bytes) = bytes_rx.recv().await {
                 if this
                     .update(cx, |model, cx| model.receive_output(bytes, cx))
                     .is_err()
@@ -173,7 +192,13 @@ impl TerminalModel {
             stdin_writer,
             session_event_rx,
             events: VecDeque::new(),
-            pending_output_bytes: Vec::new(),
+            pending_output: VecDeque::new(),
+            scrollback: config.scrollback,
+            hosted_recovery_failed: false,
+            hosted_recovery_instance: None,
+            hosted_recovery_watermark: None,
+            #[cfg(all(test, feature = "smoke-loopback"))]
+            truncate_next_recovery_for_test: false,
             output_flush_pending: false,
             // The seeded published content is dimensions-only; the first
             // paint publishes the real screen.
@@ -211,9 +236,37 @@ impl TerminalModel {
         }
     }
 
-    fn receive_output(&mut self, bytes: Vec<u8>, cx: &mut Context<Self>) {
+    fn enqueue_output(&mut self, frame: RuntimeTerminalOutput) {
+        if frame.bytes.is_empty() && frame.baseline.is_none() {
+            return;
+        }
+        if let Some(last) = self.pending_output.back_mut()
+            && last.baseline.is_none() && frame.baseline.is_none()
+            && last.replay == frame.replay
+        {
+            last.bytes.extend(frame.bytes);
+        } else {
+            self.pending_output.push_back(frame);
+        }
+    }
+
+    fn take_pending_output(&mut self) -> Option<RuntimeTerminalOutput> {
+        let mut frame = self.pending_output.pop_front()?;
+        if frame.baseline.is_none() && frame.bytes.len() > TERMINAL_OUTPUT_MAX_BYTES_PER_FLUSH {
+            let rest = frame.bytes.split_off(TERMINAL_OUTPUT_MAX_BYTES_PER_FLUSH);
+            self.pending_output.push_front(RuntimeTerminalOutput {
+                bytes: rest,
+                replay: frame.replay,
+                baseline: None,
+                recovery_ack: None,
+            });
+        }
+        Some(frame)
+    }
+
+    fn receive_output(&mut self, frame: RuntimeTerminalOutput, cx: &mut Context<Self>) {
+        self.enqueue_output(frame);
         if self.output_flush_pending {
-            self.pending_output_bytes.extend(bytes);
             return;
         }
 
@@ -221,7 +274,6 @@ impl TerminalModel {
         // Append to the pending buffer and drain at most one capped chunk now;
         // a large burst (session restore) keeps the remainder for the next
         // frame instead of processing everything synchronously.
-        self.pending_output_bytes.extend(bytes);
         self.drain_pending_output(cx);
         self.schedule_pending_output_flush(cx);
     }
@@ -230,22 +282,165 @@ impl TerminalModel {
     /// output. Returns true if bytes remained unprocessed (caller should keep
     /// the flush armed so the rest drains on the next frame).
     fn drain_pending_output(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.pending_output_bytes.is_empty() {
+        let Some(frame) = self.take_pending_output() else {
             return false;
+        };
+        if let Some(baseline) = frame.baseline {
+            let apply = || {
+                self.process_pending_events(cx);
+                self.apply_model_events();
+                baseline.and_then(|baseline| self.apply_verified_hosted_baseline(&frame.bytes, &baseline))
+            };
+            let result = if let Some(ack) = frame.recovery_ack {
+                let Some(result) = ack.apply(apply) else { return !self.pending_output.is_empty(); };
+                result
+            } else {
+                apply()
+            };
+            let was_failed = self.hosted_recovery_failed;
+            self.hosted_recovery_failed = result.is_err();
+            if let Err(error) = result {
+                codux_runtime::runtime_trace::runtime_trace("terminal-restore", &error);
+                self.title = Some(format!("Terminal recovery: {error}"));
+            } else if was_failed {
+                self.title = None;
+            }
+            self.snapshot_dirty = true;
+            self.request_snapshot_publish(cx);
+            self.notify_if_render_visible(cx);
+        } else if !self.hosted_recovery_failed {
+            self.process_output_bytes(&frame.bytes, frame.replay, cx);
         }
-        if self.pending_output_bytes.len() <= TERMINAL_OUTPUT_MAX_BYTES_PER_FLUSH {
-            let bytes = std::mem::take(&mut self.pending_output_bytes);
-            self.process_output_bytes(&bytes, cx);
-            return false;
+        !self.pending_output.is_empty()
+    }
+
+    fn apply_verified_hosted_baseline(
+        &mut self,
+        history: &[u8],
+        baseline: &codux_runtime::runtime_terminal::RuntimeTerminalBaseline,
+    ) -> Result<(), String> {
+        let proof = baseline.history_proof.as_ref().ok_or("Host history integrity proof missing")?;
+        let geometry = self.handle.screen.lock().snapshot();
+        if proof.version != 1 || !proof.primary_origin_complete
+            || proof.line_limit_truncated != Some(false) || proof.char_limit_truncated != Some(false)
+            || proof.session_instance_id.is_empty()
+            || proof.buffer_end != baseline.buffer_end || baseline.has_previous
+            || std::str::from_utf8(history).map_err(|_| "Invalid baseline UTF-8")?.chars().count() != proof.buffer_length
+            || proof.cols != geometry.cols || proof.rows != geometry.rows
+            || baseline.screen_data.is_empty() || baseline.wrapped_rows.len() != proof.rows
+            || proof.margin_rows != 0 || proof.margin_rows_below != 0
+            || self.hosted_recovery_instance.as_ref().is_some_and(|id| id != &proof.session_instance_id)
+            || self.hosted_recovery_watermark.is_some_and(|end| end > proof.buffer_end)
+        {
+            return Err("Host history integrity proof is incomplete or mismatched".into());
         }
-        // Split off a capped chunk; the VT parser is stateful across calls, so
-        // any byte boundary is safe to resume from.
-        let rest = self
-            .pending_output_bytes
-            .split_off(TERMINAL_OUTPUT_MAX_BYTES_PER_FLUSH);
-        let chunk = std::mem::replace(&mut self.pending_output_bytes, rest);
-        self.process_output_bytes(&chunk, cx);
-        true
+        self.apply_hosted_baseline(history, baseline)?;
+        self.hosted_recovery_instance = Some(proof.session_instance_id.clone());
+        self.hosted_recovery_watermark = Some(proof.buffer_end);
+        Ok(())
+    }
+
+    fn apply_hosted_baseline(
+        &mut self,
+        history: &[u8],
+        baseline: &codux_runtime::runtime_terminal::RuntimeTerminalBaseline,
+    ) -> Result<(), String> {
+        #[cfg(all(test, feature = "smoke-loopback"))]
+        let history = if std::mem::take(&mut self.truncate_next_recovery_for_test) {
+            &[][..]
+        } else { history };
+        let mut screen = self.handle.screen.lock();
+        let before = screen.snapshot();
+        let mut candidate = HeadlessTerminalScreen::new_with_backend(
+            screen.backend_kind(), before.cols, before.rows, self.scrollback, None,
+        );
+        candidate.rebuild_from_baseline(history, baseline.screen_data.as_bytes(), &baseline.wrapped_rows);
+        if screen.backend_kind() == codux_terminal_core::VtBackendKind::Ghostty {
+            if candidate.backend_kind() != screen.backend_kind() {
+                return Err("Host baseline candidate backend changed".into());
+            }
+            // A host origin proof attests the input, not the capacity of the
+            // receiving engine. Require the complete canonical export to
+            // round-trip before installing a Ghostty recovery candidate.
+            let replayed = candidate
+                .baseline_snapshot_request(200000, 2000, None)
+                .snapshot_with_integrity();
+            if !replayed.history.is_some_and(|export| {
+                !export.line_limit_truncated && !export.char_limit_truncated
+                    && export.data.as_bytes() == history
+            }) {
+                return Err("Host baseline history cannot be retained exactly by Ghostty".into());
+            }
+        }
+        let after = candidate.snapshot();
+        if baseline.history_proof.is_some() && after.input_mode.alternate_screen {
+            return Err("Alternate-screen raw history is not proved".into());
+        }
+        let old_history = before.total_lines.saturating_sub(before.rows);
+        let new_history = after.total_lines.saturating_sub(after.rows);
+        // A saturated export or replay grid can have discarded its oldest
+        // rows. Equal content at the new origin cannot prove continuity.
+        let ambiguous_origin = after.total_lines >= codux_runtime::terminal_pty::REMOTE_SCREEN_SCROLLBACK_CAP
+            || new_history >= self.scrollback;
+        if baseline.history_proof.is_some() && ambiguous_origin {
+            return Err("Host baseline exceeds the pane's provable history capacity".into());
+        }
+        let offset = if after.input_mode.alternate_screen {
+            // The host uses raw replay for alt-screen baselines. A suffix alone
+            // cannot prove the hidden primary screen is reconstructible.
+            if baseline.has_previous || std::str::from_utf8(history).map_err(|_| "Invalid baseline UTF-8")?.chars().count() != baseline.buffer_end {
+                return Err("Host alternate-screen baseline does not retain the complete raw history".into());
+            }
+            0
+        } else if before.input_mode.alternate_screen {
+            let (old_offset, old_rows) = screen.primary_history()
+                .ok_or("Cannot verify hidden primary history")?;
+            let (_, new_rows) = candidate.primary_history()
+                .ok_or("Cannot verify candidate primary history")?;
+            if !old_rows.is_empty() && ambiguous_origin {
+                return Err("Host baseline may have discarded the hidden primary scrollback origin".into());
+            }
+            if !new_rows.starts_with(&old_rows) {
+                return Err("Host baseline no longer contains the hidden primary scrollback prefix".into());
+            }
+            if old_offset == 0 { 0 } else { old_offset + new_rows.len() - old_rows.len() }
+        } else {
+            if old_history > 0 && ambiguous_origin {
+                return Err("Host baseline may have discarded the pane's scrollback origin".into());
+            }
+            if new_history < old_history {
+                return Err("Host baseline retains less scrollback than the pane".into());
+            }
+            // Compare retained historical rows by position, never use text to
+            // deduplicate output or select between repeated matching lines.
+            for top in (0..old_history).step_by(before.rows.max(1)) {
+                let old = screen.snapshot_at_offset_request(old_history - top).snapshot();
+                let new = candidate.snapshot_at_offset_request(new_history - top).snapshot();
+                let rows = before.rows.min(old_history - top);
+                if !old.cells.iter().filter(|cell| cell.row < rows as i32)
+                    .eq(new.cells.iter().filter(|cell| cell.row < rows as i32))
+                    || old.wrapped_rows.get(..rows) != new.wrapped_rows.get(..rows)
+                {
+                    return Err("Host baseline no longer contains the pane's retained scrollback prefix".into());
+                }
+            }
+            if before.display_offset == 0 { 0 } else {
+                before.display_offset + new_history - old_history
+            }
+        };
+        // Install into the existing screen/engine identity only after checking
+        // the complete candidate. The screen lock excludes snapshot readers.
+        screen.rebuild_from_baseline(history, baseline.screen_data.as_bytes(), &baseline.wrapped_rows);
+        screen.scroll_to_offset(offset);
+        drop(screen);
+        self.restored_bootstrap_active = false;
+        self.sync_output_depth = 0;
+        self.sync_output_pending_notify = false;
+        self.sync_output_scan_tail.clear();
+        self.color_scheme_state.scan_tail.clear();
+        self.notify_scan_tail.clear();
+        self.snapshot_dirty = true;
+        Ok(())
     }
 
     fn schedule_pending_output_flush(&mut self, cx: &mut Context<Self>) {
@@ -261,7 +456,7 @@ impl TerminalModel {
     }
 
     fn flush_output(&mut self, cx: &mut Context<Self>) {
-        if self.pending_output_bytes.is_empty() {
+        if self.pending_output.is_empty() {
             if self.process_pending_events(cx) || self.snapshot_dirty {
                 self.request_snapshot_publish(cx);
                 self.notify_if_render_visible(cx);
@@ -279,7 +474,7 @@ impl TerminalModel {
         }
     }
 
-    fn process_output_bytes(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
+    fn process_output_bytes(&mut self, bytes: &[u8], replay: bool, cx: &mut Context<Self>) {
         // Apply any pending viewport resize before parsing this output. A mobile
         // handoff resizes the PTY and the running TUI repaints for the new grid,
         // but the viewport event and the output bytes arrive on separate
@@ -290,15 +485,10 @@ impl TerminalModel {
         // before the bytes are parsed.
         let pending_event_notify = self.process_pending_events(cx);
         self.apply_model_events();
-        self.replace_restored_bootstrap_before_output(bytes.len());
-        let sync_update = self.update_synchronized_output_state(bytes);
-        let color_scheme_update =
-            update_terminal_color_scheme_state(bytes, &mut self.color_scheme_state);
-        self.respond_to_color_scheme_queries(color_scheme_update.query_count);
-        for notification in scan_terminal_osc_notifications(bytes, &mut self.notify_scan_tail) {
+        let (sync_update, color_scheme_update, notifications) = self.process_output_data(bytes, replay);
+        for notification in notifications {
             self.show_osc_notification(notification, cx);
         }
-        self.process_bytes(bytes);
         trace_terminal_protocol_bytes(
             bytes,
             sync_update,
@@ -320,6 +510,31 @@ impl TerminalModel {
         if should_publish || self.snapshot_dirty {
             self.request_snapshot_publish(cx);
         }
+    }
+
+    fn process_output_data(
+        &mut self,
+        bytes: &[u8],
+        replay: bool,
+    ) -> (SyncOutputUpdate, TerminalColorSchemeUpdate, Vec<TerminalOscNotification>) {
+        self.replace_restored_bootstrap_before_output(bytes.len());
+        if replay {
+            // Historical bytes must not reach live query or notification scanners.
+            self.color_scheme_state.scan_tail.clear();
+            self.notify_scan_tail.clear();
+            self.sync_output_scan_tail.clear();
+            self.handle.screen.lock().process_replay(bytes);
+            self.snapshot_dirty = true;
+            return (SyncOutputUpdate { should_notify: true, ..Default::default() },
+                TerminalColorSchemeUpdate::default(), Vec::new());
+        }
+        let sync_update = self.update_synchronized_output_state(bytes);
+        let color_scheme_update =
+            update_terminal_color_scheme_state(bytes, &mut self.color_scheme_state);
+        self.respond_to_color_scheme_queries(color_scheme_update.query_count);
+        let notifications = scan_terminal_osc_notifications(bytes, &mut self.notify_scan_tail);
+        self.process_bytes(bytes);
+        (sync_update, color_scheme_update, notifications)
     }
 
     #[cfg(test)]
@@ -419,7 +634,9 @@ impl TerminalModel {
             }
             TerminalUiEvent::Reconnected => {
                 self.exited = false;
-                self.title = None;
+                if !self.hosted_recovery_failed {
+                    self.title = None;
+                }
                 true
             }
         }
@@ -730,7 +947,7 @@ impl TerminalModel {
 
     fn snapshot_publish_deferred(&self) -> bool {
         self.output_flush_pending
-            || !self.pending_output_bytes.is_empty()
+            || !self.pending_output.is_empty()
             || self.sync_output_depth > 0
     }
 
@@ -819,6 +1036,9 @@ impl TerminalModel {
     }
 
     fn osc_title(&self) -> Option<String> {
+        if self.hosted_recovery_failed {
+            return self.title.clone();
+        }
         self.handle.snapshot.lock().title.clone()
     }
 
@@ -1134,7 +1354,13 @@ impl TerminalModel {
             }) as Box<dyn Write + Send>)),
             session_event_rx,
             events: VecDeque::new(),
-            pending_output_bytes: Vec::new(),
+            pending_output: VecDeque::new(),
+            scrollback,
+            hosted_recovery_failed: false,
+            hosted_recovery_instance: None,
+            hosted_recovery_watermark: None,
+            #[cfg(all(test, feature = "smoke-loopback"))]
+            truncate_next_recovery_for_test: false,
             output_flush_pending: false,
             snapshot_dirty: false,
             snapshot_publish_pending: false,

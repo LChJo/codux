@@ -165,6 +165,117 @@ fn terminal_process_and_runtime_binding_share_one_generated_instance_identity() 
     );
 }
 
+#[cfg(windows)]
+#[test]
+fn vt_backend_creation_and_identity_reuse() {
+    use codux_terminal_core::VtBackendKind;
+    let manager = TerminalManager::new();
+    let mut config = TerminalPtyConfig {
+        terminal_id: Some(format!("vt-reuse-{}", Uuid::new_v4())),
+        cwd: Some(std::env::temp_dir().to_string_lossy().into_owned()),
+        shell: Some(std::env::current_exe().unwrap().to_string_lossy().into_owned()),
+        command: Some("terminal_pty::tests::manager::terminal_instance_identity_fixture".into()),
+        env: Some([("CODUX_TEST_TERMINAL_INSTANCE_FIXTURE".into(), "1".into())].into()),
+        ..Default::default()
+    };
+    let emit: EventSink = Arc::new(|_| true);
+    let (first, _) = manager
+        .attach_or_create_with_context(config.clone(), None, emit.clone())
+        .unwrap();
+    assert_eq!(first.screen.lock().backend_fallback_reason(), None);
+    config.vt_backend = VtBackendKind::Ghostty;
+    let (reused, _) = manager
+        .attach_or_create_with_context(config.clone(), None, emit.clone())
+        .unwrap();
+    assert!(Arc::ptr_eq(&first, &reused));
+    assert_eq!(reused.screen.lock().backend_fallback_reason(), None);
+    config.terminal_id = Some(format!("vt-new-{}", Uuid::new_v4()));
+    let (fresh, output) = manager
+        .attach_or_create_with_context(config, None, emit)
+        .unwrap();
+    let expected = if std::env::var_os("CODUX_T26_EXPECT_GHOSTTY").is_some() {
+        (VtBackendKind::Ghostty, None)
+    } else {
+        let reason = if std::env::var_os("CODUX_T42_EXPECT_MISSING_DLL").is_some() {
+            "ghostty-init-failed: native library unavailable"
+        } else {
+            "backend-unavailable"
+        };
+        (VtBackendKind::Alacritty, Some(reason))
+    };
+    assert_eq!(fresh.screen.lock().backend_kind(), expected.0);
+    assert_eq!(fresh.screen.lock().backend_fallback_reason().as_deref(), expected.1);
+    let expected = format!(
+        "INSTANCE={}",
+        fresh.ai_runtime_binding().terminal_instance_id.unwrap()
+    );
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let mut text = String::new();
+    while Instant::now() < deadline && !text.contains(&expected) {
+        if let Ok(bytes) = output.recv_timeout(Duration::from_millis(100)) {
+            text.push_str(&String::from_utf8_lossy(&bytes));
+        }
+    }
+    manager.kill_and_wait(fresh.id(), Duration::from_secs(3)).unwrap();
+    manager.kill_and_wait(first.id(), Duration::from_secs(3)).unwrap();
+    assert!(text.contains(&expected), "fresh PTY output: {text:?}");
+}
+
+#[cfg(windows)]
+#[test]
+fn vt_backend_reattach_retains_host_and_viewport() {
+    use codux_terminal_core::VtBackendKind;
+
+    let manager = TerminalManager::new();
+    let mut config = TerminalPtyConfig {
+        terminal_id: Some(format!("vt-reattach-{}", Uuid::new_v4())),
+        cwd: Some(std::env::temp_dir().to_string_lossy().into_owned()),
+        shell: Some(std::env::current_exe().unwrap().to_string_lossy().into_owned()),
+        command: Some("terminal_pty::tests::manager::terminal_instance_identity_fixture".into()),
+        env: Some([("CODUX_TEST_TERMINAL_INSTANCE_FIXTURE".into(), "1".into())].into()),
+        cols: Some(100),
+        rows: Some(24),
+        ..Default::default()
+    };
+    let emit: EventSink = Arc::new(|_| true);
+    let (host, rx) = manager
+        .attach_or_create_with_context(config.clone(), None, emit.clone())
+        .unwrap();
+    let id = host.id().to_string();
+    let instance = host.ai_runtime_binding().terminal_instance_id.unwrap();
+    let marker = format!("INSTANCE={instance}");
+    assert!(recv_until_contains(&rx, &marker, Duration::from_secs(8)).contains(&marker));
+    let claimed = manager.claim_viewport(&id, "remote:t36-fixture").unwrap();
+    assert_eq!(claimed.owner, "remote:t36-fixture");
+    let baseline = host.baseline_snapshot(4096, Some(24));
+    let before = host.screen_snapshot();
+    config.vt_backend = VtBackendKind::Ghostty;
+    let (reattached, replay) = manager
+        .attach_or_create_with_context(config, None, emit)
+        .unwrap();
+    assert!(recv_until_contains(&replay, &marker, Duration::from_secs(3)).contains(&marker));
+    assert!(Arc::ptr_eq(&host, &reattached));
+    assert_eq!(reattached.ai_runtime_binding().terminal_instance_id.as_deref(), Some(instance.as_str()));
+    assert_eq!(reattached.screen.lock().backend_kind(), VtBackendKind::Alacritty);
+    assert_eq!(reattached.screen.lock().backend_fallback_reason(), None);
+    assert_eq!(reattached.screen_snapshot(), before);
+    assert_eq!(manager.viewport_state(&id).unwrap().owner, claimed.owner);
+
+    let mut client = codux_terminal_core::RemotePtySession::<String>::new(4096);
+    client.resize_screen(100, 24);
+    client.replace_from_baseline(
+        &baseline.data,
+        Some(&baseline.screen.data),
+        Some(&baseline.screen.wrapped_rows),
+        Some(baseline.buffer_length),
+        Some(baseline.buffer_end),
+        Some(1),
+    );
+    assert!(client.screen_snapshot().data.contains(&marker));
+    manager.release_viewport(&id, "remote:t36-fixture").unwrap();
+    manager.kill_and_wait(&id, Duration::from_secs(3)).unwrap();
+}
+
 #[cfg(unix)]
 #[test]
 fn terminal_manager_reuses_session_and_broadcasts_to_subscribers() {

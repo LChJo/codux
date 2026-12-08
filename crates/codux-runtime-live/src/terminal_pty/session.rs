@@ -1,4 +1,9 @@
 use super::*;
+use codux_terminal_core::{HeadlessTerminalBaselineRequest, HeadlessTerminalBaselineSnapshot};
+
+#[cfg(test)]
+#[path = "tests/baseline_integrity.rs"]
+mod baseline_integrity_tests;
 
 type TerminalPtySpawnResult = (
     TerminalPtySession,
@@ -14,10 +19,148 @@ pub struct TerminalBaselineSnapshot {
     pub buffer_length: usize,
     pub buffer_end: usize,
     pub screen: TerminalScreenSnapshot,
+    session_instance_id: Option<String>,
+    // Internal metadata from the same worker reply as screen (including geometry).
+    pub(crate) integrity: TerminalBaselineIntegrity,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct TerminalBaselineIntegrity {
+    /// Conservative primary-grid origin proof, not raw history completeness.
+    /// False includes unproved origin and failed worker requests.
+    pub(crate) primary_origin_complete: bool,
+    /// None on the raw fallback path; no compact export was sampled.
+    pub(crate) compact_export: Option<CompactExportTruncation>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct CompactExportTruncation {
+    pub(crate) line_limit_truncated: bool,
+    pub(crate) char_limit_truncated: bool,
+}
+
+/// Owns the raw watermark and its corresponding queued worker request.
+struct PendingTerminalBaseline {
+    raw: (String, usize, usize, usize),
+    request: HeadlessTerminalBaselineRequest,
+}
+
+impl PendingTerminalBaseline {
+    fn queue(
+        output_commit: &parking_lot::Mutex<()>,
+        history: &parking_lot::Mutex<RingHistory>,
+        screen: &parking_lot::Mutex<HeadlessTerminalScreen>,
+        max_chars: usize,
+        viewport_max_lines: Option<usize>,
+    ) -> Self {
+        let _commit = output_commit.lock();
+        let raw = history.lock().snapshot_tail(max_chars);
+        let request = screen.lock().baseline_snapshot_request(
+            max_chars,
+            REMOTE_SCREEN_SCROLLBACK_CAP,
+            viewport_max_lines,
+        );
+        Self { raw, request }
+    }
+
+    fn finish(self) -> TerminalBaselineSnapshot {
+        // Waiting for the worker must not hold the commit or screen lock.
+        TerminalBaselineSnapshot::from_sample(self.raw, self.request.snapshot_with_integrity())
+    }
+}
+
+impl TerminalBaselineSnapshot {
+    pub fn into_history_window(
+        self, session_id: &str, request_id: Option<String>, output_seq: i64,
+    ) -> codux_protocol::RemoteTerminalBufferWindow {
+        let history_proof = request_id.as_deref()
+            .and_then(|request| self.wire_history_proof(session_id, request, output_seq));
+        let (screen_data, screen_wrapped_rows) = (!self.screen.data.is_empty())
+            .then(|| (Some(self.screen.data), Some(self.screen.wrapped_rows)))
+            .unwrap_or_default();
+        codux_protocol::RemoteTerminalBufferWindow {
+            data: self.data, screen_data, screen_wrapped_rows,
+            offset: self.offset, total_characters: self.buffer_length,
+            buffer_end: Some(self.buffer_end), truncated: false,
+            output_seq: Some(output_seq), request_id, tail: true,
+            has_previous: self.offset > 0, baseline_failed: false, history_proof,
+        }
+    }
+
+    fn wire_history_proof(
+        &self, session_id: &str, request_id: &str, output_seq: i64,
+    ) -> Option<codux_protocol::TerminalHistoryProof> {
+        Some(self.history_proof(session_id, self.session_instance_id.as_deref()?, request_id, output_seq))
+    }
+
+    fn history_proof(
+        &self, session_id: &str, instance_id: &str, request_id: &str, output_seq: i64,
+    ) -> codux_protocol::TerminalHistoryProof {
+        let export = self.integrity.compact_export.as_ref();
+        codux_protocol::TerminalHistoryProof {
+            version: codux_protocol::TERMINAL_HISTORY_PROOF_VERSION,
+            session_id: session_id.to_owned(),
+            session_instance_id: instance_id.to_owned(),
+            request_id: request_id.to_owned(),
+            baseline_id: uuid::Uuid::new_v4().to_string(),
+            cols: self.screen.cols,
+            rows: self.screen.rows,
+            margin_rows: self.screen.margin_rows,
+            margin_rows_below: self.screen.margin_rows_below,
+            buffer_end: self.buffer_end,
+            buffer_length: self.buffer_length,
+            output_seq,
+            primary_origin_complete: self.integrity.primary_origin_complete,
+            line_limit_truncated: export.map(|e| e.line_limit_truncated),
+            char_limit_truncated: export.map(|e| e.char_limit_truncated),
+        }
+    }
+
+    fn from_sample(
+        raw: (String, usize, usize, usize),
+        sample: HeadlessTerminalBaselineSnapshot,
+    ) -> Self {
+        let (raw_data, raw_offset, raw_buffer_length, buffer_end) = raw;
+        let integrity = TerminalBaselineIntegrity {
+            primary_origin_complete: sample.primary_origin_complete,
+            compact_export: sample
+                .history
+                .as_ref()
+                .map(|export| CompactExportTruncation {
+                    line_limit_truncated: export.line_limit_truncated,
+                    char_limit_truncated: export.char_limit_truncated,
+                }),
+        };
+        // Tail snapshot offsets describe the compact transfer; buffer_end is
+        // still the atomic raw PTY watermark used to trim overlapping live data.
+        let (data, offset, buffer_length) = match sample.history {
+            Some(export) => {
+                let len = export.data.chars().count();
+                (export.data, 0, len)
+            }
+            None => (raw_data, raw_offset, raw_buffer_length),
+        };
+        Self {
+            data,
+            offset,
+            buffer_length,
+            buffer_end,
+            screen: sample.snapshot,
+            session_instance_id: None,
+            integrity,
+        }
+    }
+}
+
+fn new_history_instance_id() -> String {
+    Uuid::new_v4().to_string()
 }
 
 pub struct TerminalPtySession {
     pub(super) id: String,
+    // The hosted logical session key can be reused across PTY lifetimes.
+    // A history proof is valid only for this in-memory PTY instance.
+    history_instance_id: String,
     pub(super) stdin_writer: Arc<parking_lot::Mutex<Box<dyn Write + Send>>>,
     pub(super) input_capture: Arc<parking_lot::Mutex<TerminalInputCapture>>,
     pub(super) output_capture: Arc<parking_lot::Mutex<TerminalOutputCapture>>,
@@ -134,12 +277,23 @@ impl TerminalPtySession {
                 let _ = writer.flush();
             })
         };
-        let mut terminal_screen = HeadlessTerminalScreen::new_with_responder(
+        let mut terminal_screen = HeadlessTerminalScreen::new_with_backend(
+            config.vt_backend,
             cols as usize,
             rows as usize,
             initial_remote_screen_scrollback,
             Some(responder),
         );
+        if let Some(reason) = terminal_screen.backend_fallback_reason() {
+            crate::ai_runtime::runtime_log_line(
+                "terminal",
+                &format!(
+                    "VT backend fallback source=host actual={:?} reason={}",
+                    terminal_screen.backend_kind(),
+                    reason.replace(['\r', '\n'], " ")
+                ),
+            );
+        }
         let query_colors = Arc::new(parking_lot::Mutex::new(local_query_colors));
         terminal_screen.set_query_colors(*query_colors.lock());
         let screen = Arc::new(parking_lot::Mutex::new(terminal_screen));
@@ -270,6 +424,7 @@ impl TerminalPtySession {
         Ok((
             Self {
                 id,
+                history_instance_id: new_history_instance_id(),
                 stdin_writer,
                 input_capture,
                 output_capture,
@@ -417,35 +572,16 @@ impl TerminalPtySession {
         max_chars: usize,
         viewport_max_lines: Option<usize>,
     ) -> TerminalBaselineSnapshot {
-        let (raw_data, raw_offset, raw_buffer_length, buffer_end, request) = {
-            let _commit = self.output_commit.lock();
-            let (data, offset, buffer_length, buffer_end) =
-                self.history.lock().snapshot_tail(max_chars);
-            let screen = self.screen.lock();
-            let request = screen.baseline_snapshot_request(
-                max_chars,
-                REMOTE_SCREEN_SCROLLBACK_CAP,
-                viewport_max_lines,
-            );
-            (data, offset, buffer_length, buffer_end, request)
-        };
-        let (parsed_history, screen) = request.snapshot();
-        // Tail snapshot offsets describe the compact transfer; buffer_end is
-        // still the atomic raw PTY watermark used to trim overlapping live data.
-        let (data, offset, buffer_length) = match parsed_history {
-            Some(data) => {
-                let len = data.chars().count();
-                (data, 0, len)
-            }
-            None => (raw_data, raw_offset, raw_buffer_length),
-        };
-        TerminalBaselineSnapshot {
-            data,
-            offset,
-            buffer_length,
-            buffer_end,
-            screen,
-        }
+        let mut baseline = PendingTerminalBaseline::queue(
+            &self.output_commit,
+            &self.history,
+            &self.screen,
+            max_chars,
+            viewport_max_lines,
+        )
+        .finish();
+        baseline.session_instance_id = Some(self.history_instance_id.clone());
+        baseline
     }
 
     pub fn screen_snapshot(&self) -> TerminalScreenSnapshot {

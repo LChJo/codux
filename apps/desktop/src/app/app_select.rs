@@ -13,6 +13,7 @@ const CODUX_SELECT_LINE_HEIGHT: Rems = Rems(1.125);
 pub(in crate::app) struct CoduxSelectOption {
     pub(in crate::app) value: String,
     pub(in crate::app) label: SharedString,
+    pub(in crate::app) disabled: bool,
 }
 
 impl CoduxSelectOption {
@@ -20,6 +21,7 @@ impl CoduxSelectOption {
         Self {
             value: value.into(),
             label: label.into(),
+            disabled: false,
         }
     }
 }
@@ -106,16 +108,19 @@ pub(in crate::app) fn codux_select(
                     let selected = value == selected_value;
                     let action = action.clone();
                     let app_entity = app_entity.clone();
-                    menu.item(
-                        PopupMenuItem::new(item.label.clone())
-                            .checked(selected)
-                            .on_click(move |_, window, cx| {
-                                cx.update_entity(&app_entity, |app, cx| {
-                                    action(app, value.clone(), window, cx);
-                                    cx.notify();
-                                });
-                            }),
-                    )
+                    let menu_item = PopupMenuItem::new(item.label.clone())
+                        .checked(selected)
+                        .disabled(item.disabled);
+                    if item.disabled {
+                        menu.item(menu_item)
+                    } else {
+                        menu.item(menu_item.on_click(move |_, window, cx| {
+                            cx.update_entity(&app_entity, |app, cx| {
+                                action(app, value.clone(), window, cx);
+                                cx.notify();
+                            });
+                        }))
+                    }
                 },
             )
         })

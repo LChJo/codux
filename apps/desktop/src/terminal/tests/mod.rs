@@ -1,4 +1,5 @@
 mod colors;
+mod combination_matrix;
 mod favorite_commands;
 mod fixtures;
 mod ime;

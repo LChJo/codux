@@ -5,6 +5,9 @@ struct HostedTestController {
     actions: std::sync::Mutex<Vec<String>>,
     terminals: Vec<String>,
     reject_input: bool,
+    frames: std::sync::Mutex<Option<codux_runtime::runtime_terminal::RuntimeTerminalFrameForwarder>>,
+    create_seed: std::sync::Mutex<Option<RuntimeTerminalOutput>>,
+    recovery_seed: std::sync::Mutex<Option<RuntimeTerminalOutput>>,
 }
 
 impl HostedTestController {
@@ -13,6 +16,7 @@ impl HostedTestController {
             actions: std::sync::Mutex::new(Vec::new()),
             terminals: terminals.iter().map(|value| value.to_string()).collect(),
             reject_input: false,
+            ..Default::default()
         }
     }
 
@@ -28,6 +32,9 @@ impl RuntimeTerminalController for HostedTestController {
             .clone()
             .ok_or_else(|| "terminal id missing".to_string())?;
         self.record(format!("open:{session_id}"));
+        if let Some(seed) = self.create_seed.lock().unwrap().take() {
+            self.frames.lock().unwrap().as_ref().unwrap()(seed);
+        }
         Ok(session_id)
     }
 
@@ -68,6 +75,27 @@ impl RuntimeTerminalController for HostedTestController {
 
     fn unregister_terminal_output(&self, _session_id: &str) {}
 
+    fn register_terminal_frames(
+        &self,
+        session_id: &str,
+        forwarder: codux_runtime::runtime_terminal::RuntimeTerminalFrameForwarder,
+    ) {
+        self.record(format!("output:{session_id}"));
+        *self.frames.lock().unwrap() = Some(forwarder);
+    }
+
+    fn register_terminal_recovery(
+        &self,
+        session_id: &str,
+        forwarder: codux_runtime::runtime_terminal::RuntimeTerminalFrameForwarder,
+    ) {
+        self.record(format!("recovery:{session_id}"));
+        if let Some(seed) = self.recovery_seed.lock().unwrap().take() {
+            forwarder(seed);
+        }
+        *self.frames.lock().unwrap() = Some(forwarder);
+    }
+
     fn register_terminal_events(
         &self,
         session_id: &str,
@@ -75,6 +103,76 @@ impl RuntimeTerminalController for HostedTestController {
     ) {
         self.record(format!("events:{session_id}"));
     }
+}
+
+#[test]
+fn hosted_new_pane_preserves_live_marker_when_next_frame_erases_at_host_cursor() {
+    use codux_runtime::runtime_terminal::RuntimeTerminalBaseline;
+    let mut host = HeadlessTerminalScreen::new(20, 4, 100);
+    host.process_replay(b"BASE\r\nGAP\r\n\r\nLIVE\x1b[3;1H");
+    let (history, key) = host.baseline_snapshot_request(200000, 2000, None).snapshot();
+    let history = history.unwrap().into_bytes();
+    let controller = Arc::new(HostedTestController {
+        create_seed: std::sync::Mutex::new(Some(RuntimeTerminalOutput {
+            bytes: history.clone(), replay: true, baseline: None, recovery_ack: None,
+        })),
+        recovery_seed: std::sync::Mutex::new(Some(RuntimeTerminalOutput {
+            bytes: history.clone(), replay: true,
+            baseline: Some(Ok(RuntimeTerminalBaseline {
+                history_proof: Some(codux_runtime::runtime_terminal::TerminalHistoryProof {
+                    version: 1, session_id: "terminal-1".into(), session_instance_id: "instance".into(),
+                    request_id: "req".into(), baseline_id: "baseline".into(),
+                    cols: key.cols, rows: key.rows, margin_rows: 0, margin_rows_below: 0,
+                    buffer_end: 27, buffer_length: std::str::from_utf8(&history).unwrap().chars().count(),
+                    output_seq: 1, primary_origin_complete: true,
+                    line_limit_truncated: Some(false), char_limit_truncated: Some(false),
+                }),
+                screen_data: key.data, wrapped_rows: key.wrapped_rows, buffer_end: 27, has_previous: false,
+            })),
+            recovery_ack: None,
+        })),
+        ..Default::default()
+    });
+    let config = TerminalPtyConfig { terminal_id: Some("terminal-1".into()), ..Default::default() };
+    let (binding, _) = TerminalSessionBinding::pending(config.clone());
+    let (output_tx, rx) = flume::unbounded();
+    let (_, layout_rx) = mpsc::channel();
+    let pending = PendingTerminalAttach {
+        session: binding,
+        output_tx,
+        session_event_tx: flume::unbounded().0,
+        session_event_wake_tx: flume::unbounded().0,
+        terminal_id: config.terminal_id.clone(),
+        initial_layout_rx: layout_rx,
+    };
+    let mut preference = terminal_config();
+    preference.cols = 20;
+    preference.rows = 4;
+    assert_eq!(TerminalPane::attach_pending_session_hosted(controller.clone(), config, preference, pending).unwrap(), "terminal-1");
+    let mut model = TerminalModel::new_for_test(20, 4, 100);
+    let apply_frame = |model: &mut TerminalModel, frame: RuntimeTerminalOutput| {
+        if let Some(baseline) = frame.baseline {
+            model.apply_verified_hosted_baseline(&frame.bytes, &baseline.unwrap()).unwrap();
+        } else {
+            model.process_output_data(&frame.bytes, frame.replay);
+        }
+    };
+    for frame in rx.try_iter() { apply_frame(&mut model, frame); }
+    let before = model.handle.screen.lock().snapshot();
+    assert!(before.data.contains("LIVE"));
+    let live = b"\x1b[2KAFTER";
+    host.process_replay(live);
+    controller.frames.lock().unwrap().as_ref().unwrap()(RuntimeTerminalOutput {
+        bytes: live.to_vec(), replay: false, baseline: None, recovery_ack: None,
+    });
+    for frame in rx.try_iter() { apply_frame(&mut model, frame); }
+    let actual = model.handle.screen.lock().snapshot();
+    let expected = host.snapshot();
+    assert!(actual.data.contains("LIVE"), "LIVE disappeared after cursor-relative live erase");
+    assert_eq!(actual.cells, expected.cells);
+    assert_eq!(actual.cursor, expected.cursor);
+    assert_eq!(actual.wrapped_rows, expected.wrapped_rows);
+    assert!(model.written_bytes_for_test().is_empty());
 }
 
 #[test]
@@ -231,4 +329,13 @@ fn reconnect_event_clears_terminal_failure_state() {
     assert!(model.apply_ui_event(TerminalUiEvent::Reconnected));
     assert!(!model.exited);
     assert!(model.title.is_none());
+}
+
+#[test]
+fn reconnect_event_does_not_hide_failed_hosted_recovery() {
+    let mut model = TerminalModel::new_for_test(80, 24, 100);
+    model.hosted_recovery_failed = true;
+    model.title = Some("Terminal recovery: missing baseline".into());
+    assert!(model.apply_ui_event(TerminalUiEvent::Reconnected));
+    assert_eq!(model.osc_title().as_deref(), Some("Terminal recovery: missing baseline"));
 }

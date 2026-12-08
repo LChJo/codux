@@ -129,8 +129,9 @@ class _SelfDrawnTerminalViewState extends State<SelfDrawnTerminalView>
   double _flingLast = 0;
 
   // Text selection. Endpoints are anchored to the scrollback as "lines from
-  // the bottom" (lfb) + column, so they stay on the same content while the
-  // view scrolls. `_selCells` accumulates the cells the user scrolls over
+  // the bottom" (lfb) + column. On continuous history growth, both endpoints
+  // and cached row keys move by the same number of new lines.
+  // `_selCells` accumulates the cells the user scrolls over
   // during a selection so a multi-screen selection can still be copied.
   final GlobalKey _termKey = GlobalKey();
   ({int lfb, int col})? _selAnchor;
@@ -179,14 +180,21 @@ class _SelfDrawnTerminalViewState extends State<SelfDrawnTerminalView>
       _rows = 0;
       _scheduleRefresh();
     }
-    if (widget.sessionId != oldWidget.sessionId) {
+    if (widget.sessionId != oldWidget.sessionId ||
+        widget.controller != oldWidget.controller) {
       if (widget.inputController == null) _editing.bind(widget.sessionId);
       _appliedGen = -1;
       _bottomWindowPan = 0;
       _lastCursorMetrics = null;
-      _selAnchor = null;
-      _selFocus = null;
-      _selCells.clear();
+      final hadSelection = _selAnchor != null;
+      _resetSelection();
+      if (hadSelection) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && _selAnchor == null) {
+            widget.onSelectionChanged?.call(null);
+          }
+        });
+      }
       final sessionId = widget.sessionId;
       if (sessionId == null) {
         _snapshot = null;
@@ -367,9 +375,59 @@ class _SelfDrawnTerminalViewState extends State<SelfDrawnTerminalView>
     if (!force && gen == _appliedGen) return;
     final snapshot = widget.controller.screenSnapshot(sessionId);
     _appliedGen = gen;
-    if (mounted) setState(() => _snapshot = snapshot);
-    _captureSelectionCells();
+    final previousText = _selectedText();
+    final hadSelection = _selAnchor != null;
+    if (mounted) {
+      setState(() {
+        _reconcileSelection(snapshot);
+        _snapshot = snapshot;
+        _captureSelectionCells();
+      });
+    }
+    if (hadSelection &&
+        (_selAnchor == null || _selectedText() != previousText)) {
+      _emitSelection();
+    }
     _emitCursorMetrics();
+  }
+
+  /// A local render identity, not the viewport offset, establishes whether
+  /// the same row coordinates survived. A proven rebuild preserves only the
+  /// previous primary scrollback prefix, not its live viewport.
+  void _reconcileSelection(TerminalScreenSnapshot? next) {
+    final previous = _snapshot;
+    if (_selAnchor == null || _selFocus == null) return;
+    if (previous == null ||
+        next == null ||
+        previous.selectionEpoch == null ||
+        previous.selectionRebuild == null ||
+        next.selectionRebuild == null ||
+        previous.selectionEpoch != next.selectionEpoch ||
+        previous.cols != next.cols ||
+        previous.rows != next.rows ||
+        previous.inputMode.alternateScreen != next.inputMode.alternateScreen ||
+        next.totalLines < previous.totalLines) {
+      _resetSelection();
+      return;
+    }
+    if (previous.selectionRebuild != next.selectionRebuild) {
+      // The proof checks old retained history, not rows in the live viewport.
+      if (_selAnchor!.lfb < previous.rows || _selFocus!.lfb < previous.rows) {
+        _resetSelection();
+        return;
+      }
+      _selCells.removeWhere((lfb, _) => lfb < previous.rows);
+    }
+    final delta = next.totalLines - previous.totalLines;
+    if (delta == 0) return;
+    _selAnchor = (lfb: _selAnchor!.lfb + delta, col: _selAnchor!.col);
+    _selFocus = (lfb: _selFocus!.lfb + delta, col: _selFocus!.col);
+    final shifted = {
+      for (final entry in _selCells.entries) entry.key + delta: entry.value,
+    };
+    _selCells
+      ..clear()
+      ..addAll(shifted);
   }
 
   void _emitCursorMetrics() {
@@ -605,6 +663,9 @@ class _SelfDrawnTerminalViewState extends State<SelfDrawnTerminalView>
     if (_selAnchor == null) return;
     final snapshot = _snapshot;
     if (snapshot == null) return;
+    for (var row = 0; row < snapshot.rows; row++) {
+      _selCells.remove(_rowToLfb(row));
+    }
     for (final cell in snapshot.cells) {
       if (cell.row < 0 || cell.row >= snapshot.rows) continue;
       (_selCells[_rowToLfb(cell.row)] ??= {})[cell.col] = cell;
@@ -678,6 +739,7 @@ class _SelfDrawnTerminalViewState extends State<SelfDrawnTerminalView>
     // Dragging toward the top scrolls into history (positive pixels); toward
     // the bottom scrolls back toward the live tail.
     _scrollBy(_autoScrollDir < 0 ? _cellHeight : -_cellHeight);
+    if (_selAnchor == null) return;
     final local = _lastSelectLocal;
     if (local == null) return;
     final cell = _cellAt(local);
@@ -728,14 +790,16 @@ class _SelfDrawnTerminalViewState extends State<SelfDrawnTerminalView>
     widget.onSelectionChanged?.call(text.isEmpty ? null : text);
   }
 
-  void _clearSelection() {
+  void _resetSelection() {
     _stopAutoScroll();
-    if (_selAnchor == null && _selFocus == null) return;
-    setState(() {
-      _selAnchor = null;
-      _selFocus = null;
-    });
+    _selAnchor = null;
+    _selFocus = null;
     _selCells.clear();
+  }
+
+  void _clearSelection() {
+    if (_selAnchor == null && _selFocus == null) return;
+    setState(_resetSelection);
     widget.onSelectionChanged?.call(null);
   }
 

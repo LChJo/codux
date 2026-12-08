@@ -12,6 +12,8 @@ import 'package:codux_flutter/services/terminal_input_batcher.dart';
 import 'package:codux_flutter/services/terminal_input_reliable_sender.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'remote_terminal_output_controller_test.dart' show provenHistory;
+
 void main() {
   test('switching visible session cancels the previous baseline retry', () {
     final timers = <_FakeTimer>[];
@@ -89,22 +91,28 @@ void main() {
     expect(timers.single.isActive, isTrue);
     expect(focusCount, 1);
 
-    output.accept(
-      RelayEnvelope(
-        type: RemoteMessageType.terminalBuffer,
+    expect(
+      binding.subscribeSession(
         sessionId: 'term-b',
-        payload: const {
-          'buffer': true,
-          'data': 'cached',
-          'offset': 0,
-          'bufferLength': 6,
-          'truncated': false,
-          'tail': true,
-          'outputSeq': 1,
-        },
+        reason: 'background-cache',
+        capability: const TerminalBufferCapability(historyProofVersion: 1),
       ),
+      isTrue,
+    );
+    final request = output.activeBufferRequestId('term-b')!;
+    final effects = output.accept(
+      provenHistory('term-b', request, 'cached', seq: 1),
       activeSessionId: 'term-b',
     );
+    expect(
+      effects.map((effect) => effect.kind),
+      containsAll([
+        RemoteTerminalOutputEffectKind.markBufferReceived,
+        RemoteTerminalOutputEffectKind.ack,
+      ]),
+    );
+    expect(output.cachedOutput('term-b'), 'cached');
+    expect(output.hasActiveBufferRequest('term-b'), isFalse);
     pendingSessionId = 'term-b';
     coordinator.applyRuntimePlan(
       const RemoteRuntimePlan(bindSessionId: 'term-b'),

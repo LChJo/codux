@@ -1,5 +1,6 @@
 #[derive(Clone, Debug)]
 pub struct TerminalConfig {
+    pub vt_backend: codux_terminal_core::VtBackendKind,
     pub cols: usize,
     pub rows: usize,
     pub font_family: String,
@@ -40,6 +41,7 @@ pub fn terminal_config() -> TerminalConfig {
         .build();
 
     TerminalConfig {
+        vt_backend: codux_terminal_core::VtBackendKind::default(),
         font_family: default_terminal_font_family().into(),
         font_size: px(14.0),
         cols: 100,

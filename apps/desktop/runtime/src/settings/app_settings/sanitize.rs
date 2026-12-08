@@ -1,5 +1,5 @@
 use super::{defaults::*, types::*};
-use crate::settings::sanitize_terminal_font_family;
+use crate::settings::{sanitize_terminal_font_family, sanitize_terminal_vt_backend};
 
 pub(super) fn sanitize_settings(mut settings: AppSettings) -> AppSettings {
     if settings.language.trim().is_empty() {
@@ -39,6 +39,7 @@ pub(super) fn sanitize_settings(mut settings: AppSettings) -> AppSettings {
     }
     settings.terminal_scrollback_lines =
         sanitize_terminal_scrollback_lines(&settings.terminal_scrollback_lines);
+    settings.terminal_vt_backend = sanitize_terminal_vt_backend(&settings.terminal_vt_backend);
     if settings.icon_style.trim().is_empty() {
         settings.icon_style = default_icon_style();
     }

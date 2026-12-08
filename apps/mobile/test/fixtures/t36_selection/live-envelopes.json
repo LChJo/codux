@@ -1,0 +1,14 @@
+[
+  {
+    "deviceId": "device-1",
+    "payload": {
+      "bufferEnd": 871,
+      "bufferLength": 871,
+      "data": "T36-ROW-050\r\nT36-ROW-051\r\nT36-ROW-052\r\nT36-ROW-053\r\nT36-ROW-054\r\nT36-ROW-055\r\nT36-ROW-056\r\nT36-ROW-057\r\nT36-ROW-058\r\nT36-ROW-059\r\nT36-HOST-BASE-63d47\r\nT36-HOST-LIVE-8e293\r\n",
+      "outputSeq": 1
+    },
+    "seq": 39,
+    "sessionId": "t36-real-host-63d47",
+    "type": "terminal.output"
+  }
+]

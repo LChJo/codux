@@ -15,6 +15,7 @@ impl Default for SettingsSummary {
             terminal_scrollback_lines: "2000".to_string(),
             terminal_paste_images_as_paths: true,
             terminal_shell: String::new(),
+            terminal_vt_backend: default_terminal_vt_backend(),
             file_open_default: "edit".to_string(),
             git_refresh: "60".to_string(),
             ai_refresh: "180".to_string(),

@@ -1,7 +1,11 @@
 [package]
 name = "codux"
-version = "2.1.5"
+version = "2.1.6"
 edition = "2024"
+
+[features]
+ghostty-vt = ["codux-terminal-core/ghostty-vt"]
+smoke-loopback = ["codux-runtime/smoke-loopback"]
 
 [dependencies]
 anyhow = "1"

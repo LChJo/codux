@@ -6,6 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
+import { readWindowsMetadata, sha256, writeWindowsNotices } from "./windows-notices.mjs";
 
 const root = process.cwd();
 const desktopRoot = path.join(root, "apps", "desktop");
@@ -154,7 +155,7 @@ function appleNotaryConfigured() {
   );
 }
 
-function packageWindows() {
+function packageWindows(testMetadata) {
   const exePath = releaseBinaryPath(".exe");
   const helperPath = releaseBinaryPath(".exe", "codux-wrapper-helper");
   withTempDir("codux-windows-", (tempDir) => {
@@ -169,6 +170,24 @@ function packageWindows() {
     fs.copyFileSync(path.join(conptyDir, "conpty.dll"), path.join(packageDir, "conpty.dll"));
     fs.copyFileSync(path.join(conptyDir, "OpenConsole.exe"), path.join(packageDir, "OpenConsole.exe"));
     fs.copyFileSync(path.join(conptyDir, "LICENSE"), path.join(packageDir, "conpty-LICENSE"));
+    const windowsTarget = target || (targetArchLabel() === "aarch64" ? "aarch64-pc-windows-msvc" : "x86_64-pc-windows-msvc");
+    // Every supported Windows x64 installer ships the experimental backend;
+    // the user's runtime preference still defaults to Alacritty.
+    const ghostty = windowsTarget === "x86_64-pc-windows-msvc";
+    if (ghostty) {
+      const ghosttyDir = path.join(desktopRoot, "resources", "ghostty", "x64");
+      const pinned = path.join(ghosttyDir, "ghostty-vt.dll");
+      const deployed = path.join(path.dirname(exePath), "ghostty-vt.dll");
+      const expectedHash = "ac07aa2bb9185b9e0c00e5ee02abfa37a9b50eeb2a74002d764c157b1b6664a6";
+      if (!fs.existsSync(deployed) || !fs.existsSync(pinned) ||
+          sha256(deployed) !== expectedHash || sha256(pinned) !== expectedHash) {
+        throw new Error("Ghostty DLL missing or pin mismatch; build desktop with --features ghostty-vt");
+      }
+      fs.copyFileSync(pinned, path.join(packageDir, "ghostty-vt.dll"));
+      fs.copyFileSync(path.join(ghosttyDir, "LICENSE"), path.join(packageDir, "ghostty-LICENSE"));
+      fs.cpSync(path.join(ghosttyDir, "third-party"), path.join(packageDir, "ghostty-third-party"), { recursive: true });
+    }
+    writeWindowsNotices(root, packageDir, testMetadata ?? readWindowsMetadata(root, windowsTarget, ghostty), windowsTarget, ghostty);
     stageRuntimeAssets(path.join(packageDir, "runtime-root"));
     fs.copyFileSync(
       helperPath,
@@ -538,6 +557,7 @@ FunctionEnd
 Section "Install"
   Call EnsureCoduxCanBeUpdated
   SetOutPath "$INSTDIR"
+${fs.existsSync(path.join(packageDir, "ghostty-vt.dll")) ? "" : '  Delete "$INSTDIR\\ghostty-vt.dll"\n  Delete "$INSTDIR\\ghostty-LICENSE"\n  RMDir /r "$INSTDIR\\ghostty-third-party"'}
   File /r "${escapeNsis(packageDir)}\\*"
   CreateDirectory "$SMPROGRAMS\\${escapeNsis(appName)}"
   CreateShortcut "$SMPROGRAMS\\${escapeNsis(appName)}\\${escapeNsis(appName)}.lnk" "$INSTDIR\\${escapeNsis(appName)}.exe"
@@ -567,6 +587,11 @@ Section "Uninstall"
   Delete "$INSTDIR\\conpty.dll"
   Delete "$INSTDIR\\OpenConsole.exe"
   Delete "$INSTDIR\\conpty-LICENSE"
+  Delete "$INSTDIR\\ghostty-vt.dll"
+  Delete "$INSTDIR\\ghostty-LICENSE"
+  RMDir /r "$INSTDIR\\ghostty-third-party"
+  Delete "$INSTDIR\\THIRD-PARTY-NOTICES.txt"
+  Delete "$INSTDIR\\SBOM.json"
   RMDir /r "$INSTDIR\\runtime-root"
   Delete "$INSTDIR\\Uninstall.exe"
   MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 "$(MsgRemoveData)" /SD IDNO IDNO keepdata
@@ -645,6 +670,6 @@ export function __testStageRuntimeAssets(destination) {
   stageRuntimeAssets(destination);
 }
 
-export function __testPackageWindows() {
-  packageWindows();
+export function __testPackageWindows(metadata) {
+  packageWindows(metadata);
 }

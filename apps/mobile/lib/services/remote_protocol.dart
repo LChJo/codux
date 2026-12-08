@@ -143,6 +143,7 @@ RelayEnvelope remoteResourceSubscribeEnvelope({
   int? chunkChars,
   String? requestId,
   String? baselineSessionId,
+  int? historyProofVersion,
   int? viewportCols,
   int? viewportRows,
 }) {
@@ -159,6 +160,9 @@ RelayEnvelope remoteResourceSubscribeEnvelope({
   final payload = envelope.payload;
   final cleanRequestId = requestId?.trim();
   if (payload is Map) {
+    if (baseline && historyProofVersion != null) {
+      payload['historyProofVersion'] = historyProofVersion;
+    }
     if (cleanRequestId != null && cleanRequestId.isNotEmpty) {
       payload['requestId'] = cleanRequestId;
     }

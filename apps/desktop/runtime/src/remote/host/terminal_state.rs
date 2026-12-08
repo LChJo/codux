@@ -79,6 +79,12 @@ impl RemoteHostRuntime {
             self.support_dir.clone(),
         );
         apply_terminal_osc_color_env(&mut config, &envelope.payload);
+        #[cfg(all(windows, feature = "smoke-loopback"))]
+        if self.smoke_loopback {
+            // The isolated Windows fixture uses cmd without user shell profiles.
+            // COMSPEC and Command Processor AutoRun are checked by its launcher.
+            config.shell = Some(std::env::var("COMSPEC").map_err(|error| error.to_string())?);
+        }
         Ok(RemoteTerminalPlan {
             config,
             scope,
@@ -646,6 +652,7 @@ impl RemoteHostRuntime {
             None
         };
         TerminalBaselineOptions {
+            history_proof_version: envelope.payload["historyProofVersion"].as_u64(),
             max_chars,
             chunk_chars,
             request_id,

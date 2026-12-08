@@ -1,3 +1,15 @@
+fn default_terminal_vt_backend() -> String {
+    "alacritty".to_string()
+}
+
+fn sanitize_terminal_vt_backend(value: &str) -> String {
+    if value.trim().eq_ignore_ascii_case("ghostty") {
+        "ghostty".to_string()
+    } else {
+        default_terminal_vt_backend()
+    }
+}
+
 fn sanitize_ai_settings(mut ai: AISettings) -> AISettings {
     ai.git_commit_message_provider_id =
         sanitize_provider_reference(&ai.git_commit_message_provider_id);

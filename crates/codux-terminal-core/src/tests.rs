@@ -1,5 +1,85 @@
 use super::*;
 
+#[test]
+fn vt_backend_defaults_and_serde_names() {
+    assert_eq!(VtBackendKind::default(), VtBackendKind::Alacritty);
+    for (kind, name) in [
+        (VtBackendKind::Alacritty, r#""alacritty""#),
+        (VtBackendKind::Ghostty, r#""ghostty""#),
+    ] {
+        assert_eq!(serde_json::to_string(&kind).unwrap(), name);
+        assert_eq!(serde_json::from_str::<VtBackendKind>(name).unwrap(), kind);
+    }
+}
+
+#[test]
+fn legacy_constructors_use_alacritty_without_fallback() {
+    let mut legacy = HeadlessTerminalScreen::new(12, 3, 20);
+    let mut responder = HeadlessTerminalScreen::new_with_responder(12, 3, 20, None);
+    let mut explicit =
+        HeadlessTerminalScreen::new_with_backend(VtBackendKind::Alacritty, 12, 3, 20, None);
+    for screen in [&mut legacy, &mut responder, &mut explicit] {
+        assert_eq!(screen.backend_kind(), VtBackendKind::Alacritty);
+        assert_eq!(screen.backend_fallback_reason(), None);
+        screen.process(b"hello\r\n\x1b[31mworld\x1b[0m");
+    }
+    assert_eq!(legacy.snapshot(), explicit.snapshot());
+    assert_eq!(responder.snapshot(), explicit.snapshot());
+}
+
+#[test]
+fn unavailable_ghostty_falls_back_before_processing_without_rewriting_preference() {
+    use std::sync::{Arc, Mutex};
+
+    let preference = serde_json::from_str::<VtBackendKind>(r#""ghostty""#).unwrap();
+    #[cfg(not(feature = "ghostty-vt"))]
+    let expected_reason = Some("backend-unavailable");
+    #[cfg(feature = "ghostty-vt")]
+    let expected_reason = preference.unavailable_reason();
+    let replies = Arc::new(Mutex::new(Vec::new()));
+    let captured = replies.clone();
+    let mut screen = HeadlessTerminalScreen::new_with_backend(
+        preference,
+        12,
+        3,
+        20,
+        Some(Arc::new(move |bytes| {
+            captured.lock().unwrap().extend_from_slice(bytes)
+        })),
+    );
+    assert_eq!(screen.backend_kind(), VtBackendKind::Alacritty);
+    assert_eq!(
+        screen.backend_fallback_reason().as_deref(),
+        expected_reason
+    );
+    assert!(screen.snapshot().cells.is_empty());
+    assert!(replies.lock().unwrap().is_empty());
+
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let captured = events.clone();
+    screen.set_event_sink(Arc::new(move |event| captured.lock().unwrap().push(event)));
+    let mut explicit =
+        HeadlessTerminalScreen::new_with_backend(VtBackendKind::Alacritty, 12, 3, 20, None);
+    for target in [&mut screen, &mut explicit] {
+        target.process_replay(b"replay\x1b[6n\x07");
+    }
+    assert_eq!(screen.snapshot(), explicit.snapshot());
+    assert!(replies.lock().unwrap().is_empty());
+    assert!(events.lock().unwrap().is_empty());
+    for target in [&mut screen, &mut explicit] {
+        target.process(b"\r\nok\x1b[6n\x07");
+    }
+    assert_eq!(screen.snapshot(), explicit.snapshot());
+    assert_eq!(&*replies.lock().unwrap(), b"\x1b[2;3R");
+    assert_eq!(&*events.lock().unwrap(), &[TerminalScreenEvent::Bell]);
+    assert_eq!(serde_json::to_string(&preference).unwrap(), r#""ghostty""#);
+    assert_eq!(screen.backend_kind(), VtBackendKind::Alacritty);
+    assert_eq!(
+        screen.backend_fallback_reason().as_deref(),
+        expected_reason
+    );
+}
+
 fn key_input<'a>(
     key: &'a str,
     key_char: Option<&'a str>,

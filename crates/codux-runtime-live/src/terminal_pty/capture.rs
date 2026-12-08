@@ -531,18 +531,29 @@ pub(super) fn decode_utf8_output(bytes: &[u8], pending: &mut Vec<u8>) -> String 
 }
 
 pub(super) fn decode_utf8_complete_prefix(bytes: &[u8], pending: &mut Vec<u8>) -> String {
-    match std::str::from_utf8(bytes) {
-        Ok(text) => text.to_string(),
-        Err(error) => {
-            let valid_up_to = error.valid_up_to();
-            let (valid, rest) = bytes.split_at(valid_up_to);
-            if error.error_len().is_none() {
-                pending.extend_from_slice(rest);
-                return String::from_utf8_lossy(valid).to_string();
+    let mut remaining = bytes;
+    let mut text = String::new();
+    loop {
+        match std::str::from_utf8(remaining) {
+            Ok(valid) => {
+                text.push_str(valid);
+                break;
             }
-            String::from_utf8_lossy(bytes).to_string()
+            Err(error) => {
+                let (valid, rest) = remaining.split_at(error.valid_up_to());
+                text.push_str(std::str::from_utf8(valid).expect("validated UTF-8 prefix"));
+                let Some(invalid_len) = error.error_len() else {
+                    // An incomplete suffix belongs to the next read, even
+                    // when an earlier byte in this read was malformed.
+                    pending.extend_from_slice(rest);
+                    break;
+                };
+                text.push('\u{fffd}');
+                remaining = &rest[invalid_len..];
+            }
         }
     }
+    text
 }
 
 pub(super) fn flush_utf8_decoder(pending: &mut Vec<u8>) -> String {

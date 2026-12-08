@@ -912,6 +912,8 @@ class TerminalScreenSnapshot {
     required this.cols,
     required this.rows,
     required this.totalLines,
+    this.selectionEpoch,
+    this.selectionRebuild,
     required this.displayOffset,
     this.marginRows = 0,
     this.marginRowsBelow = 0,
@@ -926,6 +928,13 @@ class TerminalScreenSnapshot {
   final int cols;
   final int rows;
   final int totalLines;
+
+  /// Local row-coordinate identity. Changes when continuity cannot be proven.
+  final int? selectionEpoch;
+
+  /// Counts proven baseline installations within this session. Only the
+  /// previously retained history prefix is guaranteed across an installation.
+  final int? selectionRebuild;
   final int displayOffset;
 
   /// Rows at the top of the grid that are pre-rendered overscan context
@@ -952,6 +961,8 @@ class TerminalScreenSnapshot {
       cols: _jsonInt(json['cols']),
       rows: _jsonInt(json['rows']),
       totalLines: _jsonInt(json['totalLines']),
+      selectionEpoch: json['selectionEpoch'] as int?,
+      selectionRebuild: json['selectionRebuild'] as int?,
       displayOffset: _jsonInt(json['displayOffset']),
       marginRows: _jsonInt(json['marginRows']),
       marginRowsBelow: _jsonInt(json['marginRowsBelow']),

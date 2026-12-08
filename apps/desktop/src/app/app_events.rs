@@ -15,6 +15,16 @@ pub(in crate::app) struct PetUpdateEvent {
 pub(in crate::app) struct SettingsUpdateEvent {
     pub(in crate::app) revision: u64,
     pub(in crate::app) statistics_revision: u64,
+    pub(in crate::app) general_revision: u64,
+    pub(in crate::app) terminal_vt_backend_revision: u64,
+}
+
+impl SettingsUpdateEvent {
+    pub(in crate::app) fn is_terminal_vt_backend_only_since(&self, seen_revision: u64) -> bool {
+        self.revision > seen_revision
+            && self.terminal_vt_backend_revision == self.revision
+            && self.general_revision <= seen_revision
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -111,6 +121,16 @@ pub(in crate::app) fn publish_settings_update() -> u64 {
         return 0;
     };
     event.revision = event.revision.saturating_add(1);
+    event.general_revision = event.revision;
+    event.revision
+}
+
+pub(in crate::app) fn publish_terminal_vt_backend_update() -> u64 {
+    let Ok(mut event) = settings_update_event().lock() else {
+        return 0;
+    };
+    event.revision = event.revision.saturating_add(1);
+    event.terminal_vt_backend_revision = event.revision;
     event.revision
 }
 

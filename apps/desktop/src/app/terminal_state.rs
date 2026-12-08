@@ -1263,6 +1263,10 @@ pub(in crate::app) fn terminal_config_for_settings(
     appearance: WindowAppearance,
 ) -> TerminalConfig {
     let mut config = terminal_config_with_font_family(&settings.terminal_font_family);
+    config.vt_backend = match settings.terminal_vt_backend.as_str() {
+        "ghostty" => codux_terminal_core::VtBackendKind::Ghostty,
+        _ => codux_terminal_core::VtBackendKind::Alacritty,
+    };
     config.language = locale_from_language_setting(&settings.language);
     let font_size = settings
         .terminal_font_size

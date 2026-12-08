@@ -15,11 +15,16 @@ impl RemoteHostRuntime {
         {
             options.viewport = None;
         }
+        if options.history_proof_version == Some(codux_protocol::TERMINAL_HISTORY_PROOF_VERSION) {
+            options.viewport = None;
+        }
         let fallback_request_id = options.request_id.clone();
         let chunk_chars = options.chunk_chars;
         let tail = options.tail;
+        let peer_version = options.history_proof_version;
         match self.terminal_buffer_window(session_id, offset, options) {
-            Ok(window) => {
+            Ok(mut window) => {
+                codux_protocol::protect_terminal_history(&mut window, peer_version);
                 crate::runtime_trace::runtime_trace(
                     "remote",
                     &format!(
@@ -34,6 +39,15 @@ impl RemoteHostRuntime {
                     .output_seq
                     .unwrap_or_else(|| self.current_terminal_output_seq(session_id));
                 for payload in terminal_buffer_payloads(&window, output_seq, chunk_chars) {
+                    #[cfg(feature = "smoke-loopback")]
+                    if let Some(root) = std::env::var_os("CODUX_T36_HOSTED_ROOT") {
+                        if std::env::var_os("CODUX_T36_RETENTION").is_some() {
+                            use std::io::Write;
+                            let file = std::path::PathBuf::from(root).join("retention-wire.jsonl");
+                            let mut out = std::fs::OpenOptions::new().create(true).append(true).open(file).unwrap();
+                            writeln!(out, "{}", serde_json::json!({"sessionId":session_id,"payload":payload})).unwrap();
+                        }
+                    }
                     self.send_terminal_data(
                         REMOTE_TERMINAL_OUTPUT,
                         device_id,
@@ -61,6 +75,7 @@ impl RemoteHostRuntime {
                     tail,
                     has_previous: false,
                     baseline_failed: true,
+                    history_proof: None,
                 };
                 for payload in terminal_buffer_payloads(&fallback, output_seq, chunk_chars) {
                     self.send_terminal_data(
@@ -157,28 +172,7 @@ impl RemoteHostRuntime {
             let baseline =
                 self.terminals
                     .baseline_snapshot(session_id, max_chars, viewport_max_lines)?;
-            let (screen_data, screen_wrapped_rows) = (!baseline.screen.data.is_empty())
-                .then(|| {
-                    (
-                        Some(baseline.screen.data),
-                        Some(baseline.screen.wrapped_rows),
-                    )
-                })
-                .unwrap_or_default();
-            return Ok(RemoteTerminalBufferWindow {
-                data: baseline.data,
-                screen_data,
-                screen_wrapped_rows,
-                offset: baseline.offset,
-                total_characters: baseline.buffer_length,
-                buffer_end: Some(baseline.buffer_end),
-                truncated: false,
-                output_seq: Some(output_seq),
-                request_id: options.request_id,
-                tail: true,
-                has_previous: baseline.offset > 0,
-                baseline_failed: false,
-            });
+            return Ok(baseline.into_history_window(session_id, options.request_id, output_seq));
         }
 
         let request_id_for_window = options.request_id.clone();
@@ -226,6 +220,7 @@ impl RemoteHostRuntime {
             tail: false,
             has_previous: clamped > 0,
             baseline_failed: false,
+            history_proof: None,
         })
     }
 

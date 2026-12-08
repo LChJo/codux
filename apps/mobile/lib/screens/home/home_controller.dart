@@ -209,10 +209,7 @@ class HomeController extends ChangeNotifier with WidgetsBindingObserver {
   int _latencyProbeCounter = 0;
   final Map<String, DateTime> _latencyProbeSentAt = {};
   Timer? _connectionGraceTimer;
-  // After the fast retry burst gives up on a baseline, a slow heartbeat keeps
-  // re-requesting it so a still-connected (merely slow) link heals on its own
-  // instead of staying truncated until a manual project switch / reconnect.
-  Timer? _terminalBaselineRearmTimer;
+  // Throttle independent viewport and live-gap notifications.
   final Map<String, DateTime> _terminalBaselineResyncRequestedAt = {};
 
   bool get _isConnected => _transportConnected && _transportReady;
@@ -395,11 +392,9 @@ class HomeController extends ChangeNotifier with WidgetsBindingObserver {
           resetSequence: true,
         );
         _terminalBufferRetry.resetLastBuffered();
-        // Unfreeze: stop blocking on the spinner and show whatever arrived, but
-        // keep trying in the background so the session heals when the link
-        // recovers instead of staying truncated until a manual switch.
+        _terminalBindingCoordinator.markHistoryRecoveryFailed(sessionId);
         _applyState(() => _setTerminalBufferLoading(false));
-        _scheduleTerminalBaselineRearm(sessionId);
+        _showSnack('Terminal history recovery did not complete');
       },
     );
     _terminalInputBatcher = TerminalInputBatcher(
@@ -498,7 +493,6 @@ class HomeController extends ChangeNotifier with WidgetsBindingObserver {
       _notifyHostBeforeTransportClose();
     }
     _viewportLeaseKeepalive?.cancel();
-    _terminalBaselineRearmTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     _disposing = true;
     _shouldReconnect = false;

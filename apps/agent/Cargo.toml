@@ -1,6 +1,6 @@
 [package]
 name = "codux-agent"
-version = "2.1.5"
+version = "2.1.6"
 edition = "2024"
 
 # The cargo binary is `codux-agent` to avoid colliding with the desktop app's
@@ -10,6 +10,9 @@ edition = "2024"
 [[bin]]
 name = "codux-agent"
 path = "src/main.rs"
+
+[features]
+smoke-loopback = ["codux-remote-transport/smoke-loopback"]
 
 [dependencies]
 base64 = "0.22"

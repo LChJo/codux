@@ -1,4 +1,6 @@
 mod buffer_assembler;
+#[cfg(feature = "ghostty-vt")]
+mod ghostty_ffi;
 mod headless_screen;
 mod output_sequence;
 mod remote_output_router;
@@ -10,11 +12,12 @@ mod terminal_input;
 
 pub use buffer_assembler::{TerminalBufferAssembler, TerminalBufferAssemblyResult};
 pub use headless_screen::{
-    HeadlessTerminalBaselineRequest, HeadlessTerminalScreen, HeadlessTerminalSnapshotRequest,
+    HeadlessTerminalBaselineRequest, HeadlessTerminalBaselineSnapshot, HeadlessTerminalScreen,
+    HeadlessTerminalSnapshotRequest, TerminalHistoryExport,
     TerminalPtyResponder, TerminalQueryColors, TerminalScreenCellSnapshot, TerminalScreenColor,
     TerminalScreenCursorShape, TerminalScreenCursorSnapshot, TerminalScreenEvent,
     TerminalScreenEventSink, TerminalScreenImage, TerminalScreenSnapshot, TerminalScreenUnderline,
-    TerminalSelectionSpan, TerminalSelectionSpanKind, stack_scrolled_snapshots,
+    TerminalSelectionSpan, TerminalSelectionSpanKind, VtBackendKind, stack_scrolled_snapshots,
 };
 pub use output_sequence::{
     TerminalOutputSequenceAction, TerminalOutputSequenceResult, TerminalOutputSequencer,

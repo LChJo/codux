@@ -63,6 +63,7 @@ void main() {
           'chunkChars': 32768,
           'screenData': true,
           'baselineFailed': true,
+          'historyProofVersion': 1,
         },
         'terminalOutput': {'staleOutput': true},
         'terminalViewport': {'keyframe': true},
@@ -75,6 +76,8 @@ void main() {
     expect(capability.requestId, isFalse);
     expect(capability.screenData, isTrue);
     expect(capability.baselineFailed, isTrue);
+    expect(capability.historyProofVersion, 1);
+    expect(TerminalBufferCapability.fallback.historyProofVersion, isNull);
     expect(capability.staleOutput, isTrue);
     expect(capability.viewportKeyframe, isTrue);
   });

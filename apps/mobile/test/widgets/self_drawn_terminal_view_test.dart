@@ -1,8 +1,9 @@
-import 'package:codux_flutter/models/remote_models.dart';
 import 'package:codux_flutter/services/remote_terminal_output_controller.dart';
 import 'package:codux_flutter/widgets/components/self_drawn_terminal_view.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import '../remote_terminal_output_controller_test.dart' show provenHistory;
 
 void main() {
   testWidgets('paired quote insertion preserves the IME caret', (tester) async {
@@ -75,22 +76,10 @@ void main() {
   ) async {
     final controller = RemoteTerminalOutputController();
     addTearDown(controller.dispose);
-    controller.bindSession('session-1', requireBaseline: true);
-    controller.accept(
-      const RelayEnvelope(
-        type: 'terminal.output',
-        sessionId: 'session-1',
-        payload: {
-          'data': 'hello world',
-          'screenData': '[2J[Hhello world',
-          'buffer': true,
-          'offset': 0,
-          'bufferLength': 11,
-          'tail': true,
-          'outputSeq': 1,
-        },
-      ),
-      activeSessionId: 'session-1',
+    _installFixture(
+      controller,
+      'hello world',
+      screen: '\u001b[2J\u001b[Hhello world',
     );
 
     final signal = ValueNotifier<int>(0);
@@ -140,21 +129,10 @@ void main() {
   ) async {
     final controller = RemoteTerminalOutputController();
     addTearDown(controller.dispose);
-    controller.bindSession('session-1', requireBaseline: true);
-    controller.accept(
-      const RelayEnvelope(
-        type: 'terminal.output',
-        sessionId: 'session-1',
-        payload: {
-          'data': 'hello world',
-          'buffer': true,
-          'offset': 0,
-          'bufferLength': 11,
-          'tail': true,
-          'outputSeq': 1,
-        },
-      ),
-      activeSessionId: 'session-1',
+    _installFixture(
+      controller,
+      'hello world',
+      screen: '\u001b[2J\u001b[Hhello world',
     );
 
     final signal = ValueNotifier<int>(0);
@@ -197,22 +175,11 @@ void main() {
   testWidgets('renders terminal built-in box drawing cells', (tester) async {
     final controller = RemoteTerminalOutputController();
     addTearDown(controller.dispose);
-    controller.bindSession('session-1', requireBaseline: true);
-    controller.accept(
-      const RelayEnvelope(
-        type: 'terminal.output',
-        sessionId: 'session-1',
-        payload: {
-          'data': '┌─┐\n│█│\n└─┘',
-          'screenData': '[2J[H┌─┐\r\n│█│\r\n└─┘',
-          'buffer': true,
-          'offset': 0,
-          'bufferLength': 11,
-          'tail': true,
-          'outputSeq': 1,
-        },
-      ),
-      activeSessionId: 'session-1',
+    _installFixture(
+      controller,
+      '\u250c\u2500\u2510\n\u2502\u2588\u2502\n\u2514\u2500\u2518',
+      screen:
+          '\u001b[2J\u001b[H\u250c\u2500\u2510\r\n\u2502\u2588\u2502\r\n\u2514\u2500\u2518',
     );
 
     final signal = ValueNotifier<int>(0);
@@ -240,6 +207,30 @@ void main() {
     expect(find.byType(CustomPaint), findsWidgets);
     expect(tester.takeException(), isNull);
   });
+}
+
+void _installFixture(
+  RemoteTerminalOutputController controller,
+  String data, {
+  String? screen,
+}) {
+  const session = 'session-1';
+  const request = 'widget-seed';
+  controller.bindSession(session, requireBaseline: true);
+  expect(
+    controller.startBufferRequest(session, request, requireBaseline: true),
+    isTrue,
+  );
+  final effects = controller.accept(
+    provenHistory(session, request, data, screen: screen),
+    activeSessionId: session,
+  );
+  expect(
+    effects.where(
+      (e) => e.kind == RemoteTerminalOutputEffectKind.markBufferReceived,
+    ),
+    hasLength(1),
+  );
 }
 
 class _InputHarness {

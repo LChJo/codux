@@ -248,6 +248,7 @@ impl RemoteHostRuntime {
                         envelope.device_id.as_deref(),
                         0,
                         TerminalBaselineOptions {
+                            history_proof_version: envelope.payload["historyProofVersion"].as_u64(),
                             max_chars: REMOTE_TERMINAL_BUFFER_MAX_CHARS,
                             chunk_chars: None,
                             request_id: None,

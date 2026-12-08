@@ -332,11 +332,14 @@ fn remote_terminal_buffer_window_tail_includes_target_viewport_keyframe() {
     let baseline = envelope.payload;
 
     assert_eq!(baseline["tail"], true);
-    let screen_data = baseline["screenData"]
-        .as_str()
-        .expect("target viewport baseline must ship keyframe");
+    assert_eq!(baseline["baselineFailed"], true);
+    assert_eq!(baseline["data"], "");
+    assert!(baseline.get("screenData").is_none());
+    let projection = runtime.terminal_buffer_window(&session_id, 0,
+        viewport_buffer_options(128, Some("projection"), true, 72, 18)).unwrap();
+    let screen_data = projection.screen_data.as_deref().expect("target viewport projection must carry keyframe");
     assert!(screen_data.contains("mobile keyframe"));
-    assert!(baseline["screenWrappedRows"].is_array());
+    assert!(projection.screen_wrapped_rows.is_some());
     let snapshot = terminals
         .screen_snapshot(&session_id)
         .expect("screen snapshot after viewport baseline");
@@ -349,10 +352,8 @@ fn remote_terminal_buffer_window_tail_includes_target_viewport_keyframe() {
 #[cfg(unix)]
 #[test]
 fn terminal_resource_subscribe_baseline_keyframe_for_alt_screen() {
-    // The alternate buffer has no scrollback, so a re-attaching viewer cannot
-    // reconstruct an alt-screen TUI from the raw history alone -- the baseline
-    // MUST carry the screen keyframe. (Normal screens ship it too; see
-    // remote_terminal_buffer_window_tail_ships_keyframe_for_normal_screen.)
+    // The raw alternate-screen baseline cannot prove the hidden primary
+    // origin. Its internal keyframe remains available; recovery must reject.
     let support_dir = temp_support_dir("codux-resource-subscribe-terminal-screen-baseline");
     write_paired_remote_settings(&support_dir);
     let terminals = Arc::new(TerminalManager::new());
@@ -403,6 +404,7 @@ fn terminal_resource_subscribe_baseline_keyframe_for_alt_screen() {
             "baseline": true,
             "maxChars": 64,
             "requestId": "request-1",
+            "historyProofVersion": 1,
         }),
     });
 
@@ -427,14 +429,15 @@ fn terminal_resource_subscribe_baseline_keyframe_for_alt_screen() {
 
     assert_eq!(baseline["requestId"], "request-1");
     assert_eq!(baseline["tail"], true);
-    // The keyframe is the only way to restore the alt-screen TUI, so it must
-    // be present and carry the alt UI.
+    assert_eq!(baseline["baselineFailed"], true);
+    assert_eq!(baseline["data"], "");
+    assert!(baseline.get("screenData").is_none());
+    assert!(baseline["historyProof"]["lineLimitTruncated"].is_null());
+    let projection = runtime.terminal_buffer_window(&session_id, 0,
+        buffer_options(64, Some("projection"), true)).unwrap();
     assert!(
-        baseline["screenData"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("ALT_UI"),
-        "alt-screen baseline must ship the screen keyframe"
+        projection.screen_data.as_deref().unwrap_or_default().contains("ALT_UI"),
+        "alt-screen projection must retain the screen keyframe"
     );
 
     terminals
@@ -645,5 +648,27 @@ fn terminal_subscribe_does_not_push_screen_keyframe() {
         "subscribe must not push a screen keyframe (it duplicated the screen)"
     );
 
+    fs::remove_dir_all(support_dir).ok();
+}
+
+#[test]
+fn terminal_history_proof_missing_session_returns_explicit_failure() {
+    let support_dir = temp_support_dir("codux-history-proof-missing-session");
+    write_paired_remote_settings(&support_dir);
+    let runtime = Arc::new(RemoteHostRuntime::new_with_ai_history_and_terminals(
+        support_dir.clone(), Default::default(), Arc::new(TerminalManager::new()),
+    ));
+    let transport = Arc::new(CapturingTransport::default());
+    *runtime.transport.lock().unwrap() = Some(transport.clone());
+    runtime.send_terminal_buffer("missing", Some("phone-a"), 0, buffer_options(200000, Some("req"), true));
+    let messages = transport.take_messages();
+    let response = messages.iter().find_map(|(_, bytes)| {
+        let envelope: Value = serde_json::from_slice(bytes).ok()?;
+        (envelope["type"] == REMOTE_TERMINAL_OUTPUT).then_some(envelope)
+    }).expect("explicit failed baseline");
+    assert_eq!(response["payload"]["requestId"], "req");
+    assert_eq!(response["payload"]["baselineFailed"], true);
+    assert_eq!(response["payload"]["data"], "");
+    assert!(response["payload"].get("screenData").is_none());
     fs::remove_dir_all(support_dir).ok();
 }

@@ -1,5 +1,132 @@
 use super::*;
 
+#[cfg(windows)]
+#[test]
+fn t41_host_baseline_and_viewport_handoff() {
+    use codux_terminal_core::{HeadlessTerminalScreen, VtBackendKind};
+    use std::time::{Duration, Instant};
+
+    for requested in [VtBackendKind::Alacritty, VtBackendKind::Ghostty] {
+        let unavailable = requested.unavailable_reason();
+        if std::env::var_os("CODUX_T26_EXPECT_GHOSTTY").is_some() {
+            assert_eq!(unavailable, None);
+        }
+        let expected = if unavailable.is_none() { requested } else { VtBackendKind::Alacritty };
+        let support_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../target/t41-matrix")
+            .join(format!("host-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&support_dir).unwrap();
+        write_paired_remote_settings(&support_dir);
+        let terminals = Arc::new(TerminalManager::new());
+        let runtime = Arc::new(RemoteHostRuntime::new_with_ai_history_and_terminals(
+            support_dir.clone(), Default::default(), terminals.clone(),
+        ));
+        let transport = Arc::new(CapturingTransport::default());
+        *runtime.transport.lock().unwrap() = Some(transport.clone());
+        let shell = std::env::var("COMSPEC").unwrap();
+        let id = terminals.create(TerminalPtyConfig {
+            vt_backend: requested, shell: Some(shell),
+            cwd: Some(support_dir.to_string_lossy().into_owned()),
+            cols: Some(80), rows: Some(24), scrollback_lines: Some(500),
+            session_instance_id: Some(uuid::Uuid::new_v4().to_string()),
+            support_dir: Some(support_dir.clone()),
+            env: Some([("CODUX_T41_LIVE_SUFFIX".into(), "LIVE".into())].into()),
+            ..Default::default()
+        }, |_| {}).unwrap();
+        struct Cleanup(Arc<TerminalManager>, String);
+        impl Drop for Cleanup {
+            fn drop(&mut self) { let _ = self.0.kill_and_wait(&self.1, Duration::from_secs(5)); }
+        }
+        let _cleanup = Cleanup(terminals.clone(), id.clone());
+        assert_eq!(terminals.vt_backend_reports()[0].0, expected);
+        terminals.write(&id, b"echo T41-^HOST-BASE\r").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !terminals.screen_snapshot(&id).unwrap().data.contains("T41-HOST-BASE") {
+            assert!(Instant::now() < deadline, "real PTY output did not arrive");
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        runtime.send_terminal_buffer(&id, Some("phone-a"), 0,
+            buffer_options(200000, Some("t41-baseline"), true));
+        let (_, bytes) = transport.wait_for_message(|(_, bytes)| {
+            let value: Value = serde_json::from_slice(bytes).unwrap();
+            value["type"] == REMOTE_TERMINAL_OUTPUT && value["payload"]["requestId"] == "t41-baseline"
+        }).unwrap();
+        let value: Value = serde_json::from_slice(&bytes).unwrap();
+        let payload = &value["payload"];
+        assert_eq!(payload["historyProof"]["primaryOriginComplete"], expected == VtBackendKind::Alacritty);
+        if expected == VtBackendKind::Alacritty {
+            assert_ne!(payload["baselineFailed"], true);
+            assert!(payload["screenData"].as_str().unwrap().contains("T41-HOST-BASE"));
+        } else {
+            assert_eq!(payload["baselineFailed"], true);
+            assert_eq!(payload["data"], "");
+            assert!(payload.get("screenData").is_none());
+        }
+        println!("T41 real host {expected:?} wire baseline origin={} failed={}", payload["historyProof"]["primaryOriginComplete"], payload["baselineFailed"]);
+
+        let initial = terminals.viewport_state(&id).unwrap();
+        let envelope = |kind: &str, payload: Value| RemoteEnvelope {
+            kind: kind.into(), device_id: Some("phone-a".into()), session_id: Some(id.clone()),
+            request_id: None, seq: None, payload,
+        };
+        runtime.handle_terminal_viewport_claim(&envelope("terminal.viewport.claim", json!({})));
+        let claimed = terminals.viewport_state(&id).unwrap();
+        assert_eq!(claimed.owner, "remote:phone-a");
+        assert!(claimed.generation > initial.generation);
+        transport.take_messages();
+        runtime.handle_terminal_input(&envelope("terminal.input", json!({"data":"echo T41-HOST-%CODUX_T41_LIVE_SUFFIX%\r"})));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut live = String::new();
+        let mut viewer = HeadlessTerminalScreen::new_with_backend(expected, 80, 24, 500, None);
+        assert_eq!(viewer.backend_kind(), expected);
+        let visible = |viewer: &mut HeadlessTerminalScreen| {
+            viewer.snapshot().cells.iter().map(|cell| cell.text.as_str()).collect::<String>()
+        };
+        let mut seq = 0;
+        let mut end = 0;
+        while !visible(&mut viewer).contains("T41-HOST-LIVE") {
+            for (device, bytes) in transport.take_messages() {
+                let value: Value = serde_json::from_slice(&bytes).unwrap();
+                let payload = &value["payload"];
+                if device.as_deref() == Some("phone-a") && value["type"] == REMOTE_TERMINAL_OUTPUT
+                    && payload["buffer"] != true {
+                    let next_seq = payload["outputSeq"].as_u64().unwrap();
+                    let next_end = payload["bufferEnd"].as_u64().unwrap();
+                    assert!(next_seq > seq && next_end >= end);
+                    seq = next_seq;
+                    end = next_end;
+                    let data = payload["data"].as_str().unwrap();
+                    live.push_str(data);
+                    viewer.process_replay(data.as_bytes());
+                }
+            }
+            assert!(Instant::now() < deadline, "host did not forward real live output");
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        // ConPTY includes the expanded command in an OSC title; only visible cells count as output.
+        assert_eq!(visible(&mut viewer).matches("T41-HOST-LIVE").count(), 1, "live stream: {live:?}");
+        assert_eq!(terminals.screen_snapshot(&id).unwrap().cells.iter().map(|cell| cell.text.as_str()).collect::<String>().matches("T41-HOST-LIVE").count(), 1);
+        println!("T41 real host {expected:?} live wire PASS outputSeq={seq} bufferEnd={end}");
+        transport.take_messages();
+        runtime.handle_terminal_viewport_resize(&envelope("terminal.viewport.resize", json!({"cols":60,"rows":20})));
+        let resized = terminals.viewport_state(&id).unwrap();
+        assert_eq!((resized.cols, resized.rows), (60, 20));
+        assert!(resized.generation > claimed.generation);
+        let messages: Vec<Value> = transport.take_messages().into_iter().map(|(_, bytes)| serde_json::from_slice(&bytes).unwrap()).collect();
+        assert!(messages.iter().any(|value| value["type"] == REMOTE_TERMINAL_VIEWPORT_STATE
+            && value["payload"]["owner"] == "remote:phone-a"
+            && value["payload"]["generation"] == resized.generation));
+        assert!(!messages.iter().any(|value| value["type"] == REMOTE_TERMINAL_OUTPUT
+            && value["payload"].get("screenData").is_some()));
+        assert!(terminals.resize_viewport(&id, "desktop", 80, 24).unwrap().is_none());
+        let released = terminals.release_viewport(&id, "remote:phone-a").unwrap().unwrap();
+        assert_eq!(released.owner, "desktop");
+        assert!(released.generation > resized.generation);
+        assert_eq!(terminals.vt_backend_reports()[0].0, expected);
+        println!("T41 real host {expected:?} handoff PASS generation {} -> {} -> {} -> {}", initial.generation, claimed.generation, resized.generation, released.generation);
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn terminal_baseline_viewport_does_not_steal_from_other_owner() {
@@ -148,6 +275,8 @@ fn session_terminal_baseline_auto_claims_and_targets_only_subscribed_split() {
             "baseline": true,
             "viewportCols": 72,
             "viewportRows": 18,
+            "requestId": "active-request",
+            "historyProofVersion": 1,
         }),
     });
 
@@ -180,14 +309,15 @@ fn session_terminal_baseline_auto_claims_and_targets_only_subscribed_split() {
         std::thread::sleep(std::time::Duration::from_millis(25));
     }
 
+    let active_baseline = active_baseline.expect("active split receives a correlated response");
+    assert_eq!(active_baseline["requestId"], "active-request");
+    assert_eq!(active_baseline["baselineFailed"], true);
+    assert!(active_baseline.get("screenData").is_none());
+    let projected = runtime.terminal_buffer_window(&session_a, 0,
+        viewport_buffer_options(200000, Some("projection"), true, 72, 18)).unwrap();
     assert!(
-        active_baseline
-            .as_ref()
-            .and_then(|payload| payload.get("screenData"))
-            .and_then(Value::as_str)
-            .map(|screen_data| screen_data.contains("active split"))
-            .unwrap_or(false),
-        "active split should receive a target-viewport keyframe"
+        projected.screen_data.as_deref().is_some_and(|screen_data| screen_data.contains("active split")),
+        "active split retains a target-viewport keyframe projection"
     );
     assert!(background_baseline.is_none());
     let active_state = terminals

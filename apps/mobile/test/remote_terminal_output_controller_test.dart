@@ -2,1094 +2,800 @@ import 'package:codux_flutter/models/remote_models.dart';
 import 'package:codux_flutter/services/remote_terminal_output_controller.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+const _session = 'session-1';
+const _request = 'request-1';
+const _activeUpdate = [
+  RemoteTerminalOutputEffectKind.loading,
+  RemoteTerminalOutputEffectKind.sessionUpdated,
+  RemoteTerminalOutputEffectKind.markBufferReceived,
+  RemoteTerminalOutputEffectKind.ack,
+];
+const _ack = [RemoteTerminalOutputEffectKind.ack];
+
 void main() {
-  test('truncated baseline renders as the retained terminal window', () {
-    final controller = RemoteTerminalOutputController(maxBufferChars: 4);
-
-    controller.bindSession('session-1', requireBaseline: true);
-
-    final result = controller.accept(
-      _terminalBuffer('abcd', offset: 0, bufferLength: 8, truncated: true),
-      activeSessionId: 'session-1',
-    );
-
-    expect(_kinds(result), [..._activeBufferUpdate]);
-    expect(controller.cachedOutput('session-1'), 'abcd');
-    expect(controller.bufferOffset('session-1'), 8);
+  test('truncated baseline rejects the retained terminal window', () {
+    final c = _controller();
+    _start(c);
+    _reject(c, _legacy('abcd', length: 8, truncated: true));
   });
 
-  test('retained tail history can start from a non-zero safe offset', () {
-    final controller = RemoteTerminalOutputController(maxBufferChars: 4);
-
-    controller.bindSession('session-1', requireBaseline: true);
-
-    final result = controller.accept(
-      _terminalBuffer('tail', offset: 96, bufferLength: 104, truncated: true),
-      activeSessionId: 'session-1',
-    );
-
-    expect(_kinds(result), [..._activeBufferUpdate]);
-    expect(controller.cachedOutput('session-1'), 'tail');
-    expect(controller.bufferOffset('session-1'), 104);
+  test('retained tail history with non-zero offset is rejected', () {
+    final c = _controller();
+    _start(c);
+    _reject(c, _legacy('tail', offset: 96, length: 104, truncated: true));
   });
 
-  test('historical offset after retained window is acked and ignored', () {
-    final controller = RemoteTerminalOutputController(maxBufferChars: 4);
+  test(
+    'historical offset after rejected retained window is ignored without ack',
+    () {
+      final c = _controller();
+      _start(c);
+      _reject(c, _legacy('abcd', length: 8, truncated: true));
+      expect(_accept(c, _legacy('gh', offset: 6, length: 8)), isEmpty);
+      expect(c.cachedOutput(_session), isNull);
+      expect(c.bufferOffset(_session), 0);
+      expect(c.hasActiveBufferRequest(_session), isFalse);
+    },
+  );
 
-    controller.bindSession('session-1', requireBaseline: true);
-    controller.accept(
-      _terminalBuffer('abcd', offset: 0, bufferLength: 8, truncated: true),
-      activeSessionId: 'session-1',
-    );
-
-    final result = controller.accept(
-      _terminalBuffer('gh', offset: 6, bufferLength: 8, truncated: false),
-      activeSessionId: 'session-1',
-    );
-
-    expect(_kinds(result), [RemoteTerminalOutputEffectKind.ack]);
-    expect(controller.cachedOutput('session-1'), 'abcd');
-    expect(controller.bufferOffset('session-1'), 8);
-  });
-
-  test('historical offset is acked without restarting history restore', () {
-    final controller = RemoteTerminalOutputController(maxBufferChars: 65536);
-
-    controller.bindSession('session-1', requireBaseline: true);
-    controller.accept(
-      _terminalBuffer(
-        'a' * 65536,
-        offset: 0,
-        bufferLength: 150000,
-        truncated: true,
-        outputSeq: 951,
-        requestId: 'request-1',
+  test('historical offset does not restart rejected history restore', () {
+    final c = _controller(maxBufferChars: 65536);
+    _start(c);
+    _reject(c, _legacy('a' * 65536, length: 150000, truncated: true, seq: 951));
+    expect(
+      _accept(
+        c,
+        _legacy(
+          'b' * 65536,
+          offset: 65536,
+          length: 150000,
+          truncated: true,
+          seq: 951,
+        ),
       ),
-      activeSessionId: 'session-1',
+      isEmpty,
     );
-    final firstPage = controller.accept(
-      _terminalBuffer(
-        'b' * 65536,
-        offset: 65536,
-        bufferLength: 150000,
-        truncated: true,
-        outputSeq: 951,
-        requestId: 'request-1',
-      ),
-      activeSessionId: 'session-1',
-    );
-
-    expect(_kinds(firstPage), [RemoteTerminalOutputEffectKind.ack]);
-    expect(controller.cachedOutput('session-1'), 'a' * 65536);
-    expect(controller.bufferOffset('session-1'), 150000);
+    expect(c.cachedOutput(_session), isNull);
+    expect(c.bufferOffset(_session), 0);
+    expect(c.hasActiveBufferRequest(_session), isFalse);
   });
 
-  test('future baseline offset is acked without a fresh restore loop', () {
-    final controller = RemoteTerminalOutputController(maxBufferChars: 4);
-
-    controller.bindSession('session-1', requireBaseline: true);
-    controller.accept(
-      _terminalBuffer('abcd', offset: 0, bufferLength: 12, truncated: true),
-      activeSessionId: 'session-1',
-    );
-
-    final result = controller.accept(
-      _terminalBuffer('future', offset: 8, bufferLength: 12, truncated: false),
-      activeSessionId: 'session-1',
-    );
-
-    expect(_kinds(result), [RemoteTerminalOutputEffectKind.ack]);
-    expect(controller.cachedOutput('session-1'), 'abcd');
+  test('future baseline offset is ignored without a fresh restore loop', () {
+    final c = _controller();
+    _start(c);
+    _reject(c, _legacy('abcd', length: 12, truncated: true));
+    expect(_accept(c, _legacy('future', offset: 8, length: 12)), isEmpty);
+    expect(c.cachedOutput(_session), isNull);
+    expect(c.hasActiveBufferRequest(_session), isFalse);
   });
 
-  test('live output is held until baseline is restored', () {
-    final controller = RemoteTerminalOutputController(maxBufferChars: 4);
-
-    controller.bindSession('session-1', requireBaseline: true);
-
-    final held = controller.accept(
-      _liveOutput('new', outputSeq: 11),
-      activeSessionId: 'session-1',
+  test('live output is held without ack until proven baseline is restored', () {
+    final c = _controller();
+    _start(c);
+    expect(_accept(c, _live('new', 11, end: 7)), isEmpty);
+    expect(c.cachedOutput(_session), isNull);
+    final result = _accept(
+      c,
+      provenHistory(_session, _request, 'old-', seq: 10),
     );
-
-    expect(_kinds(held), [RemoteTerminalOutputEffectKind.ack]);
-    expect(controller.cachedOutput('session-1'), isNull);
-
-    final first = controller.accept(
-      _terminalBuffer('old-', offset: 0, bufferLength: 8, truncated: true),
-      activeSessionId: 'session-1',
-    );
-
-    expect(_kinds(first), [
-      ..._activeBufferUpdate,
+    expect(_kinds(result), [
+      ..._activeUpdate,
       RemoteTerminalOutputEffectKind.loading,
       RemoteTerminalOutputEffectKind.sessionUpdated,
       RemoteTerminalOutputEffectKind.ack,
     ]);
-    expect(controller.cachedOutput('session-1'), 'old-new');
+    expect(c.cachedOutput(_session), 'old-new');
+    expect(c.bufferOffset(_session), 7);
+  });
+
+  test('held live is discarded when the baseline is truncated', () {
+    final c = _controller();
+    _start(c);
+    expect(_accept(c, _live('new', 11, end: 7)), isEmpty);
+    _reject(c, _legacy('old-', length: 8, truncated: true));
+    expect(_accept(c, _live('new', 11, end: 7)), isEmpty);
+    expect(c.cachedOutput(_session), isNull);
   });
 
   test('tail baseline does not replay live output it already covers', () {
-    final controller = RemoteTerminalOutputController(maxBufferChars: 64);
-    controller.bindSession('session-1', requireBaseline: true);
-
-    controller.accept(
-      _liveOutput('overlap', outputSeq: 11).withPayload({
-        'bufferLength': 12,
-        'bufferEnd': 12,
-      }),
-      activeSessionId: 'session-1',
-    );
-    controller.accept(
-      _terminalBuffer(
-        '12345overlap',
-        offset: 0,
-        bufferLength: 12,
-        truncated: false,
-        outputSeq: 10,
-        tail: true,
-      ).withPayload({'bufferEnd': 12}),
-      activeSessionId: 'session-1',
-    );
-
-    expect(controller.cachedOutput('session-1'), '12345overlap');
+    final c = _controller();
+    _start(c);
+    expect(_accept(c, _live('overlap', 11, end: 12)), isEmpty);
+    _success(c, provenHistory(_session, _request, '12345overlap', seq: 11));
+    expect(c.cachedOutput(_session), '12345overlap');
   });
 
   test('live sequence gaps render but request a baseline resync', () {
-    final controller = RemoteTerminalOutputController(maxBufferChars: 4);
-
-    controller.bindSession('session-1', requireBaseline: false);
-    controller.accept(
-      _liveOutput('one', outputSeq: 1),
-      activeSessionId: 'session-1',
-    );
-    expect(controller.hasSequenceGap('session-1'), isFalse);
-
-    final skipped = controller.accept(
-      _liveOutput('three', outputSeq: 3),
-      activeSessionId: 'session-1',
-    );
-
-    expect(_kinds(skipped), [
+    final c = _controller();
+    c.bindSession(_session, requireBaseline: false);
+    _accept(c, _live('one', 1));
+    expect(c.hasSequenceGap(_session), isFalse);
+    expect(_kinds(_accept(c, _live('three', 3))), [
       RemoteTerminalOutputEffectKind.requestBaselineResync,
       RemoteTerminalOutputEffectKind.loading,
       RemoteTerminalOutputEffectKind.sessionUpdated,
       RemoteTerminalOutputEffectKind.ack,
     ]);
-    expect(controller.cachedOutput('session-1'), 'onethree');
-    expect(controller.hasSequenceGap('session-1'), isTrue);
-
-    // The gap is only reported once until repaired.
-    final next = controller.accept(
-      _liveOutput('six', outputSeq: 6),
-      activeSessionId: 'session-1',
-    );
+    expect(c.cachedOutput(_session), 'onethree');
+    expect(c.hasSequenceGap(_session), isTrue);
     expect(
-      _kinds(next),
+      _kinds(_accept(c, _live('six', 6))),
       isNot(contains(RemoteTerminalOutputEffectKind.requestBaselineResync)),
     );
-
-    // A baseline restore repairs the gap.
-    controller.startBufferRequest(
-      'session-1',
-      'request-resync',
-      requireBaseline: true,
-      replaceActive: true,
+    _start(c, request: 'request-resync');
+    _success(
+      c,
+      provenHistory(_session, 'request-resync', 'onethreesix', seq: 6),
     );
-    controller.accept(
-      _terminalBuffer(
-        'sync',
-        offset: 0,
-        bufferLength: 4,
-        truncated: false,
-        requestId: 'request-resync',
-        outputSeq: 6,
-      ),
-      activeSessionId: 'session-1',
-    );
-    expect(controller.hasSequenceGap('session-1'), isFalse);
+    expect(c.hasSequenceGap(_session), isFalse);
   });
 
   test('stale request id baseline cannot replace current terminal state', () {
-    final controller = RemoteTerminalOutputController(maxBufferChars: 4);
-
-    controller.bindSession('session-1', requireBaseline: true);
-    controller.startBufferRequest('session-1', 'request-new');
-
-    final stale = controller.accept(
-      _terminalBuffer(
-        'old',
-        offset: 0,
-        bufferLength: 3,
-        truncated: false,
-        requestId: 'request-old',
-      ),
-      activeSessionId: 'session-1',
-    );
-    expect(_kinds(stale), [RemoteTerminalOutputEffectKind.ack]);
-    expect(controller.cachedOutput('session-1'), isNull);
-
-    final current = controller.accept(
-      _terminalBuffer(
-        'new',
-        offset: 0,
-        bufferLength: 3,
-        truncated: false,
-        requestId: 'request-new',
-      ),
-      activeSessionId: 'session-1',
-    );
-
-    expect(_kinds(current), [..._activeBufferUpdate]);
-    expect(controller.cachedOutput('session-1'), 'new');
+    final c = _controller();
+    _start(c, request: 'request-new');
+    expect(_accept(c, provenHistory(_session, 'request-old', 'old')), isEmpty);
+    expect(c.cachedOutput(_session), isNull);
+    expect(c.activeBufferRequestId(_session), 'request-new');
+    _success(c, provenHistory(_session, 'request-new', 'new'));
+    expect(c.cachedOutput(_session), 'new');
   });
 
   test('completed restore request allows a later explicit restore', () {
-    final controller = RemoteTerminalOutputController(maxBufferChars: 4);
-
-    controller.bindSession('session-1', requireBaseline: true);
-    expect(controller.startBufferRequest('session-1', 'request-1'), isTrue);
-
-    final first = controller.accept(
-      _terminalBuffer(
-        'old-',
-        offset: 0,
-        bufferLength: 8,
-        truncated: true,
-        requestId: 'request-1',
-      ),
-      activeSessionId: 'session-1',
-    );
-
-    expect(_kinds(first), [..._activeBufferUpdate]);
-    expect(controller.activeBufferRequestId('session-1'), isNull);
-    expect(
-      controller.startBufferRequest(
-        'session-1',
-        'request-2',
-        requireBaseline: true,
-      ),
-      isTrue,
-    );
-    expect(controller.activeBufferRequestId('session-1'), 'request-2');
-
-    final next = controller.accept(
-      _terminalBuffer(
-        'next',
-        offset: 0,
-        bufferLength: 4,
-        truncated: false,
-        requestId: 'request-2',
-      ),
-      activeSessionId: 'session-1',
-    );
-
-    expect(_kinds(next), [..._activeBufferUpdate]);
-    expect(controller.cachedOutput('session-1'), 'next');
+    final c = _controller();
+    _start(c);
+    _reject(c, _legacy('old-', length: 8, truncated: true));
+    _start(c, request: 'complete');
+    _success(c, provenHistory(_session, 'complete', 'old-'));
+    expect(c.activeBufferRequestId(_session), isNull);
+    _start(c, request: 'request-2');
+    expect(c.activeBufferRequestId(_session), 'request-2');
+    _success(c, provenHistory(_session, 'request-2', 'next', seq: 11));
+    expect(c.cachedOutput(_session), 'next');
   });
 
   test(
-    'empty active baseline stays pending for retry without clearing replay',
+    'empty unproved active baseline ends recovery without clearing replay',
     () {
-      final controller = RemoteTerminalOutputController(maxBufferChars: 4);
-
-      controller.bindSession('session-1', requireBaseline: true);
-      expect(
-        controller.startBufferRequest(
-          'session-1',
-          'request-empty',
-          requireBaseline: true,
-        ),
-        isTrue,
-      );
-
-      final empty = controller.accept(
-        _terminalBuffer(
-          '',
-          offset: 0,
-          bufferLength: 0,
-          truncated: false,
-          requestId: 'request-empty',
-        ),
-        activeSessionId: 'session-1',
-      );
-
-      expect(_kinds(empty), [
-        RemoteTerminalOutputEffectKind.loading,
-        RemoteTerminalOutputEffectKind.ack,
-      ]);
-      expect(controller.activeBufferRequestId('session-1'), 'request-empty');
-      expect(controller.cachedOutput('session-1'), isNull);
+      final c = _controller();
+      _start(c, request: 'request-empty');
+      _reject(c, _legacy('', length: 0, request: 'request-empty'));
+      expect(c.cachedOutput(_session), isNull);
     },
   );
 
   test('empty refresh baseline preserves cached content', () {
-    final controller = RemoteTerminalOutputController(maxBufferChars: 65536);
-
-    controller.bindSession('session-1', requireBaseline: false);
-    controller.accept(
-      _terminalBuffer(
-        'history',
-        offset: 0,
-        bufferLength: 7,
-        truncated: false,
-        screenData: '\u001b[2J\u001b[Hscreen',
-      ),
-      activeSessionId: 'session-1',
-    );
-    expect(controller.cachedOutput('session-1'), 'history');
-    expect(
-      controller.startBufferRequest(
-        'session-1',
-        'refresh-empty',
-        requireBaseline: true,
-        replaceActive: true,
-      ),
-      isTrue,
-    );
-
-    final empty = controller.accept(
-      _terminalBuffer(
-        '',
-        offset: 0,
-        bufferLength: 0,
-        truncated: false,
-        requestId: 'refresh-empty',
-      ),
-      activeSessionId: 'session-1',
-    );
-
-    expect(_kinds(empty), [
-      RemoteTerminalOutputEffectKind.loading,
-      RemoteTerminalOutputEffectKind.ack,
-    ]);
-    expect(controller.cachedOutput('session-1'), 'history');
+    final c = _controller();
+    _seed(c, 'history', screen: '\u001b[Hscreen');
+    _start(c, request: 'refresh-empty');
+    _reject(c, _legacy('', length: 0, request: 'refresh-empty'));
+    expect(c.cachedOutput(_session), 'history');
   });
 
   test(
-    'full buffer request replaces cache even when recent history offset is non-zero',
+    'full buffer request with non-zero recent history offset preserves cache',
     () {
-      final controller = RemoteTerminalOutputController(maxBufferChars: 4);
-
-      controller.bindSession('session-1', requireBaseline: false);
-      controller.accept(
-        _liveOutput('stale', outputSeq: 1),
-        activeSessionId: 'session-1',
-      );
-      controller.startBufferRequest(
-        'session-1',
-        'request-1',
-        requireBaseline: true,
-      );
-
-      final result = controller.accept(
-        _terminalBuffer(
-          'tail',
-          offset: 96,
-          bufferLength: 100,
-          truncated: false,
-          requestId: 'request-1',
-        ),
-        activeSessionId: 'session-1',
-      );
-
-      expect(_kinds(result), [..._activeBufferUpdate]);
-      expect(controller.cachedOutput('session-1'), 'tail');
-      expect(controller.bufferOffset('session-1'), 100);
+      final c = _controller();
+      c.bindSession(_session, requireBaseline: false);
+      _accept(c, _live('stale', 1));
+      _start(c);
+      _reject(c, _legacy('tail', offset: 96, length: 100));
+      expect(c.cachedOutput(_session), 'stale');
     },
   );
 
-  test('tail history window renders without requesting pages', () {
-    final controller = RemoteTerminalOutputController(maxBufferChars: 4);
+  test(
+    'tail history window with missing prefix rejects without requesting pages',
+    () {
+      final c = _controller();
+      _start(c);
+      _reject(c, _legacy('tail', offset: 96, length: 100, previous: true));
+      expect(c.cachedOutput(_session), isNull);
+    },
+  );
 
-    controller.bindSession('session-1', requireBaseline: true);
-    controller.startBufferRequest('session-1', 'request-1');
+  test(
+    'tail history window cannot realign live output after a gap without proof',
+    () {
+      final c = _controller();
+      c.bindSession(_session, requireBaseline: false);
+      _accept(c, _live('one', 1));
+      expect(
+        _kinds(_accept(c, _live('gap', 10))),
+        contains(RemoteTerminalOutputEffectKind.requestBaselineResync),
+      );
+      _start(c);
+      _reject(c, _legacy('tail', offset: 96, length: 100, previous: true));
+      expect(_accept(c, _live('next', 11, end: 104)), isEmpty);
+      expect(c.cachedOutput(_session), 'onegap');
+    },
+  );
 
-    final result = controller.accept(
-      _terminalBuffer(
-        'tail',
-        offset: 96,
-        bufferLength: 100,
-        truncated: false,
-        requestId: 'request-1',
-        tail: true,
-        hasPrevious: true,
-      ),
-      activeSessionId: 'session-1',
-    );
-
-    expect(_kinds(result), [..._activeBufferUpdate]);
-    expect(controller.cachedOutput('session-1'), 'tail');
-    expect(controller.bufferOffset('session-1'), 100);
-  });
-
-  test('tail history window realigns live output after a sequence gap', () {
-    final controller = RemoteTerminalOutputController(maxBufferChars: 4);
-
-    controller.bindSession('session-1', requireBaseline: false);
-    controller.accept(
-      _liveOutput('one', outputSeq: 1),
-      activeSessionId: 'session-1',
-    );
-    final gap = controller.accept(
-      _liveOutput('gap', outputSeq: 10),
-      activeSessionId: 'session-1',
-    );
-    expect(_kinds(gap), [
-      RemoteTerminalOutputEffectKind.requestBaselineResync,
-      RemoteTerminalOutputEffectKind.loading,
-      RemoteTerminalOutputEffectKind.sessionUpdated,
-      RemoteTerminalOutputEffectKind.ack,
-    ]);
-
-    controller.startBufferRequest('session-1', 'request-1');
-    final snapshot = controller.accept(
-      _terminalBuffer(
-        'tail',
-        offset: 96,
-        bufferLength: 100,
-        truncated: false,
-        outputSeq: 10,
-        requestId: 'request-1',
-        tail: true,
-        hasPrevious: true,
-      ),
-      activeSessionId: 'session-1',
-    );
-    final live = controller.accept(
-      _liveOutput('next', outputSeq: 11),
-      activeSessionId: 'session-1',
-    );
-
-    expect(_kinds(snapshot), [..._activeBufferUpdate]);
-    expect(_kinds(live), [
-      RemoteTerminalOutputEffectKind.loading,
-      RemoteTerminalOutputEffectKind.sessionUpdated,
-      RemoteTerminalOutputEffectKind.ack,
-    ]);
-    expect(controller.cachedOutput('session-1'), 'tailnext');
-  });
-
-  test('tail history window replaces visible history without paging', () {
-    final controller = RemoteTerminalOutputController(maxBufferChars: 4);
-
-    controller.bindSession('session-1', requireBaseline: true);
-    controller.startBufferRequest('session-1', 'request-1');
-
-    final result = controller.accept(
-      _terminalBuffer(
-        'ready',
-        offset: 0,
-        bufferLength: 12,
-        truncated: false,
-        requestId: 'request-1',
-        tail: true,
-      ),
-      activeSessionId: 'session-1',
-    );
-
-    expect(_kinds(result), [..._activeBufferUpdate]);
-    expect(controller.cachedOutput('session-1'), 'ready');
-  });
+  test(
+    'complete tail history window replaces visible history without paging',
+    () {
+      final c = _controller();
+      _start(c);
+      _reject(c, _legacy('ready', length: 12));
+      _start(c, request: 'complete');
+      _success(c, provenHistory(_session, 'complete', 'ready'));
+      expect(c.cachedOutput(_session), 'ready');
+    },
+  );
 
   test(
     'terminal buffer uses screen baseline for visible screen while retaining raw history',
     () {
-      final controller = RemoteTerminalOutputController(maxBufferChars: 65536);
-
-      controller.bindSession('session-1', requireBaseline: true);
-
-      final result = controller.accept(
-        _terminalBuffer(
+      final c = _controller();
+      _start(c);
+      final result = _success(
+        c,
+        provenHistory(
+          _session,
+          _request,
           'raw tail fragment',
-          offset: 0,
-          bufferLength: 17,
-          truncated: false,
-          screenData: '\u001b[2J\u001b[Hvisible tui',
+          screen: '\u001b[2J\u001b[Hvisible tui',
         ),
-        activeSessionId: 'session-1',
       );
-
-      expect(_kinds(result), [..._activeBufferUpdate]);
-      expect(_markBufferReceived(result).baselineScreenKeyframe, isTrue);
-      expect(controller.cachedOutput('session-1'), 'raw tail fragment');
-      expect(controller.cachedOutput('session-1'), 'raw tail fragment');
+      expect(
+        result
+            .singleWhere(
+              (e) =>
+                  e.kind == RemoteTerminalOutputEffectKind.markBufferReceived,
+            )
+            .baselineScreenKeyframe,
+        isTrue,
+      );
+      expect(c.cachedOutput(_session), 'raw tail fragment');
+      expect(c.screenSnapshot(_session)!.data, contains('visible tui'));
     },
   );
 
-  test(
-    'live output with screen keyframe updates visible screen without waiting for baseline',
-    () {
-      final controller = RemoteTerminalOutputController(maxBufferChars: 65536);
-
-      controller.bindSession('session-1', requireBaseline: true);
-
-      final result = controller.accept(
-        _liveOutput(
+  test('live output with screen keyframe waits for proven baseline', () {
+    final c = _controller();
+    _start(c);
+    expect(
+      _accept(
+        c,
+        _live(
           'partial live raw',
-          outputSeq: 11,
-          screenData: '\u001b[2J\u001b[Hrestored tui\n\u001b[3;1Hinput box',
+          11,
+          end: 16,
+          screen: '\u001b[2J\u001b[Hrestored tui',
         ),
-        activeSessionId: 'session-1',
-      );
-
-      expect(_kinds(result), [
-        RemoteTerminalOutputEffectKind.loading,
-        RemoteTerminalOutputEffectKind.sessionUpdated,
-        RemoteTerminalOutputEffectKind.ack,
-      ]);
-      expect(controller.cachedOutput('session-1'), 'partial live raw');
-      expect(controller.cachedOutput('session-1'), 'partial live raw');
-    },
-  );
+      ),
+      isEmpty,
+    );
+    expect(c.cachedOutput(_session), isNull);
+    expect(c.activeBufferRequestId(_session), _request);
+    _success(
+      c,
+      provenHistory(
+        _session,
+        _request,
+        'partial live raw',
+        seq: 11,
+        screen: '\u001b[2J\u001b[Hrestored tui',
+        end: 16,
+      ),
+    );
+    expect(c.cachedOutput(_session), 'partial live raw');
+    expect(c.screenSnapshot(_session)!.data, contains('restored tui'));
+  });
 
   test(
-    'live screen keyframe completes pending baseline and ignores stale buffer',
+    'live screen keyframe cannot complete pending baseline; stale buffer ignored',
     () {
-      final controller = RemoteTerminalOutputController(maxBufferChars: 65536);
-
-      controller.bindSession('session-1', requireBaseline: true);
-      final live = controller.accept(
-        _liveOutput(
-          'partial live raw',
-          outputSeq: 11,
-          screenData: '\u001b[2J\u001b[Hrestored tui\n\u001b[3;1Hinput box',
+      final c = _controller();
+      _start(c);
+      expect(
+        _accept(
+          c,
+          _live(
+            'partial live raw',
+            11,
+            end: 16,
+            screen: '\u001b[2J\u001b[Hrestored tui',
+          ),
         ),
-        activeSessionId: 'session-1',
+        isEmpty,
       );
-      final stale = controller.accept(
-        _terminalBuffer(
-          'old screen',
-          offset: 0,
-          bufferLength: 10,
-          truncated: false,
-          outputSeq: 10,
-          requestId: 'stale-restore',
-          screenData: '\u001b[2J\u001b[Hold screen',
-        ),
-        activeSessionId: 'session-1',
+      expect(
+        _accept(c, provenHistory(_session, 'stale-restore', 'old screen')),
+        isEmpty,
       );
-
-      expect(_kinds(live), [
-        RemoteTerminalOutputEffectKind.loading,
-        RemoteTerminalOutputEffectKind.sessionUpdated,
-        RemoteTerminalOutputEffectKind.ack,
-      ]);
-      expect(_kinds(stale), [RemoteTerminalOutputEffectKind.ack]);
-      expect(controller.cachedOutput('session-1'), 'partial live raw');
+      expect(c.cachedOutput(_session), isNull);
+      expect(c.activeBufferRequestId(_session), _request);
+      _success(
+        c,
+        provenHistory(_session, _request, 'partial live raw', seq: 11, end: 16),
+      );
+      expect(c.cachedOutput(_session), 'partial live raw');
     },
   );
 
   test(
     'tail history window with previous history does not hydrate on ui mount',
     () {
-      final controller = RemoteTerminalOutputController(maxBufferChars: 4);
-
-      controller.bindSession('session-1', requireBaseline: true);
-      controller.startBufferRequest('session-1', 'request-1');
-
-      final result = controller.accept(
-        _terminalBuffer(
-          'ready',
-          offset: 0,
-          bufferLength: 12,
-          truncated: false,
-          requestId: 'request-1',
-          tail: true,
-          hasPrevious: true,
-        ),
-        activeSessionId: 'session-1',
-      );
-
-      expect(_kinds(result), [..._activeBufferUpdate]);
+      final c = _controller();
+      _start(c);
+      _reject(c, _legacy('ready', length: 12, previous: true));
+      expect(c.cachedOutput(_session), isNull);
     },
   );
 
-  test('tail history window updates retained history watermark', () {
-    final controller = RemoteTerminalOutputController(maxBufferChars: 4);
-
-    controller.bindSession('session-1', requireBaseline: true);
-    controller.startBufferRequest('session-1', 'history-1');
-    controller.accept(
-      _terminalBuffer(
-        'history-ready',
-        offset: 0,
-        bufferLength: 12,
-        truncated: false,
-        requestId: 'history-1',
-        outputSeq: 10,
-      ),
-      activeSessionId: 'session-1',
-    );
-    expect(controller.bufferOffset('session-1'), 12);
-
-    controller.startBufferRequest('session-1', 'tail-1');
-    final result = controller.accept(
-      _terminalBuffer(
-        'now',
-        offset: 0,
-        bufferLength: 3,
-        truncated: false,
-        requestId: 'tail-1',
-        tail: true,
-        hasPrevious: true,
-        outputSeq: 11,
-      ),
-      activeSessionId: 'session-1',
-    );
-
-    expect(_kinds(result), [..._activeBufferUpdate]);
-    expect(controller.cachedOutput('session-1'), 'now');
-    expect(controller.bufferOffset('session-1'), 3);
+  test('tail history window cannot regress retained history watermark', () {
+    final c = _controller();
+    _seed(c, 'history-ready', end: 13);
+    _start(c, request: 'tail-1');
+    _reject(c, provenHistory(_session, 'tail-1', 'now', seq: 11, end: 3));
+    expect(c.cachedOutput(_session), 'history-ready');
+    expect(c.bufferOffset(_session), 13);
   });
 
   test('inactive live output updates cache without rendering to ui', () {
-    final controller = RemoteTerminalOutputController(maxBufferChars: 4);
-
-    final result = controller.accept(
-      _liveOutputForSession('session-2', 'background', outputSeq: 1),
-      activeSessionId: 'session-1',
+    final c = _controller();
+    expect(
+      _kinds(_accept(c, _live('background', 1, session: 'session-2'))),
+      _ack,
     );
-
-    expect(_kinds(result), [RemoteTerminalOutputEffectKind.ack]);
-    expect(controller.cachedOutput('session-2'), 'background');
-    expect(controller.cachedOutput('session-1'), isNull);
+    expect(c.cachedOutput('session-2'), 'background');
+    expect(c.cachedOutput(_session), isNull);
   });
 
   test(
-    'inactive tail history window updates cache without rendering to ui',
+    'inactive complete tail history window updates cache without rendering to ui',
     () {
-      final controller = RemoteTerminalOutputController(maxBufferChars: 4);
-
-      controller.bindSession('session-2', requireBaseline: true);
-      controller.startBufferRequest('session-2', 'request-2');
-
-      final result = controller.accept(
-        _terminalBufferForSession(
-          'session-2',
-          'background',
-          offset: 0,
-          bufferLength: 20,
-          truncated: false,
-          requestId: 'request-2',
-          tail: true,
-        ),
-        activeSessionId: 'session-1',
+      final c = _controller();
+      _start(c, session: 'session-2');
+      expect(
+        _kinds(_accept(c, provenHistory('session-2', _request, 'background'))),
+        _ack,
       );
-
-      expect(_kinds(result), [RemoteTerminalOutputEffectKind.ack]);
-      expect(controller.cachedOutput('session-2'), 'background');
+      expect(c.cachedOutput('session-2'), 'background');
+      expect(c.hasActiveBufferRequest('session-2'), isFalse);
     },
   );
 
   test('many inactive project sessions hydrate cache without ui rendering', () {
-    final controller = RemoteTerminalOutputController(maxBufferChars: 8);
-
-    final b = controller.accept(
-      _terminalBufferForSession(
-        'session-b',
-        'project-b',
-        offset: 0,
-        bufferLength: 9,
-        truncated: false,
-        outputSeq: 1,
-      ),
-      activeSessionId: 'session-a',
+    final c = _controller();
+    _start(c, session: 'session-b');
+    expect(
+      _kinds(_accept(c, provenHistory('session-b', _request, 'project-b'))),
+      _ack,
     );
-    final c = controller.accept(
-      _liveOutputForSession('session-c', 'project-c', outputSeq: 1),
-      activeSessionId: 'session-a',
+    expect(
+      _kinds(_accept(c, _live('project-c', 1, session: 'session-c'))),
+      _ack,
     );
-
-    expect(_kinds(b), [RemoteTerminalOutputEffectKind.ack]);
-    expect(_kinds(c), [RemoteTerminalOutputEffectKind.ack]);
-    expect(controller.cachedOutput('session-b'), 'project-b');
-    expect(controller.cachedOutput('session-c'), 'project-c');
+    expect(c.cachedOutput('session-b'), 'project-b');
+    expect(c.cachedOutput('session-c'), 'project-c');
   });
 
   test(
-    'fast project switching keeps all remote pty sessions hydrated in cache',
+    'fast project switching keeps proved sessions hydrated and rejects truncated peers',
     () {
-      final controller = RemoteTerminalOutputController(maxBufferChars: 8);
-
-      controller.bindSession('session-a', requireBaseline: true);
-      controller.bindSession('session-b', requireBaseline: true);
-      controller.bindSession('session-c', requireBaseline: true);
-      controller.startBufferRequest('session-a', 'request-a');
-      controller.startBufferRequest('session-b', 'request-b');
-      controller.startBufferRequest('session-c', 'request-c');
-
-      final aFirst = controller.accept(
-        _terminalBufferForSession(
-          'session-a',
-          'a-hist--',
-          offset: 0,
-          bufferLength: 12,
-          truncated: true,
-          outputSeq: 10,
-          requestId: 'request-a',
+      final c = _controller();
+      for (final session in ['session-a', 'session-b', 'session-c']) {
+        _start(c, session: session);
+      }
+      _reject(
+        c,
+        _legacy('a-hist--', length: 12, truncated: true, session: 'session-a'),
+        active: 'session-a',
+      );
+      _reject(
+        c,
+        _legacy('b-hist--', length: 12, truncated: true, session: 'session-b'),
+        active: 'session-a',
+      );
+      expect(
+        _kinds(
+          _accept(
+            c,
+            provenHistory('session-c', _request, 'c-hist-', seq: 30),
+            active: 'session-b',
+          ),
         ),
-        activeSessionId: 'session-a',
+        _ack,
       );
-      final bFirst = controller.accept(
-        _terminalBufferForSession(
-          'session-b',
-          'b-hist--',
-          offset: 0,
-          bufferLength: 12,
-          truncated: true,
-          outputSeq: 20,
-          requestId: 'request-b',
+      expect(
+        _kinds(
+          _accept(
+            c,
+            _live('c-live', 31, end: 13, session: 'session-c'),
+            active: 'session-b',
+          ),
         ),
-        activeSessionId: 'session-a',
+        _ack,
       );
-      final cSnapshot = controller.accept(
-        _terminalBufferForSession(
-          'session-c',
-          'c-hist-',
-          offset: 0,
-          bufferLength: 7,
-          truncated: false,
-          outputSeq: 30,
-          requestId: 'request-c',
-        ),
-        activeSessionId: 'session-b',
-      );
-      final cLive = controller.accept(
-        _liveOutputForSession('session-c', 'c-live', outputSeq: 31),
-        activeSessionId: 'session-b',
-      );
-      final bSecond = controller.accept(
-        _terminalBufferForSession(
-          'session-b',
-          'done',
-          offset: 8,
-          bufferLength: 12,
-          truncated: false,
-          outputSeq: 20,
-          requestId: 'request-b',
-        ),
-        activeSessionId: 'session-c',
-      );
-      final aSecond = controller.accept(
-        _terminalBufferForSession(
-          'session-a',
-          'done',
-          offset: 8,
-          bufferLength: 12,
-          truncated: false,
-          outputSeq: 10,
-          requestId: 'request-a',
-        ),
-        activeSessionId: 'session-b',
-      );
-
-      expect(_kinds(aFirst), [..._activeBufferUpdate]);
-      expect(_kinds(bFirst), [RemoteTerminalOutputEffectKind.ack]);
-      expect(_kinds(cSnapshot), [RemoteTerminalOutputEffectKind.ack]);
-      expect(_kinds(cLive), [RemoteTerminalOutputEffectKind.ack]);
-      expect(_kinds(bSecond), [RemoteTerminalOutputEffectKind.ack]);
-      expect(_kinds(aSecond), [RemoteTerminalOutputEffectKind.ack]);
-      expect(controller.cachedOutput('session-a'), 'a-hist--');
-      expect(controller.cachedOutput('session-b'), 'b-hist--');
-      expect(controller.cachedOutput('session-c'), 'c-hist-c-live');
-      expect(controller.bufferOffset('session-a'), 12);
-      expect(controller.bufferOffset('session-b'), 12);
+      for (final session in ['session-b', 'session-a']) {
+        expect(
+          _accept(
+            c,
+            _legacy('done', offset: 8, length: 12, session: session),
+            active: 'session-c',
+          ),
+          isEmpty,
+        );
+        expect(c.cachedOutput(session), isNull);
+        expect(c.bufferOffset(session), 0);
+        _start(c, session: session, request: 'retry');
+        expect(
+          _kinds(
+            _accept(
+              c,
+              provenHistory(session, 'retry', '$session-done'),
+              active: 'session-c',
+            ),
+          ),
+          _ack,
+        );
+        expect(c.cachedOutput(session), '$session-done');
+      }
+      expect(c.cachedOutput('session-c'), 'c-hist-c-live');
     },
   );
 
   test(
-    'incremental buffer at offset zero appends when cache already exists',
+    'incremental buffer at offset zero cannot append unproved history to cache',
     () {
-      final controller = RemoteTerminalOutputController(maxBufferChars: 4);
-      controller.bindSession('session-1', requireBaseline: false);
-      controller.accept(
-        _terminalBuffer('old', offset: 0, bufferLength: 3, truncated: false),
-        activeSessionId: 'session-1',
+      final c = _controller();
+      _seed(c, 'old');
+      expect(
+        c.startBufferRequest(_session, 'resume-1', resetAssembler: false),
+        isTrue,
       );
-
-      controller.startBufferRequest(
-        'session-1',
-        'resume-1',
-        resetAssembler: false,
-      );
-      final result = controller.accept(
-        _terminalBuffer(
-          'new',
-          offset: 0,
-          bufferLength: 6,
-          truncated: false,
-          outputSeq: 11,
-          requestId: 'resume-1',
-        ),
-        activeSessionId: 'session-1',
-      );
-
-      expect(_kinds(result), [..._activeBufferUpdate]);
-      expect(controller.cachedOutput('session-1'), 'oldnew');
+      _reject(c, _legacy('new', length: 6, request: 'resume-1', seq: 11));
+      expect(c.cachedOutput(_session), 'old');
     },
   );
 
-  test('duplicate baseline is acked without replaying cached session', () {
-    final controller = RemoteTerminalOutputController(maxBufferChars: 65536);
-    controller.bindSession('session-1', requireBaseline: false);
-    controller.accept(
-      _terminalBuffer(
-        'cached',
-        offset: 0,
-        bufferLength: 6,
-        truncated: false,
-        outputSeq: 10,
-      ),
-      activeSessionId: 'session-1',
-    );
-
-    final result = controller.accept(
-      _terminalBuffer(
+  test('duplicate baseline is ignored without replaying cached session', () {
+    final c = _controller();
+    _seed(c, 'cached');
+    _reject(
+      c,
+      _legacy(
         'old-prefix',
-        offset: 0,
-        bufferLength: 400000,
+        length: 400000,
         truncated: true,
-        outputSeq: 697,
+        seq: 697,
+        request: null,
       ),
-      activeSessionId: 'session-1',
     );
-
-    expect(_kinds(result), [RemoteTerminalOutputEffectKind.ack]);
-    expect(controller.cachedOutput('session-1'), 'cached');
-    expect(controller.bufferOffset('session-1'), 6);
+    expect(
+      _accept(
+        c,
+        _legacy(
+          'old-prefix',
+          length: 400000,
+          truncated: true,
+          seq: 697,
+          request: null,
+        ),
+      ),
+      isEmpty,
+    );
+    expect(c.cachedOutput(_session), 'cached');
+    expect(c.bufferOffset(_session), 6);
   });
 
-  test('same sequence baseline is acked without duplicating prompt text', () {
-    final controller = RemoteTerminalOutputController(maxBufferChars: 65536);
-    controller.bindSession('session-1', requireBaseline: false);
-    controller.accept(
-      _terminalBuffer(
-        '➜  20260611-212631\n',
-        offset: 0,
-        bufferLength: 21,
-        truncated: false,
-        outputSeq: 42,
-      ),
-      activeSessionId: 'session-1',
-    );
-
-    final result = controller.accept(
-      _terminalBuffer(
-        '➜  20260611-212631\n',
-        offset: 0,
-        bufferLength: 21,
-        truncated: false,
-        outputSeq: 42,
-      ),
-      activeSessionId: 'session-1',
-    );
-
-    expect(_kinds(result), [RemoteTerminalOutputEffectKind.ack]);
-    expect(controller.cachedOutput('session-1'), '➜  20260611-212631\n');
+  test('same sequence baseline is ignored without duplicating prompt text', () {
+    final c = _controller();
+    const prompt = '➜  20260611-212631\n';
+    _start(c);
+    final baseline = provenHistory(_session, _request, prompt, seq: 42);
+    _success(c, baseline);
+    final generation = c.renderGeneration(_session);
+    expect(_accept(c, baseline), isEmpty);
+    expect(c.cachedOutput(_session), prompt);
+    expect(c.renderGeneration(_session), generation);
   });
 
   test(
-    'duplicate chunked transfer is acked before assembly without replaying cache',
+    'duplicate truncated chunked transfer is ignored without assembly or replay',
     () {
-      final controller = RemoteTerminalOutputController(maxBufferChars: 65536);
-      controller.bindSession('session-1', requireBaseline: false);
-      controller.accept(
-        _terminalBuffer(
-          'cached',
-          offset: 0,
-          bufferLength: 6,
-          truncated: false,
-          outputSeq: 10,
-        ),
-        activeSessionId: 'session-1',
-      );
+      final c = _controller();
+      _seed(c, 'cached');
+      for (final (index, offset, data) in [(0, 0, 'old-'), (1, 4, 'prefix')]) {
+        final chunk =
+            _legacy(
+              data,
+              offset: offset,
+              length: 400000,
+              truncated: true,
+              seq: 697,
+              request: null,
+            ).withPayload({
+              'snapshotId': 'snapshot-1',
+              'chunkIndex': index,
+              'chunkCount': 2,
+              'chunked': true,
+            });
+        if (index == 0) {
+          _reject(c, chunk);
+        } else {
+          expect(_accept(c, chunk), isEmpty);
+        }
+      }
+      expect(c.cachedOutput(_session), 'cached');
+      expect(c.bufferOffset(_session), 6);
+    },
+  );
 
-      final first = controller.accept(
-        _terminalBuffer(
-          'old-',
-          offset: 0,
-          bufferLength: 400000,
-          truncated: true,
-          outputSeq: 697,
-        ).withPayload({
-          'snapshotId': 'snapshot-1',
-          'chunkIndex': 0,
-          'chunkCount': 2,
+  test(
+    'complete chunked baseline assembles once and ignores duplicate chunks',
+    () {
+      final c = _controller();
+      _start(c);
+      final full = provenHistory(_session, _request, 'old-prefix');
+      final first = full.withPayload({
+        'data': 'old-',
+        'chunked': true,
+        'chunkIndex': 0,
+        'chunkCount': 2,
+        'snapshotId': 'snapshot-complete',
+      });
+      final secondPayload = Map<String, Object?>.from(full.payload as Map)
+        ..remove('screenData')
+        ..remove('screenWrappedRows')
+        ..addAll({
+          'data': 'prefix',
+          'offset': 4,
           'chunked': true,
-        }),
-        activeSessionId: 'session-1',
-      );
-      final second = controller.accept(
-        _terminalBuffer(
-          'prefix',
-          offset: 4,
-          bufferLength: 400000,
-          truncated: true,
-          outputSeq: 697,
-        ).withPayload({
-          'snapshotId': 'snapshot-1',
           'chunkIndex': 1,
           'chunkCount': 2,
-          'chunked': true,
-        }),
-        activeSessionId: 'session-1',
-      );
-
-      expect(_kinds(first), [RemoteTerminalOutputEffectKind.ack]);
-      expect(_kinds(second), [RemoteTerminalOutputEffectKind.ack]);
-      expect(controller.cachedOutput('session-1'), 'cached');
-      expect(controller.bufferOffset('session-1'), 6);
+          'snapshotId': 'snapshot-complete',
+        });
+      final second = full.copyWith(payload: secondPayload);
+      final held = _accept(c, first);
+      expect(_kinds(held), [RemoteTerminalOutputEffectKind.loading]);
+      expect(held.single.loading, isTrue);
+      expect(c.cachedOutput(_session), isNull);
+      expect(_kinds(_accept(c, first)), [
+        RemoteTerminalOutputEffectKind.loading,
+      ]);
+      _success(c, second);
+      final generation = c.renderGeneration(_session);
+      expect(_accept(c, first), isEmpty);
+      expect(_accept(c, second), isEmpty);
+      expect(c.cachedOutput(_session), 'old-prefix');
+      expect(c.renderGeneration(_session), generation);
     },
   );
 
   test('stale offset from completed restore is ignored', () {
-    final controller = RemoteTerminalOutputController(maxBufferChars: 4);
-    controller.bindSession('session-1', requireBaseline: true);
-    controller.startBufferRequest(
-      'session-1',
-      'restore-1',
-      requireBaseline: true,
+    final c = _controller();
+    _start(c, request: 'restore-1');
+    _success(c, provenHistory(_session, 'restore-1', 'abcd'));
+    expect(
+      _accept(c, _legacy('efgh', offset: 4, length: 8, request: 'restore-1')),
+      isEmpty,
     );
-    final first = controller.accept(
-      _terminalBuffer(
-        'abcd',
-        offset: 0,
-        bufferLength: 8,
-        truncated: true,
-        requestId: 'restore-1',
-      ),
-      activeSessionId: 'session-1',
-    );
-    expect(_kinds(first), [..._activeBufferUpdate]);
-
-    final second = controller.accept(
-      _terminalBuffer(
-        'efgh',
-        offset: 4,
-        bufferLength: 8,
-        truncated: false,
-        requestId: 'restore-1',
-      ),
-      activeSessionId: 'session-1',
-    );
-
-    expect(_kinds(second), [RemoteTerminalOutputEffectKind.ack]);
-    expect(controller.cachedOutput('session-1'), 'abcd');
+    expect(c.cachedOutput(_session), 'abcd');
+    expect(c.bufferOffset(_session), 4);
   });
-}
 
-RelayEnvelope _terminalBuffer(
-  String data, {
-  required int offset,
-  required int bufferLength,
-  required bool truncated,
-  int outputSeq = 10,
-  String? requestId,
-  bool tail = false,
-  bool hasPrevious = false,
-  String? screenData,
-}) {
-  final payload = <String, Object?>{
-    'data': data,
-    'buffer': true,
-    'offset': offset,
-    'bufferLength': bufferLength,
-    'truncated': truncated,
-    'outputSeq': outputSeq,
-  };
-  if (requestId != null) payload['requestId'] = requestId;
-  if (tail) payload['tail'] = true;
-  if (hasPrevious) payload['hasPrevious'] = true;
-  if (screenData != null) payload['screenData'] = screenData;
-  return RelayEnvelope(
-    type: 'terminal.output',
-    sessionId: 'session-1',
-    payload: payload,
-  );
-}
-
-extension _RelayEnvelopeTestPayload on RelayEnvelope {
-  RelayEnvelope withPayload(Map<String, Object?> extra) {
-    final current = payload as Map;
-    return copyWith(
-      payload: <String, Object?>{
-        for (final entry in current.entries) '${entry.key}': entry.value,
-        ...extra,
-      },
-    );
+  for (final existing in [false, true]) {
+    for (final kind in [
+      'missing',
+      'false',
+      'session',
+      'request',
+      'instance',
+      'geometry',
+      'watermark',
+      'truncated',
+      'previous',
+      'old-peer',
+      'keyframe',
+    ]) {
+      if (!existing && kind == 'instance') continue;
+      test('V1 $kind rejects safely (existing=$existing)', () {
+        final c = _controller();
+        if (existing) _seed(c, 'cached');
+        _start(c, request: 'bad');
+        final message = provenHistory(_session, 'bad', 'replacement', seq: 11);
+        final payload = Map<String, Object?>.from(message.payload as Map);
+        final proof = payload['historyProof'] as Map<String, Object?>;
+        switch (kind) {
+          case 'missing':
+            payload.remove('historyProof');
+          case 'false':
+            proof['primaryOriginComplete'] = false;
+          case 'session':
+            proof['sessionId'] = 'other';
+          case 'request':
+            proof['requestId'] = 'other';
+          case 'instance':
+            proof['sessionInstanceId'] = 'other';
+          case 'geometry':
+            proof['cols'] = 79;
+          case 'watermark':
+            proof['bufferEnd'] = 99;
+          case 'truncated':
+            payload['truncated'] = true;
+          case 'previous':
+            payload['hasPrevious'] = true;
+          case 'old-peer':
+            payload.remove('historyProof');
+            payload['baselineFailed'] = true;
+            payload['data'] = '';
+            payload.remove('screenData');
+          case 'keyframe':
+            payload.remove('screenData');
+        }
+        _reject(c, message.copyWith(payload: payload));
+        expect(_accept(c, message), isEmpty);
+        expect(_accept(c, _live('late', 99, end: 99)), isEmpty);
+        expect(c.cachedOutput(_session), existing ? 'cached' : null);
+      });
+    }
   }
 }
 
-RelayEnvelope _terminalBufferForSession(
-  String sessionId,
+// A complete primary export uses character counts, not UTF-16 code units.
+RelayEnvelope provenHistory(
+  String session,
+  String request,
   String data, {
-  required int offset,
-  required int bufferLength,
-  required bool truncated,
-  int outputSeq = 10,
-  String? requestId,
-  bool tail = false,
-  bool hasPrevious = false,
+  int seq = 10,
+  int? end,
+  String? screen,
+  int cols = 80,
+  int rows = 24,
 }) {
-  final payload = <String, Object?>{
-    'data': data,
+  final length = data.runes.length;
+  return RelayEnvelope(
+    type: 'terminal.output',
+    sessionId: session,
+    payload: {
+      'buffer': true,
+      'tail': true,
+      'data': data,
+      'requestId': request,
+      'offset': 0,
+      'startOffset': 0,
+      'bufferLength': length,
+      'bufferEnd': end ?? length,
+      'outputSeq': seq,
+      'truncated': false,
+      'hasPrevious': false,
+      'screenData': screen ?? '\u001b[H$data',
+      'screenWrappedRows': List.filled(rows, false),
+      'historyProof': <String, Object?>{
+        'version': 1,
+        'sessionId': session,
+        'sessionInstanceId': 'instance-$session',
+        'requestId': request,
+        'baselineId': 'baseline-$request',
+        'cols': cols,
+        'rows': rows,
+        'marginRows': 0,
+        'marginRowsBelow': 0,
+        'bufferEnd': end ?? length,
+        'bufferLength': length,
+        'outputSeq': seq,
+        'primaryOriginComplete': true,
+        'lineLimitTruncated': false,
+        'charLimitTruncated': false,
+      },
+    },
+  );
+}
+
+RemoteTerminalOutputController _controller({int maxBufferChars = 200000}) {
+  final c = RemoteTerminalOutputController(maxBufferChars: maxBufferChars);
+  addTearDown(c.dispose);
+  return c;
+}
+
+void _start(
+  RemoteTerminalOutputController c, {
+  String session = _session,
+  String request = _request,
+}) {
+  expect(c.startBufferRequest(session, request, requireBaseline: true), isTrue);
+}
+
+void _seed(
+  RemoteTerminalOutputController c,
+  String data, {
+  String? screen,
+  int? end,
+}) {
+  _start(c, request: 'seed');
+  _success(c, provenHistory(_session, 'seed', data, screen: screen, end: end));
+  expect(c.cachedOutput(_session), data);
+}
+
+List<RemoteTerminalOutputEffect> _accept(
+  RemoteTerminalOutputController c,
+  RelayEnvelope message, {
+  String active = _session,
+}) => c.accept(message, activeSessionId: active);
+
+List<RemoteTerminalOutputEffect> _success(
+  RemoteTerminalOutputController c,
+  RelayEnvelope message,
+) {
+  final result = _accept(c, message);
+  expect(_kinds(result), _activeUpdate);
+  expect(c.hasActiveBufferRequest(message.sessionId!), isFalse);
+  return result;
+}
+
+void _reject(
+  RemoteTerminalOutputController c,
+  RelayEnvelope message, {
+  String active = _session,
+}) {
+  final session = message.sessionId!;
+  final cache = c.cachedOutput(session);
+  final screen = c.screenSnapshot(session)?.data;
+  final generation = c.renderGeneration(session);
+  final offset = c.bufferOffset(session);
+  final result = _accept(c, message, active: active);
+  expect(_kinds(result), [
+    RemoteTerminalOutputEffectKind.historyRecoveryFailed,
+  ]);
+  expect(result.single.error, isNotNull);
+  expect(c.cachedOutput(session), cache);
+  expect(c.screenSnapshot(session)?.data, screen);
+  expect(c.renderGeneration(session), generation);
+  expect(c.bufferOffset(session), offset);
+  expect(c.hasActiveBufferRequest(session), isFalse);
+  expect(c.hasSequenceGap(session), isTrue);
+}
+
+RelayEnvelope _legacy(
+  String data, {
+  required int length,
+  int offset = 0,
+  bool truncated = false,
+  bool previous = false,
+  int seq = 10,
+  String? request = _request,
+  String session = _session,
+}) => RelayEnvelope(
+  type: 'terminal.output',
+  sessionId: session,
+  payload: {
     'buffer': true,
+    'tail': true,
+    'data': data,
     'offset': offset,
-    'bufferLength': bufferLength,
+    'bufferLength': length,
     'truncated': truncated,
-    'outputSeq': outputSeq,
-  };
-  if (requestId != null) payload['requestId'] = requestId;
-  if (tail) payload['tail'] = true;
-  if (hasPrevious) payload['hasPrevious'] = true;
-  return RelayEnvelope(
-    type: 'terminal.output',
-    sessionId: sessionId,
-    payload: payload,
-  );
-}
+    'hasPrevious': previous,
+    'outputSeq': seq,
+    'requestId': ?request,
+  },
+);
 
-RelayEnvelope _liveOutput(
-  String data, {
-  required int outputSeq,
-  String? screenData,
-}) {
-  return _liveOutputForSession(
-    'session-1',
-    data,
-    outputSeq: outputSeq,
-    screenData: screenData,
-  );
-}
+RelayEnvelope _live(
+  String data,
+  int seq, {
+  int? end,
+  String? screen,
+  String session = _session,
+}) => RelayEnvelope(
+  type: 'terminal.output',
+  sessionId: session,
+  payload: {
+    'data': data,
+    'outputSeq': seq,
+    'bufferEnd': ?end,
+    'screenData': ?screen,
+  },
+);
 
-RelayEnvelope _liveOutputForSession(
-  String sessionId,
-  String data, {
-  required int outputSeq,
-  String? screenData,
-}) {
-  final payload = <String, Object?>{'data': data, 'outputSeq': outputSeq};
-  if (screenData != null) payload['screenData'] = screenData;
-  return RelayEnvelope(
-    type: 'terminal.output',
-    sessionId: sessionId,
-    payload: payload,
+extension _Payload on RelayEnvelope {
+  RelayEnvelope withPayload(Map<String, Object?> extra) => copyWith(
+    payload: {...Map<String, Object?>.from(payload as Map), ...extra},
   );
 }
 
 List<RemoteTerminalOutputEffectKind> _kinds(
   List<RemoteTerminalOutputEffect> effects,
 ) => effects.map((effect) => effect.kind).toList();
-
-RemoteTerminalOutputEffect _markBufferReceived(
-  List<RemoteTerminalOutputEffect> effects,
-) => effects.firstWhere(
-  (effect) => effect.kind == RemoteTerminalOutputEffectKind.markBufferReceived,
-);
-
-const _activeBufferUpdate = [
-  RemoteTerminalOutputEffectKind.sessionUpdated,
-  RemoteTerminalOutputEffectKind.markBufferReceived,
-  RemoteTerminalOutputEffectKind.ack,
-];

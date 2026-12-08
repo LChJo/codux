@@ -1,10 +1,11 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::{Arc, mpsc};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 
 use alacritty_terminal::event::{Event, EventListener, WindowSize};
-use alacritty_terminal::grid::{Dimensions, Scroll};
+use alacritty_terminal::grid::{Dimensions, Grid, Scroll};
 use alacritty_terminal::index::{Column, Line, Point};
 use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::term::{Config as AlacrittyConfig, Term, TermMode};
@@ -13,6 +14,9 @@ use base64::{Engine as _, engine::general_purpose};
 use serde::{Deserialize, Serialize};
 
 use crate::TerminalInputMode;
+
+#[cfg(feature = "ghostty-vt")]
+mod ghostty_engine;
 
 /// Receives reply bytes the VT engine writes back to the PTY in response
 /// to queries (DSR/CPR, DECRQM, DA, kitty keyboard, XTVERSION, ...).
@@ -30,6 +34,13 @@ pub enum TerminalScreenEvent {
 }
 
 pub type TerminalScreenEventSink = Arc<dyn Fn(TerminalScreenEvent) + Send + Sync>;
+
+// Local-only identity of the retained row coordinate space. A new token
+// means callers must not reuse row indices from the preceding grid.
+fn next_selection_epoch() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
 
 const PROCESS_CHUNK_BYTES: usize = 64 * 1024;
 const TERMINAL_CELL_WIDTH_PX: u32 = 10;
@@ -194,8 +205,38 @@ pub struct TerminalSelectionSpan {
     pub end_col: usize,
 }
 
+/// Requested or actual VT backend. Ghostty is experimental.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VtBackendKind {
+    #[default]
+    Alacritty,
+    Ghostty,
+}
+
+impl VtBackendKind {
+    /// Build capability, independent of the persisted backend preference.
+    pub fn unavailable_reason(self) -> Option<&'static str> {
+        match self {
+            Self::Alacritty => None,
+            Self::Ghostty => {
+                #[cfg(feature = "ghostty-vt")]
+                {
+                    crate::ghostty_ffi::unavailable_reason()
+                }
+                #[cfg(not(feature = "ghostty-vt"))]
+                {
+                    Some("backend-unavailable")
+                }
+            }
+        }
+    }
+}
+
 pub struct HeadlessTerminalScreen {
     engine: TerminalScreenEngine,
+    backend_kind: VtBackendKind,
+    backend_fallback_reason: Option<String>,
     pending_scroll_pixels: f64,
 }
 
@@ -210,13 +251,41 @@ impl HeadlessTerminalSnapshotRequest {
 }
 
 pub struct HeadlessTerminalBaselineRequest {
-    rx: mpsc::Receiver<(Option<String>, TerminalScreenSnapshot)>,
+    rx: mpsc::Receiver<HeadlessTerminalBaselineSnapshot>,
+}
+
+/// Core-only metadata for the compact export, not a wire representation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TerminalHistoryExport {
+    pub data: String,
+    /// The row window omitted rows from the active grid.
+    pub line_limit_truncated: bool,
+    /// The character budget prevented the prefix or a selected row from fitting.
+    pub char_limit_truncated: bool,
+}
+
+/// History integrity and keyframe sampled in one screen-worker command.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct HeadlessTerminalBaselineSnapshot {
+    /// Conservative, sticky proof of the primary grid's retained origin.
+    /// This does not identify absolute rows or prove that a replay is complete.
+    pub primary_origin_complete: bool,
+    /// None for alternate screens (the existing raw replay path).
+    pub history: Option<TerminalHistoryExport>,
+    pub snapshot: TerminalScreenSnapshot,
 }
 
 impl HeadlessTerminalBaselineRequest {
     /// None preserves raw replay for alternate screens, whose primary grid is
     /// intentionally not exposed by the engine.
     pub fn snapshot(self) -> (Option<String>, TerminalScreenSnapshot) {
+        let result = self.snapshot_with_integrity();
+        (result.history.map(|history| history.data), result.snapshot)
+    }
+
+    /// Read the same baseline with core-local integrity metadata. A failed
+    /// worker request has no origin proof and no compact export.
+    pub fn snapshot_with_integrity(self) -> HeadlessTerminalBaselineSnapshot {
         self.rx.recv().unwrap_or_default()
     }
 }
@@ -235,10 +304,54 @@ impl HeadlessTerminalScreen {
         scrollback: usize,
         responder: Option<TerminalPtyResponder>,
     ) -> Self {
+        Self::new_with_backend(VtBackendKind::Alacritty, cols, rows, scrollback, responder)
+    }
+
+    /// Select a backend at construction, before any live or replayed output.
+    /// An unavailable backend falls back without changing the caller's preference.
+    pub fn new_with_backend(
+        kind: VtBackendKind,
+        cols: usize,
+        rows: usize,
+        scrollback: usize,
+        responder: Option<TerminalPtyResponder>,
+    ) -> Self {
+        Self::new_with_backend_path(kind, cols, rows, scrollback, responder, None)
+    }
+
+    fn new_with_backend_path(
+        kind: VtBackendKind,
+        cols: usize,
+        rows: usize,
+        scrollback: usize,
+        responder: Option<TerminalPtyResponder>,
+        native_path: Option<std::path::PathBuf>,
+    ) -> Self {
+        let (engine, backend_kind, backend_fallback_reason) =
+            TerminalScreenEngine::new(kind, cols, rows, scrollback, responder, native_path);
         Self {
-            engine: TerminalScreenEngine::new(cols, rows, scrollback, responder),
+            engine,
+            backend_kind,
+            backend_fallback_reason,
             pending_scroll_pixels: 0.0,
         }
+    }
+
+    #[cfg(all(test, feature = "ghostty-vt"))]
+    fn new_with_backend_at(
+        cols: usize, rows: usize, scrollback: usize, path: Option<std::path::PathBuf>,
+    ) -> Self {
+        Self::new_with_backend_path(VtBackendKind::Ghostty, cols, rows, scrollback, None, path)
+    }
+
+    /// The backend actually used by this screen, not the requested preference.
+    pub fn backend_kind(&self) -> VtBackendKind {
+        self.backend_kind
+    }
+
+    /// The construction-time fallback reason, if any.
+    pub fn backend_fallback_reason(&self) -> Option<String> {
+        self.backend_fallback_reason.clone()
     }
 
     pub fn set_event_sink(&mut self, sink: TerminalScreenEventSink) {
@@ -286,11 +399,23 @@ impl HeadlessTerminalScreen {
         ));
     }
 
+    /// Rebuild recorded history and replace only its visible grid with the
+    /// matching authority keyframe. The caller holds the screen transaction lock.
+    pub fn rebuild_from_baseline(&mut self, history: &[u8], keyframe: &[u8], wrapped_rows: &[bool]) {
+        self.clear();
+        self.process_replay(history);
+        if !keyframe.is_empty() {
+            self.replace_visible_with_keyframe(keyframe);
+            self.restore_visible_wrapped_rows(wrapped_rows);
+        }
+        self.scroll_to_bottom();
+    }
+
     pub fn replace_with_keyframe(&mut self, bytes: &[u8]) {
         self.clear();
         // Keyframes are recorded output; never answer the queries they
         // contain.
-        self.process_replay(bytes);
+        self.engine.send(TerminalScreenCommand::ProcessKeyframe(bytes.to_vec()));
         self.process_replay(b"\x1b[3J");
         self.scroll_to_bottom();
     }
@@ -376,8 +501,18 @@ impl HeadlessTerminalScreen {
         HeadlessTerminalSnapshotRequest { rx }
     }
 
+    /// Retained primary history in absolute row order, including soft wraps
+    /// and the primary reading offset even when the alternate grid is active.
+    pub fn primary_history(&self) -> Option<(usize, Vec<(String, bool)>)> {
+        self.engine.request(TerminalScreenCommand::PrimaryHistory)
+    }
+
     pub fn display_offset(&self) -> usize {
         self.engine.display_offset()
+    }
+
+    pub(crate) fn selection_epoch(&self) -> u64 {
+        self.engine.request(TerminalScreenCommand::SelectionEpoch)
     }
 
     pub fn clear(&mut self) {
@@ -458,19 +593,53 @@ struct TerminalScreenEngine {
 
 impl TerminalScreenEngine {
     fn new(
+        kind: VtBackendKind,
         cols: usize,
         rows: usize,
         scrollback: usize,
         responder: Option<TerminalPtyResponder>,
-    ) -> Self {
+        native_path: Option<std::path::PathBuf>,
+    ) -> (Self, VtBackendKind, Option<String>) {
         let (tx, rx) = mpsc::channel();
+        let (ready_tx, ready_rx) = mpsc::sync_channel(0);
         thread::Builder::new()
             .name("codux-terminal-screen".to_string())
             .spawn(move || {
-                TerminalScreenWorker::new(cols, rows, scrollback, responder).run(rx);
+                let mut reason = None;
+                let mut actual = VtBackendKind::Alacritty;
+                let engine: Box<dyn VtEngine> = if kind == VtBackendKind::Ghostty {
+                    #[cfg(feature = "ghostty-vt")]
+                    {
+                        match ghostty_engine::GhosttyEngine::new(
+                            cols, rows, scrollback, responder.clone(), native_path.as_deref(),
+                        ) {
+                            Ok(engine) => {
+                                actual = VtBackendKind::Ghostty;
+                                Box::new(engine)
+                            }
+                            Err(err) => {
+                                reason = Some(crate::ghostty_ffi::fallback_reason(Err(err)).to_owned());
+                                Box::new(AlacrittyEngine::new(cols, rows, scrollback, responder))
+                            }
+                        }
+                    }
+                    #[cfg(not(feature = "ghostty-vt"))]
+                    {
+                        let _ = (native_path, &mut actual);
+                        reason = Some("backend-unavailable".to_owned());
+                        Box::new(AlacrittyEngine::new(cols, rows, scrollback, responder))
+                    }
+                } else {
+                    Box::new(AlacrittyEngine::new(cols, rows, scrollback, responder))
+                };
+                // All native handles remain on the worker; publish only the creation result.
+                if ready_tx.send((actual, reason)).is_ok() {
+                    TerminalScreenWorker::new(engine).run(rx);
+                }
             })
             .expect("failed to spawn terminal screen worker");
-        Self { tx }
+        let (actual, reason) = ready_rx.recv().expect("terminal screen worker initialization failed");
+        (Self { tx }, actual, reason)
     }
 
     fn clear(&mut self) {
@@ -592,6 +761,7 @@ impl TerminalScreenEngine {
 enum TerminalScreenCommand {
     Process(Vec<u8>),
     ProcessReplay(Vec<u8>),
+    ProcessKeyframe(Vec<u8>),
     ReplaceVisible(Vec<u8>),
     RestoreWrappedRows(Vec<bool>),
     SetEventSink(TerminalScreenEventSink),
@@ -605,6 +775,8 @@ enum TerminalScreenCommand {
     ScrollToBottom,
     ScrollToOffset(usize),
     DisplayOffset(mpsc::Sender<usize>),
+    SelectionEpoch(mpsc::Sender<u64>),
+    PrimaryHistory(mpsc::Sender<Option<(usize, Vec<(String, bool)>)>>),
     InputMode(mpsc::Sender<TerminalInputMode>),
     HasHistoryAboveViewport(mpsc::Sender<bool>),
     Snapshot {
@@ -616,7 +788,7 @@ enum TerminalScreenCommand {
         max_chars: usize,
         max_lines: usize,
         viewport_max_lines: Option<usize>,
-        reply: mpsc::Sender<(Option<String>, TerminalScreenSnapshot)>,
+        reply: mpsc::Sender<HeadlessTerminalBaselineSnapshot>,
     },
     // Atomic peek at another history offset: scrolls, snapshots, restores.
     // Atomicity inside one command keeps concurrent snapshot consumers from
@@ -683,8 +855,49 @@ impl EventListener for HeadlessEventProxy {
     }
 }
 
-struct TerminalScreenWorker {
+/// Operations used by the screen worker. The engine never crosses its thread boundary.
+trait VtEngine {
+    fn advance(&mut self, bytes: &[u8]);
+    fn prepare_keyframe(&self, _bytes: &[u8]) -> Option<Vec<u8>> {
+        None
+    }
+    fn finish_feed(&mut self, answer_queries: bool);
+    fn set_event_sink(&mut self, sink: TerminalScreenEventSink);
+    fn set_query_colors(&mut self, colors: Option<TerminalQueryColors>);
+    fn set_alternate_screen(&mut self, alternate: bool);
+    fn reset_visible_grid(&mut self);
+    fn restore_visible_wrapped_rows(&mut self, wrapped_rows: &[bool]);
+    fn size(&self) -> (usize, usize);
+    fn cursor_buffer_position(&self) -> (i32, usize);
+    fn resize(&mut self, cols: usize, rows: usize);
+    fn set_scrollback(&mut self, scrollback: usize);
+    fn scroll_lines(&mut self, lines: i32);
+    fn scroll_to_bottom(&mut self);
+    fn scroll_to_offset(&mut self, offset: usize);
+    fn display_offset(&self) -> usize;
+    fn input_mode(&self) -> TerminalInputMode;
+    fn has_history_above_viewport(&self) -> bool;
+    fn total_lines(&self) -> usize;
+    fn primary_history(&self) -> Option<(usize, Vec<(String, bool)>)>;
+    fn primary_origin_complete(&self) -> bool;
+    fn selection_epoch(&self) -> u64;
+    fn parsed_history_export(&self, max_chars: usize, max_lines: usize) -> TerminalHistoryExport;
+    fn selection_span(
+        &self,
+        line: i32,
+        col: usize,
+        kind: TerminalSelectionSpanKind,
+    ) -> Option<TerminalSelectionSpan>;
+    fn snapshot(&mut self, scroll_pixel_offset: f64, include_data: bool) -> TerminalScreenSnapshot;
+    fn clear(&mut self);
+    fn clear_keep_prompt(&mut self);
+}
+
+struct AlacrittyEngine {
     term: Term<HeadlessEventProxy>,
+    hidden_primary: Option<Grid<Cell>>,
+    primary_origin_complete: bool,
+    selection_epoch: u64,
     config: AlacrittyConfig,
     parser: Processor,
     events: Rc<RefCell<Vec<Event>>>,
@@ -694,6 +907,10 @@ struct TerminalScreenWorker {
     responder: Option<TerminalPtyResponder>,
     event_sink: Option<TerminalScreenEventSink>,
     title: Option<String>,
+}
+
+struct TerminalScreenWorker {
+    engine: Box<dyn VtEngine>,
     /// OSC 133;A prompt-start lines (absolute buffer coordinates at record
     /// time); exact until the scrollback cap starts dropping lines.
     prompt_marks: Vec<usize>,
@@ -722,7 +939,7 @@ struct TerminalImageCapture {
     overflowed: bool,
 }
 
-impl TerminalScreenWorker {
+impl AlacrittyEngine {
     fn new(
         cols: usize,
         rows: usize,
@@ -749,6 +966,9 @@ impl TerminalScreenWorker {
         );
         Self {
             term,
+            hidden_primary: None,
+            primary_origin_complete: true,
+            selection_epoch: next_selection_epoch(),
             config,
             parser: Processor::new(),
             events,
@@ -758,19 +978,200 @@ impl TerminalScreenWorker {
             responder,
             event_sink: None,
             title: None,
-            prompt_marks: Vec::new(),
-            prompt_mark_carry: Vec::new(),
-            images: Vec::new(),
-            image_capture: None,
-            next_image_id: 0,
         }
     }
 
-    /// Feed bytes to the parser, then dispatch any query replies the engine
-    /// produced. `answer_queries` is false for replayed history so stale
-    /// DSR/DA queries in recorded output don't inject unsolicited replies.
-    fn feed(&mut self, bytes: &[u8], answer_queries: bool) {
-        self.advance_with_intercepts(bytes);
+    fn window_size(&self) -> WindowSize {
+        WindowSize {
+            num_lines: self.rows.try_into().unwrap_or(u16::MAX),
+            num_cols: self.cols.try_into().unwrap_or(u16::MAX),
+            cell_width: TERMINAL_CELL_WIDTH_PX as u16,
+            cell_height: TERMINAL_CELL_HEIGHT_PX as u16,
+        }
+    }
+}
+
+// Alacritty exposes only its active grid. Observe the actual parser dispatch
+// at the primary-to-alternate transition, not byte-pattern guesses or a
+// temporary screen swap. The retained copy follows inactive-grid resizes.
+mod primary_observer {
+    use super::*;
+    use alacritty_terminal::vte::ansi::{self, *};
+
+    pub(super) struct HandlerObserver<'a> {
+        pub term: &'a mut Term<HeadlessEventProxy>,
+        pub hidden: &'a mut Option<Grid<Cell>>,
+        pub primary_origin_complete: &'a mut bool,
+        pub selection_epoch: &'a mut u64,
+        pub scrollback: usize,
+    }
+
+    impl HandlerObserver<'_> {
+        // A single dispatch may rotate multiple rows, including when the
+        // history was not yet full. At capacity, row count alone cannot
+        // distinguish exact fill from eviction.
+        fn observe_possible_scroll(&mut self) {
+            if !self.term.mode().contains(TermMode::ALT_SCREEN)
+                && self.term.grid().history_size() >= self.scrollback
+            {
+                *self.primary_origin_complete = false;
+                // At capacity, the count cannot establish which rows survived.
+                *self.selection_epoch = next_selection_epoch();
+            }
+        }
+    }
+
+    pub(super) fn capture(term: &Term<HeadlessEventProxy>) -> Grid<Cell> {
+        let mut grid = term.grid().clone();
+        grid.saved_cursor = grid.cursor.clone();
+        grid
+    }
+
+    macro_rules! forward {
+        ($( $name:ident($($arg:ident: $ty:ty),*); )*) => {
+            $(fn $name(&mut self, $($arg: $ty),*) {
+                Handler::$name(self.term, $($arg),*);
+            })*
+        };
+    }
+
+    macro_rules! observe_scroll {
+        ($( $name:ident($($arg:ident: $ty:ty),*); )*) => {
+            $(fn $name(&mut self, $($arg: $ty),*) {
+                Handler::$name(self.term, $($arg),*);
+                self.observe_possible_scroll();
+            })*
+        };
+    }
+
+    impl Handler for HandlerObserver<'_> {
+        fn set_private_mode(&mut self, mode: PrivateMode) {
+            if mode == NamedPrivateMode::SwapScreenAndSetRestoreCursor.into()
+                && !self.term.mode().contains(TermMode::ALT_SCREEN)
+            {
+                *self.hidden = Some(capture(self.term));
+                *self.selection_epoch = next_selection_epoch();
+            }
+            self.term.set_private_mode(mode);
+        }
+
+        fn unset_private_mode(&mut self, mode: PrivateMode) {
+            if mode == NamedPrivateMode::SwapScreenAndSetRestoreCursor.into()
+                && self.term.mode().contains(TermMode::ALT_SCREEN)
+            {
+                *self.selection_epoch = next_selection_epoch();
+            }
+            self.term.unset_private_mode(mode);
+            if !self.term.mode().contains(TermMode::ALT_SCREEN) {
+                *self.hidden = None;
+            }
+        }
+
+        fn reset_state(&mut self) {
+            *self.primary_origin_complete = false;
+            *self.selection_epoch = next_selection_epoch();
+            self.term.reset_state();
+            *self.hidden = None;
+        }
+
+        fn clear_screen(&mut self, mode: ansi::ClearMode) {
+            let clears_saved = matches!(mode, ansi::ClearMode::Saved);
+            let clears_viewport = matches!(mode, ansi::ClearMode::All);
+            if clears_saved && !self.term.mode().contains(TermMode::ALT_SCREEN) {
+                *self.primary_origin_complete = false;
+                *self.selection_epoch = next_selection_epoch();
+            }
+            Handler::clear_screen(self.term, mode);
+            if clears_viewport {
+                self.observe_possible_scroll();
+            }
+        }
+
+        observe_scroll! {
+            input(c: char);
+            put_tab(count: u16);
+            linefeed();
+            newline();
+            scroll_up(lines: usize);
+            delete_lines(lines: usize);
+        }
+
+        forward! {
+            decaln();
+            goto(line: i32, col: usize);
+            goto_line(line: i32);
+            goto_col(col: usize);
+            insert_blank(count: usize);
+            move_up(lines: usize);
+            move_down(lines: usize);
+            move_forward(cols: usize);
+            move_backward(cols: usize);
+            identify_terminal(intermediate: Option<char>);
+            report_keyboard_mode();
+            push_keyboard_mode(mode: KeyboardModes);
+            pop_keyboard_modes(to_pop: u16);
+            set_keyboard_mode(mode: KeyboardModes, apply: KeyboardModesApplyBehavior);
+            device_status(arg: usize);
+            move_down_and_cr(lines: usize);
+            move_up_and_cr(lines: usize);
+            backspace();
+            carriage_return();
+            bell();
+            substitute();
+            set_horizontal_tabstop();
+            scroll_down(lines: usize);
+            insert_blank_lines(lines: usize);
+            erase_chars(count: usize);
+            delete_chars(count: usize);
+            move_backward_tabs(count: u16);
+            move_forward_tabs(count: u16);
+            save_cursor_position();
+            restore_cursor_position();
+            clear_line(mode: ansi::LineClearMode);
+            set_color(index: usize, color: Rgb);
+            dynamic_color_sequence(prefix: String, index: usize, terminator: &str);
+            reset_color(index: usize);
+            clipboard_store(clipboard: u8, base64: &[u8]);
+            clipboard_load(clipboard: u8, terminator: &str);
+            clear_tabs(mode: ansi::TabulationClearMode);
+            reverse_index();
+            set_hyperlink(hyperlink: Option<Hyperlink>);
+            terminal_attribute(attr: Attr);
+            report_private_mode(mode: PrivateMode);
+            set_mode(mode: ansi::Mode);
+            unset_mode(mode: ansi::Mode);
+            report_mode(mode: ansi::Mode);
+            set_scrolling_region(top: usize, bottom: Option<usize>);
+            set_keypad_application_mode();
+            unset_keypad_application_mode();
+            configure_charset(index: CharsetIndex, charset: StandardCharset);
+            set_active_charset(index: CharsetIndex);
+            set_cursor_style(style: Option<CursorStyle>);
+            set_cursor_shape(shape: CursorShape);
+            set_title(title: Option<String>);
+            push_title();
+            pop_title();
+            text_area_size_pixels();
+            text_area_size_chars();
+        }
+    }
+}
+
+impl VtEngine for AlacrittyEngine {
+    fn advance(&mut self, bytes: &[u8]) {
+        self.parser.advance(
+            &mut primary_observer::HandlerObserver {
+                term: &mut self.term,
+                hidden: &mut self.hidden_primary,
+                primary_origin_complete: &mut self.primary_origin_complete,
+                selection_epoch: &mut self.selection_epoch,
+                scrollback: self.scrollback,
+            },
+            bytes,
+        );
+    }
+
+    fn finish_feed(&mut self, answer_queries: bool) {
         let events: Vec<Event> = self.events.borrow_mut().drain(..).collect();
         // Titles apply for replayed history too: restored output re-sets the
         // title the shell had established before the restore.
@@ -821,396 +1222,67 @@ impl TerminalScreenWorker {
         }
     }
 
-    fn window_size(&self) -> WindowSize {
-        WindowSize {
-            num_lines: self.rows.try_into().unwrap_or(u16::MAX),
-            num_cols: self.cols.try_into().unwrap_or(u16::MAX),
-            cell_width: TERMINAL_CELL_WIDTH_PX as u16,
-            cell_height: TERMINAL_CELL_HEIGHT_PX as u16,
-        }
+    fn set_event_sink(&mut self, sink: TerminalScreenEventSink) {
+        self.event_sink = Some(sink);
     }
 
-    /// Advance the parser around the sequences alacritty ignores but we
-    /// handle ourselves: OSC 133;A prompt marks (cursor sampled where the
-    /// prompt is about to print) and OSC 1337 inline images (payload kept
-    /// out of the VT parser entirely). A tail that could be a split
-    /// sequence start is held back until the next feed.
-    fn advance_with_intercepts(&mut self, bytes: &[u8]) {
-        const MARK: &[u8] = b"\x1b]133;A";
-        const IMAGE: &[u8] = b"\x1b]1337;File=";
-        let carried;
-        let data: &[u8] = if self.prompt_mark_carry.is_empty() {
-            bytes
-        } else {
-            carried = [std::mem::take(&mut self.prompt_mark_carry), bytes.to_vec()].concat();
-            &carried
-        };
-
-        let mut start = 0;
-        let mut index = 0;
-        if self.image_capture.is_some() {
-            index = self.continue_image_capture(data, 0);
-            start = index;
-            if self.image_capture.is_some() {
-                return;
-            }
-        }
-        while index < data.len() {
-            if data[index..].starts_with(MARK) {
-                self.parser.advance(&mut self.term, &data[start..index]);
-                self.record_prompt_mark();
-                // The marker bytes still go to the parser (it ignores them).
-                start = index;
-                index += MARK.len();
-            } else if data[index..].starts_with(IMAGE) {
-                self.parser.advance(&mut self.term, &data[start..index]);
-                self.image_capture = Some(TerminalImageCapture {
-                    buffer: Vec::new(),
-                    overflowed: false,
-                });
-                index = self.continue_image_capture(data, index + IMAGE.len());
-                start = index;
-                if self.image_capture.is_some() {
-                    return;
-                }
+    fn set_alternate_screen(&mut self, alternate: bool) {
+        if self.term.mode().contains(TermMode::ALT_SCREEN) != alternate {
+            self.selection_epoch = next_selection_epoch();
+            if alternate {
+                self.hidden_primary = Some(primary_observer::capture(&self.term));
             } else {
-                index += 1;
+                self.hidden_primary = None;
             }
+            self.term.swap_alt();
         }
-
-        let mut held = data.len();
-        for candidate in data.len().saturating_sub(IMAGE.len() - 1).max(start)..data.len() {
-            let suffix = &data[candidate..];
-            if MARK.starts_with(suffix) || IMAGE.starts_with(suffix) {
-                held = candidate;
-                break;
-            }
-        }
-        self.parser.advance(&mut self.term, &data[start..held]);
-        self.prompt_mark_carry = data[held..].to_vec();
     }
 
-    /// Consume capture bytes until BEL / ST; returns the index just past the
-    /// terminator, or `data.len()` when the capture continues into the next
-    /// feed. The payload never reaches the VT parser.
-    fn continue_image_capture(&mut self, data: &[u8], from: usize) -> usize {
-        // Encoded base64 cap (~24MB decoded), far above realistic previews.
-        const IMAGE_CAPTURE_MAX: usize = 32 * 1024 * 1024;
-
-        // Terminator split across feeds: buffered trailing ESC + leading '\'.
-        if from < data.len()
-            && data[from] == b'\\'
-            && self
-                .image_capture
-                .as_mut()
-                .is_some_and(|capture| capture.buffer.last() == Some(&0x1b))
-        {
-            if let Some(capture) = self.image_capture.as_mut() {
-                capture.buffer.pop();
-            }
-            self.finish_image_capture();
-            return from + 1;
-        }
-
-        let mut index = from;
-        while index < data.len() {
-            let byte = data[index];
-            if byte == 0x07 {
-                self.append_image_capture(&data[from..index], IMAGE_CAPTURE_MAX);
-                self.finish_image_capture();
-                return index + 1;
-            }
-            if byte == 0x1b && data.get(index + 1) == Some(&b'\\') {
-                self.append_image_capture(&data[from..index], IMAGE_CAPTURE_MAX);
-                self.finish_image_capture();
-                return index + 2;
-            }
-            index += 1;
-        }
-        self.append_image_capture(&data[from..], IMAGE_CAPTURE_MAX);
-        data.len()
+    fn reset_visible_grid(&mut self) {
+        self.term.grid_mut().reset_region(..);
     }
 
-    fn append_image_capture(&mut self, bytes: &[u8], max: usize) {
-        let Some(capture) = self.image_capture.as_mut() else {
-            return;
-        };
-        if capture.overflowed || capture.buffer.len() + bytes.len() > max {
-            capture.overflowed = true;
-            // Keep only a possible trailing ESC for terminator detection.
-            capture.buffer.clear();
-            if bytes.last() == Some(&0x1b) {
-                capture.buffer.push(0x1b);
-            }
-            return;
-        }
-        capture.buffer.extend_from_slice(bytes);
+    fn size(&self) -> (usize, usize) {
+        (self.term.columns(), self.term.screen_lines())
     }
 
-    fn finish_image_capture(&mut self) {
-        let Some(capture) = self.image_capture.take() else {
-            return;
+    fn cursor_buffer_position(&self) -> (i32, usize) {
+        let grid = self.term.grid();
+        (
+            grid.cursor.point.line.0 + grid.history_size() as i32,
+            grid.cursor.point.column.0,
+        )
+    }
+
+    fn scroll_to_bottom(&mut self) {
+        self.term.scroll_display(Scroll::Bottom);
+    }
+
+    fn input_mode(&self) -> TerminalInputMode {
+        terminal_input_mode(&self.term)
+    }
+
+    fn clear(&mut self) {
+        let event_sink = self.event_sink.take();
+        let query_colors = match (
+            self.term.colors()[NamedColor::Foreground],
+            self.term.colors()[NamedColor::Background],
+        ) {
+            (Some(foreground), Some(background)) => Some(TerminalQueryColors {
+                foreground: (foreground.r, foreground.g, foreground.b),
+                background: (background.r, background.g, background.b),
+            }),
+            _ => None,
         };
-        if capture.overflowed {
-            return;
-        }
-        let buffer = capture.buffer;
-        let Some(colon) = buffer.iter().position(|byte| *byte == b':') else {
-            return;
-        };
-        let mut inline = false;
-        let mut width_arg = None;
-        let mut height_arg = None;
-        for pair in String::from_utf8_lossy(&buffer[..colon]).split(';') {
-            let Some((key, value)) = pair.split_once('=') else {
-                continue;
-            };
-            match key {
-                "inline" => inline = value == "1",
-                "width" => width_arg = Some(value.to_string()),
-                "height" => height_arg = Some(value.to_string()),
-                _ => {}
-            }
-        }
-        // Non-inline OSC 1337 files are downloads, which we don't accept.
-        if !inline {
-            return;
-        }
-        let payload: Vec<u8> = buffer[colon + 1..]
-            .iter()
-            .copied()
-            .filter(|byte| !byte.is_ascii_whitespace())
-            .collect();
-        let Ok(data) = general_purpose::STANDARD.decode(&payload) else {
-            return;
-        };
-        let Ok(dimensions) = imagesize::blob_size(&data) else {
-            return;
-        };
-        let (cols, rows) = terminal_image_cell_span(
-            dimensions.width,
-            dimensions.height,
-            width_arg.as_deref(),
-            height_arg.as_deref(),
-            self.term.columns(),
-            self.term.screen_lines(),
+        *self = Self::new(
+            self.cols,
+            self.rows,
+            self.scrollback,
+            self.responder.clone(),
         );
-        let history = self.term.grid().history_size() as i32;
-        let line = (self.term.grid().cursor.point.line.0 + history).max(0) as usize;
-        let col = self.term.grid().cursor.point.column.0;
-        let id = self.next_image_id;
-        self.next_image_id += 1;
-        self.images.push(StoredInlineImage {
-            id,
-            line,
-            col,
-            rows,
-            cols,
-            alt_screen: self.term.mode().contains(TermMode::ALT_SCREEN),
-            data: Arc::new(data),
-        });
-        self.enforce_image_budget();
-        // Reserve grid rows: the cursor lands on the line below the image,
-        // scrolling the buffer as needed (iTerm2 semantics).
-        self.parser
-            .advance(&mut self.term, "\r\n".repeat(rows).as_bytes());
-    }
-
-    // Newest images win; a preview-heavy session can't grow unbounded.
-    fn enforce_image_budget(&mut self) {
-        const MAX_IMAGES: usize = 32;
-        // Conservative: this engine also runs inside the mobile app.
-        const MAX_TOTAL_BYTES: usize = 64 * 1024 * 1024;
-        while self.images.len() > MAX_IMAGES
-            || self
-                .images
-                .iter()
-                .map(|image| image.data.len())
-                .sum::<usize>()
-                > MAX_TOTAL_BYTES
-        {
-            self.images.remove(0);
-        }
-    }
-
-    fn record_prompt_mark(&mut self) {
-        let history = self.term.grid().history_size() as i32;
-        let line = self.term.grid().cursor.point.line.0 + history;
-        if line < 0 {
-            return;
-        }
-        let line = line as usize;
-        if self.prompt_marks.last() == Some(&line) {
-            return;
-        }
-        self.prompt_marks.push(line);
-        if self.prompt_marks.len() > 500 {
-            self.prompt_marks.remove(0);
-        }
-    }
-
-    fn retained_prompt_marks(&self, total_lines: usize) -> Vec<usize> {
-        let mut marks: Vec<usize> = self
-            .prompt_marks
-            .iter()
-            .copied()
-            .filter(|line| *line < total_lines)
-            .collect();
-        marks.sort_unstable();
-        marks.dedup();
-        marks
-    }
-
-    fn run(mut self, rx: mpsc::Receiver<TerminalScreenCommand>) {
-        let mut deferred = None;
-        loop {
-            let command = match deferred.take() {
-                Some(command) => command,
-                None => match rx.recv() {
-                    Ok(command) => command,
-                    Err(_) => break,
-                },
-            };
-            match command {
-                TerminalScreenCommand::Process(bytes) => self.feed(&bytes, true),
-                TerminalScreenCommand::ProcessReplay(bytes) => self.feed(&bytes, false),
-                TerminalScreenCommand::ReplaceVisible(bytes) => {
-                    let targets_alternate_screen = bytes.starts_with(b"\x1b[?1049h");
-                    if self.term.mode().contains(TermMode::ALT_SCREEN) != targets_alternate_screen {
-                        self.term.swap_alt();
-                    }
-                    if let Some(index) = bytes.windows(4).position(|window| window == b"\x1b[2J") {
-                        self.feed(&bytes[..index], false);
-                        self.term.grid_mut().reset_region(..);
-                        self.feed(&bytes[index + 4..], false);
-                    } else {
-                        self.term.grid_mut().reset_region(..);
-                        self.feed(&bytes, false);
-                    }
-                }
-                TerminalScreenCommand::RestoreWrappedRows(wrapped_rows) => {
-                    self.restore_visible_wrapped_rows(&wrapped_rows);
-                }
-                TerminalScreenCommand::SetEventSink(sink) => {
-                    self.event_sink = Some(sink);
-                }
-                TerminalScreenCommand::SetQueryColors(colors) => {
-                    self.set_query_colors(colors);
-                }
-                TerminalScreenCommand::Resize { mut cols, mut rows } => {
-                    // Layout settling queues resizes back-to-back, and every
-                    // column change reflows the whole scrollback. Collapse a
-                    // consecutive run of resizes into the final one; ordering
-                    // relative to other commands is preserved.
-                    while let Ok(following) = rx.try_recv() {
-                        match following {
-                            TerminalScreenCommand::Resize {
-                                cols: next_cols,
-                                rows: next_rows,
-                            } => {
-                                cols = next_cols;
-                                rows = next_rows;
-                            }
-                            other => {
-                                deferred = Some(other);
-                                break;
-                            }
-                        }
-                    }
-                    self.resize(cols, rows);
-                }
-                TerminalScreenCommand::ScrollLines(lines) => self.scroll_lines(lines),
-                TerminalScreenCommand::SetScrollback(scrollback) => self.set_scrollback(scrollback),
-                TerminalScreenCommand::ScrollToBottom => {
-                    self.term.scroll_display(Scroll::Bottom);
-                }
-                TerminalScreenCommand::ScrollToOffset(offset) => self.scroll_to_offset(offset),
-                TerminalScreenCommand::DisplayOffset(reply) => {
-                    let _ = reply.send(self.display_offset());
-                }
-                TerminalScreenCommand::InputMode(reply) => {
-                    let _ = reply.send(terminal_input_mode(&self.term));
-                }
-                TerminalScreenCommand::HasHistoryAboveViewport(reply) => {
-                    let _ = reply.send(self.has_history_above_viewport());
-                }
-                TerminalScreenCommand::Snapshot {
-                    scroll_pixel_offset,
-                    include_data,
-                    reply,
-                } => {
-                    let _ = reply.send(self.snapshot(scroll_pixel_offset, include_data));
-                }
-                TerminalScreenCommand::SnapshotAtOffset { offset, reply } => {
-                    let saved = self.display_offset();
-                    self.scroll_to_offset(offset);
-                    let snapshot = self.snapshot(0.0, true);
-                    self.scroll_to_offset(saved);
-                    let _ = reply.send(snapshot);
-                }
-                TerminalScreenCommand::BaselineSnapshot {
-                    max_chars,
-                    max_lines,
-                    viewport_max_lines,
-                    reply,
-                } => {
-                    let saved = self.display_offset();
-                    let history = (!self.term.mode().contains(TermMode::ALT_SCREEN))
-                        .then(|| self.parsed_history_data(max_chars, max_lines));
-                    let snapshot = match viewport_max_lines {
-                        Some(max_lines) => self.remote_viewport_snapshot(0, 0, max_lines),
-                        None => {
-                            self.scroll_to_offset(0);
-                            self.snapshot(0.0, true)
-                        }
-                    };
-                    self.scroll_to_offset(saved);
-                    let _ = reply.send((history, snapshot));
-                }
-                TerminalScreenCommand::RemoteViewportSnapshot {
-                    display_offset,
-                    overscan_rows,
-                    max_lines,
-                    reply,
-                } => {
-                    let saved = self.display_offset();
-                    let snapshot =
-                        self.remote_viewport_snapshot(display_offset, overscan_rows, max_lines);
-                    self.scroll_to_offset(saved);
-                    let _ = reply.send(snapshot);
-                }
-                TerminalScreenCommand::SelectionSpan {
-                    line,
-                    col,
-                    kind,
-                    reply,
-                } => {
-                    let _ = reply.send(self.selection_span(line, col, kind));
-                }
-                TerminalScreenCommand::Clear => {
-                    let event_sink = self.event_sink.take();
-                    let query_colors = match (
-                        self.term.colors()[NamedColor::Foreground],
-                        self.term.colors()[NamedColor::Background],
-                    ) {
-                        (Some(foreground), Some(background)) => Some(TerminalQueryColors {
-                            foreground: (foreground.r, foreground.g, foreground.b),
-                            background: (background.r, background.g, background.b),
-                        }),
-                        _ => None,
-                    };
-                    self = Self::new(
-                        self.cols,
-                        self.rows,
-                        self.scrollback,
-                        self.responder.clone(),
-                    );
-                    self.event_sink = event_sink;
-                    self.set_query_colors(query_colors);
-                }
-                TerminalScreenCommand::ClearKeepPrompt => self.clear_keep_prompt(),
-            }
-        }
+        self.primary_origin_complete = false;
+        self.event_sink = event_sink;
+        self.set_query_colors(query_colors);
     }
 
     fn set_query_colors(&mut self, colors: Option<TerminalQueryColors>) {
@@ -1222,7 +1294,7 @@ impl TerminalScreenWorker {
             ),
             None => "\x1b]110\x1b\\\x1b]111\x1b\\".to_string(),
         };
-        self.parser.advance(&mut self.term, sequence.as_bytes());
+        self.advance(sequence.as_bytes());
     }
 
     fn resize(&mut self, cols: usize, rows: usize) {
@@ -1231,9 +1303,15 @@ impl TerminalScreenWorker {
         if self.cols == cols && self.rows == rows {
             return;
         }
+        // Neither primary nor hidden-primary reflow exposes a row mapping.
+        self.primary_origin_complete = false;
+        self.selection_epoch = next_selection_epoch();
         self.cols = cols;
         self.rows = rows;
         self.term.resize(HeadlessTermSize::new(cols, rows));
+        if let Some(grid) = self.hidden_primary.as_mut() {
+            grid.resize(true, rows, cols);
+        }
     }
 
     fn restore_visible_wrapped_rows(&mut self, wrapped_rows: &[bool]) {
@@ -1262,9 +1340,21 @@ impl TerminalScreenWorker {
         if self.scrollback == scrollback {
             return;
         }
+        let primary = if self.term.mode().contains(TermMode::ALT_SCREEN) {
+            self.hidden_primary.as_ref()
+        } else {
+            Some(self.term.grid())
+        };
+        if primary.is_none_or(|grid| grid.history_size() > scrollback) {
+            self.primary_origin_complete = false;
+            self.selection_epoch = next_selection_epoch();
+        }
         self.scrollback = scrollback;
         self.config.scrolling_history = scrollback;
         self.term.set_options(self.config.clone());
+        if let Some(grid) = self.hidden_primary.as_mut() {
+            grid.update_history(scrollback);
+        }
     }
 
     fn scroll_lines(&mut self, lines: i32) {
@@ -1290,6 +1380,8 @@ impl TerminalScreenWorker {
         if self.term.mode().contains(TermMode::ALT_SCREEN) {
             return;
         }
+        self.primary_origin_complete = false;
+        self.selection_epoch = next_selection_epoch();
         let cursor = self.term.grid().cursor.point;
         let prompt_row: Vec<Cell> = (0..self.cols)
             .map(|col| self.term.grid()[cursor.line][Column(col)].clone())
@@ -1319,55 +1411,50 @@ impl TerminalScreenWorker {
         visible_top > grid.topmost_line().0
     }
 
-    fn remote_viewport_snapshot(
-        &mut self,
-        display_offset: usize,
-        overscan_rows: usize,
-        max_lines: usize,
-    ) -> TerminalScreenSnapshot {
-        let total = self.total_lines().max(self.rows);
-        let visible_total = if max_lines == 0 {
-            total
-        } else {
-            total.min(max_lines.max(self.rows))
-        };
-        let max_offset = visible_total.saturating_sub(self.rows);
-        let display_offset = display_offset.min(max_offset);
-        let above_offset = display_offset
-            .saturating_add(self.rows)
-            .saturating_add(overscan_rows)
-            .min(max_offset);
-        self.scroll_to_offset(above_offset);
-        let above = self.snapshot(0.0, true);
-        self.scroll_to_offset(display_offset);
-        let viewport = self.snapshot(0.0, true);
-        let below = if display_offset > 0 && overscan_rows > 0 {
-            let below_offset = display_offset.saturating_sub(self.rows + overscan_rows);
-            self.scroll_to_offset(below_offset);
-            Some(self.snapshot(0.0, true))
-        } else {
-            None
-        };
-        let mut snapshot = stack_scrolled_snapshots(&above, &viewport, below.as_ref());
-        snapshot.total_lines = visible_total;
-        snapshot.display_offset = display_offset;
-        snapshot
-    }
-
     fn total_lines(&self) -> usize {
         self.term.grid().total_lines().max(self.rows)
     }
 
-    fn parsed_history_data(&self, max_chars: usize, max_lines: usize) -> String {
+    fn primary_history(&self) -> Option<(usize, Vec<(String, bool)>)> {
+        let grid = if self.term.mode().contains(TermMode::ALT_SCREEN) {
+            self.hidden_primary.as_ref()?
+        } else {
+            self.term.grid()
+        };
+        let cols = grid.columns();
+        let history = (grid.topmost_line().0..0).map(|row| {
+            let cells = &grid[Line(row)];
+            let wrapped = cells[Column(cols - 1)].flags.contains(Flags::WRAPLINE);
+            (history_row_data(cols, |col| &cells[Column(col)], wrapped), wrapped)
+        }).collect();
+        Some((grid.display_offset(), history))
+    }
+
+    fn primary_origin_complete(&self) -> bool {
+        self.primary_origin_complete
+            && (!self.term.mode().contains(TermMode::ALT_SCREEN) || self.hidden_primary.is_some())
+    }
+
+    fn selection_epoch(&self) -> u64 {
+        self.selection_epoch
+    }
+
+    fn parsed_history_export(&self, max_chars: usize, max_lines: usize) -> TerminalHistoryExport {
         const PREFIX: &str = "\x1b[?1049l\x1b[0m\x1b[H";
-        if max_chars < PREFIX.len() || max_lines == 0 {
-            return String::new();
-        }
         let grid = self.term.grid();
+        let mut char_limit_truncated = max_chars < PREFIX.len();
+        if char_limit_truncated || max_lines == 0 {
+            return TerminalHistoryExport {
+                data: String::new(),
+                line_limit_truncated: max_lines < grid.total_lines(),
+                char_limit_truncated,
+            };
+        }
         let first = grid
             .topmost_line()
             .0
             .max(self.rows as i32 - max_lines as i32);
+        let line_limit_truncated = first > grid.topmost_line().0;
         let mut retained = Vec::new();
         let mut chars = PREFIX.len();
         // Keep whole encoded rows, each with independent style/link state, so
@@ -1382,6 +1469,7 @@ impl TerminalScreenWorker {
             }
             let len = encoded.chars().count();
             if chars.saturating_add(len) > max_chars {
+                char_limit_truncated = true;
                 break;
             }
             chars += len;
@@ -1392,7 +1480,11 @@ impl TerminalScreenWorker {
         for row in retained.iter().rev() {
             data.push_str(row);
         }
-        data
+        TerminalHistoryExport {
+            data,
+            line_limit_truncated,
+            char_limit_truncated,
+        }
     }
 
     // Word/line selection via alacritty's own semantic + line search (the
@@ -1552,7 +1644,8 @@ impl TerminalScreenWorker {
             visible: false,
             shape: terminal_screen_cursor_shape(cursor_shape),
         };
-        if cursor_row >= 0 && (cursor_row as usize) < rows {
+        let cursor_in_viewport = cursor_row >= 0 && (cursor_row as usize) < rows;
+        if cursor_in_viewport {
             cursor.row = cursor_row as usize;
             cursor.col = cursor_point.column.0.min(cols.saturating_sub(1));
             cursor.visible = cursor_visible;
@@ -1565,7 +1658,7 @@ impl TerminalScreenWorker {
             // before the repaint paints into it, and a mouse-tracking app needs
             // its tracking mode back so wheel scrolling is forwarded.
             let mut data = terminal_keyframe_mode_prefix(&input_mode);
-            data.push_str(&terminal_snapshot_data(cols, rows, &cells, &cursor));
+            data.push_str(&terminal_snapshot_data(cols, rows, &cells, &cursor, cursor_in_viewport));
             data
         } else {
             String::new()
@@ -1584,11 +1677,471 @@ impl TerminalScreenWorker {
             input_mode,
             title: self.title.clone(),
             wrapped_rows,
-            prompt_marks: self.retained_prompt_marks(total_lines),
-            images: self.viewport_images(total_lines, rows, display_offset),
+            prompt_marks: Vec::new(),
+            images: Vec::new(),
             cells,
             cursor,
         }
+    }
+}
+
+impl TerminalScreenWorker {
+    fn new(engine: Box<dyn VtEngine>) -> Self {
+        Self {
+            engine,
+            prompt_marks: Vec::new(),
+            prompt_mark_carry: Vec::new(),
+            images: Vec::new(),
+            image_capture: None,
+            next_image_id: 0,
+        }
+    }
+
+    /// Replay updates state but never emits query replies or transient events.
+    fn feed(&mut self, bytes: &[u8], answer_queries: bool) {
+        self.advance_with_intercepts(bytes);
+        self.engine.finish_feed(answer_queries);
+    }
+
+    /// Advance the parser around the sequences alacritty ignores but we
+    /// handle ourselves: OSC 133;A prompt marks (cursor sampled where the
+    /// prompt is about to print) and OSC 1337 inline images (payload kept
+    /// out of the VT parser entirely). A tail that could be a split
+    /// sequence start is held back until the next feed.
+    fn advance_with_intercepts(&mut self, bytes: &[u8]) {
+        const MARK: &[u8] = b"\x1b]133;A";
+        const IMAGE: &[u8] = b"\x1b]1337;File=";
+        let carried;
+        let data: &[u8] = if self.prompt_mark_carry.is_empty() {
+            bytes
+        } else {
+            carried = [std::mem::take(&mut self.prompt_mark_carry), bytes.to_vec()].concat();
+            &carried
+        };
+
+        let mut start = 0;
+        let mut index = 0;
+        if self.image_capture.is_some() {
+            index = self.continue_image_capture(data, 0);
+            start = index;
+            if self.image_capture.is_some() {
+                return;
+            }
+        }
+        while index < data.len() {
+            if data[index..].starts_with(MARK) {
+                self.engine.advance(&data[start..index]);
+                self.record_prompt_mark();
+                // The parser still receives the marker; Codux records it here.
+                start = index;
+                index += MARK.len();
+            } else if data[index..].starts_with(IMAGE) {
+                self.engine.advance(&data[start..index]);
+                self.image_capture = Some(TerminalImageCapture {
+                    buffer: Vec::new(),
+                    overflowed: false,
+                });
+                index = self.continue_image_capture(data, index + IMAGE.len());
+                start = index;
+                if self.image_capture.is_some() {
+                    return;
+                }
+            } else {
+                index += 1;
+            }
+        }
+
+        let mut held = data.len();
+        for candidate in data.len().saturating_sub(IMAGE.len() - 1).max(start)..data.len() {
+            let suffix = &data[candidate..];
+            if MARK.starts_with(suffix) || IMAGE.starts_with(suffix) {
+                held = candidate;
+                break;
+            }
+        }
+        self.engine.advance(&data[start..held]);
+        self.prompt_mark_carry = data[held..].to_vec();
+    }
+
+    /// Consume capture bytes until BEL / ST; returns the index just past the
+    /// terminator, or `data.len()` when the capture continues into the next
+    /// feed. The payload never reaches the VT parser.
+    fn continue_image_capture(&mut self, data: &[u8], from: usize) -> usize {
+        // Encoded base64 cap (~24MB decoded), far above realistic previews.
+        const IMAGE_CAPTURE_MAX: usize = 32 * 1024 * 1024;
+
+        // Terminator split across feeds: buffered trailing ESC + leading '\'.
+        if from < data.len()
+            && data[from] == b'\\'
+            && self
+                .image_capture
+                .as_mut()
+                .is_some_and(|capture| capture.buffer.last() == Some(&0x1b))
+        {
+            if let Some(capture) = self.image_capture.as_mut() {
+                capture.buffer.pop();
+            }
+            self.finish_image_capture();
+            return from + 1;
+        }
+
+        let mut index = from;
+        while index < data.len() {
+            let byte = data[index];
+            if byte == 0x07 {
+                self.append_image_capture(&data[from..index], IMAGE_CAPTURE_MAX);
+                self.finish_image_capture();
+                return index + 1;
+            }
+            if byte == 0x1b && data.get(index + 1) == Some(&b'\\') {
+                self.append_image_capture(&data[from..index], IMAGE_CAPTURE_MAX);
+                self.finish_image_capture();
+                return index + 2;
+            }
+            index += 1;
+        }
+        self.append_image_capture(&data[from..], IMAGE_CAPTURE_MAX);
+        data.len()
+    }
+
+    fn append_image_capture(&mut self, bytes: &[u8], max: usize) {
+        let Some(capture) = self.image_capture.as_mut() else {
+            return;
+        };
+        if capture.overflowed || capture.buffer.len() + bytes.len() > max {
+            capture.overflowed = true;
+            // Keep only a possible trailing ESC for terminator detection.
+            capture.buffer.clear();
+            if bytes.last() == Some(&0x1b) {
+                capture.buffer.push(0x1b);
+            }
+            return;
+        }
+        capture.buffer.extend_from_slice(bytes);
+    }
+
+    fn finish_image_capture(&mut self) {
+        let Some(capture) = self.image_capture.take() else {
+            return;
+        };
+        if capture.overflowed {
+            return;
+        }
+        let buffer = capture.buffer;
+        let Some(colon) = buffer.iter().position(|byte| *byte == b':') else {
+            return;
+        };
+        let mut inline = false;
+        let mut width_arg = None;
+        let mut height_arg = None;
+        for pair in String::from_utf8_lossy(&buffer[..colon]).split(';') {
+            let Some((key, value)) = pair.split_once('=') else {
+                continue;
+            };
+            match key {
+                "inline" => inline = value == "1",
+                "width" => width_arg = Some(value.to_string()),
+                "height" => height_arg = Some(value.to_string()),
+                _ => {}
+            }
+        }
+        // Non-inline OSC 1337 files are downloads, which we don't accept.
+        if !inline {
+            return;
+        }
+        let payload: Vec<u8> = buffer[colon + 1..]
+            .iter()
+            .copied()
+            .filter(|byte| !byte.is_ascii_whitespace())
+            .collect();
+        let Ok(data) = general_purpose::STANDARD.decode(&payload) else {
+            return;
+        };
+        let Ok(dimensions) = imagesize::blob_size(&data) else {
+            return;
+        };
+        let (screen_cols, screen_rows) = self.engine.size();
+        let (cols, rows) = terminal_image_cell_span(
+            dimensions.width,
+            dimensions.height,
+            width_arg.as_deref(),
+            height_arg.as_deref(),
+            screen_cols,
+            screen_rows,
+        );
+        let (line, col) = self.engine.cursor_buffer_position();
+        let line = line.max(0) as usize;
+        let id = self.next_image_id;
+        self.next_image_id += 1;
+        self.images.push(StoredInlineImage {
+            id,
+            line,
+            col,
+            rows,
+            cols,
+            alt_screen: self.engine.input_mode().alternate_screen,
+            data: Arc::new(data),
+        });
+        self.enforce_image_budget();
+        // Reserve grid rows: the cursor lands on the line below the image,
+        // scrolling the buffer as needed (iTerm2 semantics).
+        self.engine.advance("\r\n".repeat(rows).as_bytes());
+    }
+
+    // Newest images win; a preview-heavy session can't grow unbounded.
+    fn enforce_image_budget(&mut self) {
+        const MAX_IMAGES: usize = 32;
+        // Conservative: this engine also runs inside the mobile app.
+        const MAX_TOTAL_BYTES: usize = 64 * 1024 * 1024;
+        while self.images.len() > MAX_IMAGES
+            || self
+                .images
+                .iter()
+                .map(|image| image.data.len())
+                .sum::<usize>()
+                > MAX_TOTAL_BYTES
+        {
+            self.images.remove(0);
+        }
+    }
+
+    fn record_prompt_mark(&mut self) {
+        let (line, _) = self.engine.cursor_buffer_position();
+        if line < 0 {
+            return;
+        }
+        let line = line as usize;
+        if self.prompt_marks.last() == Some(&line) {
+            return;
+        }
+        self.prompt_marks.push(line);
+        if self.prompt_marks.len() > 500 {
+            self.prompt_marks.remove(0);
+        }
+    }
+
+    fn retained_prompt_marks(&self, total_lines: usize) -> Vec<usize> {
+        let mut marks: Vec<usize> = self
+            .prompt_marks
+            .iter()
+            .copied()
+            .filter(|line| *line < total_lines)
+            .collect();
+        marks.sort_unstable();
+        marks.dedup();
+        marks
+    }
+
+    fn run(mut self, rx: mpsc::Receiver<TerminalScreenCommand>) {
+        let mut deferred = None;
+        loop {
+            let command = match deferred.take() {
+                Some(command) => command,
+                None => match rx.recv() {
+                    Ok(command) => command,
+                    Err(_) => break,
+                },
+            };
+            match command {
+                TerminalScreenCommand::Process(bytes) => self.feed(&bytes, true),
+                TerminalScreenCommand::ProcessReplay(bytes) => self.feed(&bytes, false),
+                TerminalScreenCommand::ProcessKeyframe(bytes) => {
+                    let prepared = self.engine.prepare_keyframe(&bytes);
+                    for chunk in prepared.as_deref().unwrap_or(&bytes).chunks(PROCESS_CHUNK_BYTES) {
+                        self.feed(chunk, false);
+                    }
+                }
+                TerminalScreenCommand::ReplaceVisible(bytes) => {
+                    let prepared = self.engine.prepare_keyframe(&bytes);
+                    let bytes = prepared.as_deref().unwrap_or(&bytes);
+                    let targets_alternate_screen = bytes.starts_with(b"\x1b[?1049h");
+                    self.engine.set_alternate_screen(targets_alternate_screen);
+                    // The explicit buffer switch owns the transition.
+                    let bytes = bytes.strip_prefix(b"\x1b[?1049h")
+                        .or_else(|| bytes.strip_prefix(b"\x1b[?1049l"))
+                        .unwrap_or(&bytes);
+                    if let Some(index) = bytes.windows(4).position(|window| window == b"\x1b[2J") {
+                        self.feed(&bytes[..index], false);
+                        self.engine.reset_visible_grid();
+                        self.feed(&bytes[index + 4..], false);
+                    } else {
+                        self.engine.reset_visible_grid();
+                        self.feed(&bytes, false);
+                    }
+                }
+                TerminalScreenCommand::RestoreWrappedRows(wrapped_rows) => {
+                    self.engine.restore_visible_wrapped_rows(&wrapped_rows);
+                }
+                TerminalScreenCommand::SetEventSink(sink) => {
+                    self.engine.set_event_sink(sink);
+                }
+                TerminalScreenCommand::SetQueryColors(colors) => {
+                    self.engine.set_query_colors(colors);
+                }
+                TerminalScreenCommand::Resize { mut cols, mut rows } => {
+                    // Layout settling queues resizes back-to-back, and every
+                    // column change reflows the whole scrollback. Collapse a
+                    // consecutive run of resizes into the final one; ordering
+                    // relative to other commands is preserved.
+                    while let Ok(following) = rx.try_recv() {
+                        match following {
+                            TerminalScreenCommand::Resize {
+                                cols: next_cols,
+                                rows: next_rows,
+                            } => {
+                                cols = next_cols;
+                                rows = next_rows;
+                            }
+                            other => {
+                                deferred = Some(other);
+                                break;
+                            }
+                        }
+                    }
+                    self.engine.resize(cols, rows);
+                }
+                TerminalScreenCommand::ScrollLines(lines) => self.engine.scroll_lines(lines),
+                TerminalScreenCommand::SetScrollback(scrollback) => {
+                    self.engine.set_scrollback(scrollback)
+                }
+                TerminalScreenCommand::ScrollToBottom => {
+                    self.engine.scroll_to_bottom();
+                }
+                TerminalScreenCommand::ScrollToOffset(offset) => {
+                    self.engine.scroll_to_offset(offset)
+                }
+                TerminalScreenCommand::PrimaryHistory(reply) => {
+                    let _ = reply.send(self.engine.primary_history());
+                }
+                TerminalScreenCommand::DisplayOffset(reply) => {
+                    let _ = reply.send(self.engine.display_offset());
+                }
+                TerminalScreenCommand::SelectionEpoch(reply) => {
+                    let _ = reply.send(self.engine.selection_epoch());
+                }
+                TerminalScreenCommand::InputMode(reply) => {
+                    let _ = reply.send(self.engine.input_mode());
+                }
+                TerminalScreenCommand::HasHistoryAboveViewport(reply) => {
+                    let _ = reply.send(self.engine.has_history_above_viewport());
+                }
+                TerminalScreenCommand::Snapshot {
+                    scroll_pixel_offset,
+                    include_data,
+                    reply,
+                } => {
+                    let _ = reply.send(self.snapshot(scroll_pixel_offset, include_data));
+                }
+                TerminalScreenCommand::SnapshotAtOffset { offset, reply } => {
+                    let saved = self.engine.display_offset();
+                    self.engine.scroll_to_offset(offset);
+                    let snapshot = self.snapshot(0.0, true);
+                    self.engine.scroll_to_offset(saved);
+                    let _ = reply.send(snapshot);
+                }
+                TerminalScreenCommand::BaselineSnapshot {
+                    max_chars,
+                    max_lines,
+                    viewport_max_lines,
+                    reply,
+                } => {
+                    let saved = self.engine.display_offset();
+                    let primary_origin_complete = self.engine.primary_origin_complete();
+                    let history = (!self.engine.input_mode().alternate_screen)
+                        .then(|| self.engine.parsed_history_export(max_chars, max_lines));
+                    let snapshot = match viewport_max_lines {
+                        Some(max_lines) => self.remote_viewport_snapshot(0, 0, max_lines),
+                        None => {
+                            self.engine.scroll_to_offset(0);
+                            self.snapshot(0.0, true)
+                        }
+                    };
+                    self.engine.scroll_to_offset(saved);
+                    let _ = reply.send(HeadlessTerminalBaselineSnapshot {
+                        history,
+                        primary_origin_complete,
+                        snapshot,
+                    });
+                }
+                TerminalScreenCommand::RemoteViewportSnapshot {
+                    display_offset,
+                    overscan_rows,
+                    max_lines,
+                    reply,
+                } => {
+                    let saved = self.engine.display_offset();
+                    let snapshot =
+                        self.remote_viewport_snapshot(display_offset, overscan_rows, max_lines);
+                    self.engine.scroll_to_offset(saved);
+                    let _ = reply.send(snapshot);
+                }
+                TerminalScreenCommand::SelectionSpan {
+                    line,
+                    col,
+                    kind,
+                    reply,
+                } => {
+                    let _ = reply.send(self.engine.selection_span(line, col, kind));
+                }
+                TerminalScreenCommand::Clear => {
+                    self.engine.clear();
+                    self.prompt_marks.clear();
+                    self.prompt_mark_carry.clear();
+                    self.images.clear();
+                    self.image_capture = None;
+                    self.next_image_id = 0;
+                }
+                TerminalScreenCommand::ClearKeepPrompt => self.engine.clear_keep_prompt(),
+            }
+        }
+    }
+
+    fn remote_viewport_snapshot(
+        &mut self,
+        display_offset: usize,
+        overscan_rows: usize,
+        max_lines: usize,
+    ) -> TerminalScreenSnapshot {
+        let (_, rows) = self.engine.size();
+        let total = self.engine.total_lines().max(rows);
+        let visible_total = if max_lines == 0 {
+            total
+        } else {
+            total.min(max_lines.max(rows))
+        };
+        let max_offset = visible_total.saturating_sub(rows);
+        let display_offset = display_offset.min(max_offset);
+        let above_offset = display_offset
+            .saturating_add(rows)
+            .saturating_add(overscan_rows)
+            .min(max_offset);
+        self.engine.scroll_to_offset(above_offset);
+        let above = self.snapshot(0.0, true);
+        self.engine.scroll_to_offset(display_offset);
+        let viewport = self.snapshot(0.0, true);
+        let below = if display_offset > 0 && overscan_rows > 0 {
+            let below_offset = display_offset.saturating_sub(rows + overscan_rows);
+            self.engine.scroll_to_offset(below_offset);
+            Some(self.snapshot(0.0, true))
+        } else {
+            None
+        };
+        let mut snapshot = stack_scrolled_snapshots(&above, &viewport, below.as_ref());
+        snapshot.total_lines = visible_total;
+        snapshot.display_offset = display_offset;
+        snapshot
+    }
+
+    fn snapshot(&mut self, scroll_pixel_offset: f64, include_data: bool) -> TerminalScreenSnapshot {
+        let mut snapshot = self.engine.snapshot(scroll_pixel_offset, include_data);
+        snapshot.prompt_marks = self.retained_prompt_marks(snapshot.total_lines);
+        snapshot.images = self.viewport_images(
+            snapshot.total_lines,
+            snapshot.rows,
+            snapshot.display_offset,
+            snapshot.input_mode.alternate_screen,
+        );
+        snapshot
     }
 
     fn viewport_images(
@@ -1596,8 +2149,8 @@ impl TerminalScreenWorker {
         total_lines: usize,
         rows: usize,
         display_offset: usize,
+        alt_active: bool,
     ) -> Vec<TerminalScreenImage> {
-        let alt_active = self.term.mode().contains(TermMode::ALT_SCREEN);
         // Alt-screen images die with the alt screen; primary images that
         // scrolled out of the retained buffer are gone for good.
         self.images
@@ -1951,6 +2504,7 @@ fn terminal_snapshot_data(
     rows: usize,
     cells: &[TerminalScreenCellSnapshot],
     cursor: &TerminalScreenCursorSnapshot,
+    cursor_in_viewport: bool,
 ) -> String {
     let mut rows_cells = vec![vec![None; cols]; rows];
     for cell in cells {
@@ -2023,8 +2577,12 @@ fn terminal_snapshot_data(
         }
         output.push_str("\x1b[0m");
     }
-    if cursor.visible {
+    // Visibility is independent of position; subsequent live output may
+    // move or erase relative to a hidden cursor.
+    if cursor_in_viewport {
         output.push_str(&format!("\x1b[{};{}H", cursor.row + 1, cursor.col + 1));
+    }
+    if cursor.visible {
         output.push_str("\x1b[?25h");
     }
     output
@@ -2185,6 +2743,7 @@ pub fn stack_scrolled_snapshots(
         rows,
         &cells,
         &cursor,
+        cursor.visible || viewport.display_offset == 0,
     ));
     let wrapped_rows = if above.wrapped_rows.len() >= above.rows
         && viewport.wrapped_rows.len() >= viewport.rows
@@ -2225,8 +2784,268 @@ mod tests {
     use super::*;
 
     #[test]
-    fn redraws_current_screen_after_clear_and_cursor_moves() {
+    fn history_integrity_distinguishes_identical_retained_windows() {
+        let mut complete = HeadlessTerminalScreen::new(20, 4, 100);
+        let mut shifted = HeadlessTerminalScreen::new(20, 4, 20);
+        complete.process(b"RPT\r\n".repeat(23).as_slice());
+        shifted.process(b"RPT\r\n".repeat(63).as_slice());
+        let a = complete
+            .baseline_snapshot_request(8192, 100, None)
+            .snapshot_with_integrity();
+        let b = shifted
+            .baseline_snapshot_request(8192, 100, None)
+            .snapshot_with_integrity();
+        assert_eq!(
+            a.history.as_ref().unwrap().data,
+            b.history.as_ref().unwrap().data
+        );
+        assert_eq!(a.snapshot, b.snapshot);
+        assert!(a.primary_origin_complete);
+        assert!(!b.primary_origin_complete);
+        shifted.set_scrollback(100);
+        assert!(
+            !shifted
+                .baseline_snapshot_request(8192, 100, None)
+                .snapshot_with_integrity()
+                .primary_origin_complete
+        );
+    }
+
+    #[test]
+    fn history_integrity_idle_shrink_hidden_primary_and_clear() {
+        let mut screen = HeadlessTerminalScreen::new(20, 4, 2000);
+        screen.process(b"old\r\n".repeat(600).as_slice());
+        let sample = |s: &HeadlessTerminalScreen| {
+            s.baseline_snapshot_request(200000, 2000, None)
+                .snapshot_with_integrity()
+        };
+        assert!(sample(&screen).primary_origin_complete);
+        screen.set_scrollback(1000);
+        assert!(sample(&screen).primary_origin_complete);
+        screen.process(b"\x1b[?1049h\x1b[HALT\x1b[3J");
+        let alt = sample(&screen);
+        assert!(alt.primary_origin_complete);
+        assert!(alt.history.is_none());
+        screen.set_scrollback(500);
+        assert!(!sample(&screen).primary_origin_complete);
+        assert_eq!(screen.primary_history().unwrap().1.len(), 500);
+        screen.set_scrollback(2000);
+        screen.process(b"\x1b[?1049l");
+        assert!(!sample(&screen).primary_origin_complete);
+        assert_eq!(screen.primary_history().unwrap().1.len(), 500);
+        screen.clear();
+        assert!(!sample(&screen).primary_origin_complete);
+    }
+
+    #[test]
+    fn history_integrity_invalidation_is_sticky_for_clear_and_reflow() {
+        for action in 0..5 {
+            let mut screen = HeadlessTerminalScreen::new(8, 4, 100);
+            screen.process(b"abcdefghijk\r\n".repeat(8).as_slice());
+            let sample = |s: &HeadlessTerminalScreen| {
+                s.baseline_snapshot_request(8192, 100, None)
+                    .snapshot_with_integrity()
+            };
+            assert!(sample(&screen).primary_origin_complete);
+            screen.resize(8, 4);
+            assert!(sample(&screen).primary_origin_complete);
+            let before_action = screen.baseline_snapshot_request(8192, 100, None);
+            match action {
+                0 => screen.clear(),
+                1 => screen.clear_keep_prompt(),
+                2 => {
+                    screen.process(b"\x1b[");
+                    screen.process(b"3J");
+                }
+                3 => {
+                    screen.process(b"\x1b[?1049h");
+                    screen.resize(5, 3);
+                    screen.process(b"\x1b[?1049l");
+                }
+                _ => screen.process(b"\x1b[?1049h\x1bc"),
+            }
+            let earlier = before_action.snapshot_with_integrity();
+            assert!(earlier.primary_origin_complete);
+            assert_eq!((earlier.snapshot.cols, earlier.snapshot.rows), (8, 4));
+            assert!(earlier.history.unwrap().data.contains("abcdefgh"));
+            assert!(!sample(&screen).primary_origin_complete, "action {action}");
+            screen.process(b"\x1b[?1049h\x1b[?1049lnew\r\n");
+            assert!(!sample(&screen).primary_origin_complete);
+        }
+    }
+
+    #[test]
+    fn history_integrity_export_limits_are_independent_of_grid_origin() {
+        let mut screen = HeadlessTerminalScreen::new(8, 4, 100);
+        screen.process("\x1b]8;;https://example.com\x1b\\\x1b[31m中文e\u{301}abcdefghijk\x1b[0m\x1b]8;;\x1b\\\r\n".repeat(8).as_bytes());
+        let sample = |chars, lines| {
+            screen
+                .baseline_snapshot_request(chars, lines, None)
+                .snapshot_with_integrity()
+        };
+        let full = sample(8192, 100);
+        let data = full.history.unwrap();
+        assert!(!data.line_limit_truncated && !data.char_limit_truncated);
+        assert!(full.primary_origin_complete);
+        assert_eq!(
+            data.data,
+            screen
+                .baseline_snapshot_request(8192, 100, None)
+                .snapshot()
+                .0
+                .unwrap()
+        );
+        for (chars, lines, line_cut, char_cut) in [
+            (8192, 4, true, false),
+            (30, 100, false, true),
+            (30, 4, true, true),
+            (0, 100, false, true),
+            (8192, 0, true, false),
+            (0, 0, true, true),
+            (0, i32::MAX as usize + 1, false, true),
+            (data.data.chars().count(), 100, false, false),
+        ] {
+            let limited = sample(chars, lines);
+            let export = limited.history.unwrap();
+            assert_eq!(
+                (export.line_limit_truncated, export.char_limit_truncated),
+                (line_cut, char_cut),
+                "budget {chars}/{lines}"
+            );
+            assert!(limited.primary_origin_complete);
+            assert_eq!(
+                export.data,
+                screen
+                    .baseline_snapshot_request(chars, lines, None)
+                    .snapshot()
+                    .0
+                    .unwrap()
+            );
+            assert_eq!(limited.snapshot, full.snapshot);
+        }
+    }
+
+    #[test]
+    fn history_integrity_observes_parser_scrolls_before_alt_transition() {
+        // Each operation can move the oldest retained row out of the grid.
+        for (initial, scroll) in [
+            ("old\r\n\r\n\r\n", "\n\n\n"),
+            ("old\r\n\r\n\r\n", "\x1b[4S"),
+            ("old\r\n\r\n\r\n", "\x1b[H\x1b[4M"),
+            ("old\r\n\r\n\r\n", "abcdefghijklmnopqrstuvwxyz"),
+            ("old\r\nline2\r\nline3\r\nlast", "\x1b[2J"),
+        ] {
+            let mut screen = HeadlessTerminalScreen::new(8, 4, 2);
+            let sample = |s: &HeadlessTerminalScreen| {
+                s.baseline_snapshot_request(8192, 100, None)
+                    .snapshot_with_integrity()
+            };
+            screen.process(initial.as_bytes());
+            assert!(sample(&screen).primary_origin_complete);
+            screen.process(format!("{scroll}\x1b[?1049h").as_bytes());
+            let alt = sample(&screen);
+            assert!(alt.snapshot.input_mode.alternate_screen);
+            assert!(alt.history.is_none());
+            assert!(!alt.primary_origin_complete, "scroll {scroll:?}");
+            screen.process(b"\x1b[?1049l");
+            assert!(!sample(&screen).primary_origin_complete);
+        }
+    }
+
+    #[test]
+    fn history_integrity_conservative_capacity_and_normal_shrink() {
+        let mut screen = HeadlessTerminalScreen::new(20, 4, 2);
+        let sample = |s: &HeadlessTerminalScreen| {
+            s.baseline_snapshot_request(8192, 100, None)
+                .snapshot_with_integrity()
+        };
+        screen.process(b"BASE\r\nA\r\nB\r\nC\r\n");
+        assert!(sample(&screen).primary_origin_complete);
+        screen.process(b"D\r\n");
+        let full = sample(&screen);
+        assert!(full.history.unwrap().data.contains("BASE"));
+        // Exact fill is deliberately not a proof that no row was evicted.
+        assert!(!full.primary_origin_complete);
+        screen.process(b"E\r\n");
+        assert!(!sample(&screen).history.unwrap().data.contains("BASE"));
+        screen.set_scrollback(100);
+        assert!(!sample(&screen).primary_origin_complete);
+
         let mut screen = HeadlessTerminalScreen::new(20, 4, 100);
+        screen.process(b"old\r\n".repeat(12).as_slice());
+        assert!(sample(&screen).primary_origin_complete);
+        screen.set_scrollback(9);
+        assert!(sample(&screen).primary_origin_complete);
+        screen.set_scrollback(8);
+        assert!(!sample(&screen).primary_origin_complete);
+        screen.set_scrollback(2000);
+        assert!(!sample(&screen).primary_origin_complete);
+        assert_eq!(screen.primary_history().unwrap().1.len(), 8);
+
+        let mut no_history = HeadlessTerminalScreen::new(20, 4, 0);
+        assert!(sample(&no_history).primary_origin_complete);
+        no_history.process(b"old\r\n".repeat(5).as_slice());
+        assert!(!sample(&no_history).primary_origin_complete);
+    }
+
+    #[test]
+    fn history_integrity_alt_edits_do_not_discard_primary_proof() {
+        let mut screen = HeadlessTerminalScreen::new(8, 4, 100);
+        screen.process(b"old\r\n".repeat(10).as_slice());
+        let sample = |s: &HeadlessTerminalScreen| {
+            s.baseline_snapshot_request(8192, 100, None)
+                .snapshot_with_integrity()
+        };
+        let before = screen.primary_history();
+        screen.process(b"\x1b[?1049h\x1b[HALT\r\n".repeat(30).as_slice());
+        screen.clear_keep_prompt();
+        screen.process(b"\x1b[2J\x1b[3J");
+        assert!(sample(&screen).primary_origin_complete);
+        assert_eq!(screen.primary_history(), before);
+        screen.process(b"\x1b[?1049l");
+        assert!(sample(&screen).primary_origin_complete);
+        assert_eq!(screen.primary_history(), before);
+        screen.resize(5, 4);
+        assert!(!sample(&screen).primary_origin_complete);
+    }
+
+    #[test]
+    fn legacy_screen_snapshot_baseline_and_responder_contract() {
+        let replies = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let captured = replies.clone();
+        let mut screen = HeadlessTerminalScreen::new_with_responder(
+            5,
+            2,
+            20,
+            Some(Arc::new(move |bytes| {
+                captured.lock().unwrap().extend_from_slice(bytes)
+            })),
+        );
+        screen.process(b"old\r\n\x1b]13");
+        screen.process(b"3;A\x07\x1b[31mhi\x1b[0m\r\n");
+        screen.process_replay(b"ok\x1b]2;demo\x07\x1b[6n");
+        screen.process(b"\x1b[6n");
+        let (history, snapshot) = screen.baseline_snapshot_request(1024, 20, None).snapshot();
+        let actual = serde_json::to_value(&(history, snapshot, &*replies.lock().unwrap())).unwrap();
+        let expected: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/fixtures/phase1_legacy_screen.json"))
+                .unwrap();
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn redraws_current_screen_after_clear_and_cursor_moves() {
+        fixture_redraws_current_screen_after_clear_and_cursor_moves(HeadlessTerminalScreen::new);
+    }
+
+    #[cfg(feature = "ghostty-vt")]
+    #[test]
+    fn ghostty_core_redraws_current_screen_after_clear_and_cursor_moves() {
+        fixture_redraws_current_screen_after_clear_and_cursor_moves(super::ghostty_core_tests::ghostty);
+    }
+
+    fn fixture_redraws_current_screen_after_clear_and_cursor_moves(new_screen: impl Fn(usize, usize, usize) -> HeadlessTerminalScreen) {
+        let mut screen = new_screen(20, 4, 100);
         screen.process(b"old line\n\x1b[2J\x1b[Htop\x1b[3;5Hbottom");
 
         let snapshot = screen.snapshot();
@@ -2241,7 +3060,17 @@ mod tests {
 
     #[test]
     fn captures_osc_title_into_snapshot() {
-        let mut screen = HeadlessTerminalScreen::new(20, 4, 100);
+        fixture_captures_osc_title_into_snapshot(HeadlessTerminalScreen::new);
+    }
+
+    #[cfg(feature = "ghostty-vt")]
+    #[test]
+    fn ghostty_core_captures_osc_title_into_snapshot() {
+        fixture_captures_osc_title_into_snapshot(super::ghostty_core_tests::ghostty);
+    }
+
+    fn fixture_captures_osc_title_into_snapshot(new_screen: impl Fn(usize, usize, usize) -> HeadlessTerminalScreen) {
+        let mut screen = new_screen(20, 4, 100);
         assert_eq!(screen.snapshot().title, None);
 
         screen.process(b"\x1b]2;dartvm\x07hello");
@@ -2254,7 +3083,17 @@ mod tests {
 
     #[test]
     fn extended_underlines_carry_style_and_color_through_keyframe() {
-        let mut screen = HeadlessTerminalScreen::new(20, 4, 100);
+        fixture_extended_underlines_carry_style_and_color_through_keyframe(HeadlessTerminalScreen::new);
+    }
+
+    #[cfg(feature = "ghostty-vt")]
+    #[test]
+    fn ghostty_core_extended_underlines_carry_style_and_color_through_keyframe() {
+        fixture_extended_underlines_carry_style_and_color_through_keyframe(super::ghostty_core_tests::ghostty);
+    }
+
+    fn fixture_extended_underlines_carry_style_and_color_through_keyframe(new_screen: impl Fn(usize, usize, usize) -> HeadlessTerminalScreen) {
+        let mut screen = new_screen(20, 4, 100);
         screen.process(b"\x1b[4:3m\x1b[58;2;255;0;10mcurly\x1b[0m \x1b[4:2mdd\x1b[0m \x1b[4:5;58;5;9mda\x1b[0m");
         let snap = screen.snapshot();
 
@@ -2282,7 +3121,7 @@ mod tests {
         );
 
         // The keyframe re-encodes 4:x / 58 so a replaying viewer restores them.
-        let mut dst = HeadlessTerminalScreen::new(20, 4, 100);
+        let mut dst = new_screen(20, 4, 100);
         dst.process_replay(snap.data.as_bytes());
         let dst_snap = dst.snapshot();
         let dst_cell = dst_snap
@@ -2303,7 +3142,17 @@ mod tests {
 
     #[test]
     fn osc8_hyperlinks_attach_to_cells_and_survive_keyframe() {
-        let mut screen = HeadlessTerminalScreen::new(40, 4, 100);
+        fixture_osc8_hyperlinks_attach_to_cells_and_survive_keyframe(HeadlessTerminalScreen::new);
+    }
+
+    #[cfg(feature = "ghostty-vt")]
+    #[test]
+    fn ghostty_core_osc8_hyperlinks_attach_to_cells_and_survive_keyframe() {
+        fixture_osc8_hyperlinks_attach_to_cells_and_survive_keyframe(super::ghostty_core_tests::ghostty);
+    }
+
+    fn fixture_osc8_hyperlinks_attach_to_cells_and_survive_keyframe(new_screen: impl Fn(usize, usize, usize) -> HeadlessTerminalScreen) {
+        let mut screen = new_screen(40, 4, 100);
         screen.process(b"\x1b]8;;https://example.com\x1b\\docs\x1b]8;;\x1b\\ plain");
         let snap = screen.snapshot();
         let linked = snap.cells.iter().find(|cell| cell.text == "d").unwrap();
@@ -2311,7 +3160,7 @@ mod tests {
         let plain = snap.cells.iter().find(|cell| cell.text == "p").unwrap();
         assert_eq!(plain.link, None);
 
-        let mut dst = HeadlessTerminalScreen::new(40, 4, 100);
+        let mut dst = new_screen(40, 4, 100);
         dst.process_replay(snap.data.as_bytes());
         let dst_snap = dst.snapshot();
         let linked = dst_snap.cells.iter().find(|cell| cell.text == "d").unwrap();
@@ -2322,6 +3171,16 @@ mod tests {
 
     #[test]
     fn osc8_hyperlinks_preserve_ampersands_in_targets_and_keyframes() {
+        fixture_osc8_hyperlinks_preserve_ampersands_in_targets_and_keyframes(HeadlessTerminalScreen::new);
+    }
+
+    #[cfg(feature = "ghostty-vt")]
+    #[test]
+    fn ghostty_core_osc8_hyperlinks_preserve_ampersands_in_targets_and_keyframes() {
+        fixture_osc8_hyperlinks_preserve_ampersands_in_targets_and_keyframes(super::ghostty_core_tests::ghostty);
+    }
+
+    fn fixture_osc8_hyperlinks_preserve_ampersands_in_targets_and_keyframes(new_screen: impl Fn(usize, usize, usize) -> HeadlessTerminalScreen) {
         let urls = [
             concat!(
                 "http://127.0.0.1:61999/#code=",
@@ -2334,11 +3193,11 @@ mod tests {
         ];
         for url in urls {
             for terminator in ["\x07", "\x1b\\"] {
-                let mut screen = HeadlessTerminalScreen::new(40, 4, 100);
+                let mut screen = new_screen(40, 4, 100);
                 let output = format!("\x1b]8;;{url}{terminator}docs\x1b]8;;{terminator} plain");
                 screen.process(output.as_bytes());
                 let snapshot = screen.snapshot();
-                let mut replay = HeadlessTerminalScreen::new(40, 4, 100);
+                let mut replay = new_screen(40, 4, 100);
                 replay.process_replay(snapshot.data.as_bytes());
                 let replay_snapshot = replay.snapshot();
 
@@ -2356,10 +3215,55 @@ mod tests {
     }
 
     #[test]
-    fn engine_events_reach_sink_only_for_live_output() {
+    fn baseline_rebuild_does_not_emit_historical_transient_events() {
+        fixture_baseline_rebuild_does_not_emit_historical_transient_events(HeadlessTerminalScreen::new_with_responder);
+    }
+
+    #[cfg(feature = "ghostty-vt")]
+    #[test]
+    fn ghostty_responder_baseline_rebuild_does_not_emit_historical_transient_events() {
+        fixture_baseline_rebuild_does_not_emit_historical_transient_events(
+            super::ghostty_responder_tests::ghostty,
+        );
+    }
+
+    fn fixture_baseline_rebuild_does_not_emit_historical_transient_events(
+        make: impl Fn(usize, usize, usize, Option<TerminalPtyResponder>) -> HeadlessTerminalScreen,
+    ) {
         let stored = Arc::new(std::sync::Mutex::new(Vec::<TerminalScreenEvent>::new()));
         let sink_stored = stored.clone();
-        let mut screen = HeadlessTerminalScreen::new(20, 4, 100);
+        let mut screen = make(20, 4, 100, None);
+        screen.set_event_sink(Arc::new(move |event: TerminalScreenEvent| {
+            sink_stored.lock().unwrap().push(event);
+        }));
+        screen.rebuild_from_baseline(b"history\x1b]52;c;aWdub3Jl\x07\x07", b"\x1b[?1049l\x1b[2Jcurrent\x07", &[]);
+        let snapshot = screen.snapshot();
+        assert!(snapshot.cells.iter().map(|cell| cell.text.as_str()).collect::<String>().contains("current"));
+        assert!(stored.lock().unwrap().is_empty());
+        screen.process(b"\x07");
+        let _ = screen.snapshot();
+        assert_eq!(*stored.lock().unwrap(), vec![TerminalScreenEvent::Bell]);
+    }
+
+    #[test]
+    fn engine_events_reach_sink_only_for_live_output() {
+        fixture_engine_events_reach_sink_only_for_live_output(HeadlessTerminalScreen::new_with_responder);
+    }
+
+    #[cfg(feature = "ghostty-vt")]
+    #[test]
+    fn ghostty_responder_engine_events_reach_sink_only_for_live_output() {
+        fixture_engine_events_reach_sink_only_for_live_output(
+            super::ghostty_responder_tests::ghostty,
+        );
+    }
+
+    fn fixture_engine_events_reach_sink_only_for_live_output(
+        make: impl Fn(usize, usize, usize, Option<TerminalPtyResponder>) -> HeadlessTerminalScreen,
+    ) {
+        let stored = Arc::new(std::sync::Mutex::new(Vec::<TerminalScreenEvent>::new()));
+        let sink_stored = stored.clone();
+        let mut screen = make(20, 4, 100, None);
         screen.set_event_sink(Arc::new(move |event: TerminalScreenEvent| {
             sink_stored.lock().unwrap().push(event);
         }));
@@ -2378,7 +3282,17 @@ mod tests {
 
     #[test]
     fn kitty_keyboard_flags_surface_in_input_mode_and_keyframe() {
-        let mut screen = HeadlessTerminalScreen::new(20, 4, 100);
+        fixture_kitty_keyboard_flags_surface_in_input_mode_and_keyframe(HeadlessTerminalScreen::new);
+    }
+
+    #[cfg(feature = "ghostty-vt")]
+    #[test]
+    fn ghostty_core_kitty_keyboard_flags_surface_in_input_mode_and_keyframe() {
+        fixture_kitty_keyboard_flags_surface_in_input_mode_and_keyframe(super::ghostty_core_tests::ghostty);
+    }
+
+    fn fixture_kitty_keyboard_flags_surface_in_input_mode_and_keyframe(new_screen: impl Fn(usize, usize, usize) -> HeadlessTerminalScreen) {
+        let mut screen = new_screen(20, 4, 100);
         assert_eq!(screen.snapshot().input_mode.kitty_flags, 0);
 
         screen.process(b"\x1b[>1u"); // push disambiguate
@@ -2396,7 +3310,17 @@ mod tests {
 
     #[test]
     fn osc133_prompt_marks_record_absolute_lines_across_chunks() {
-        let mut screen = HeadlessTerminalScreen::new(20, 6, 100);
+        fixture_osc133_prompt_marks_record_absolute_lines_across_chunks(HeadlessTerminalScreen::new);
+    }
+
+    #[cfg(feature = "ghostty-vt")]
+    #[test]
+    fn ghostty_interception_osc133_prompt_marks_record_absolute_lines_across_chunks() {
+        fixture_osc133_prompt_marks_record_absolute_lines_across_chunks(super::ghostty_core_tests::ghostty);
+    }
+
+    fn fixture_osc133_prompt_marks_record_absolute_lines_across_chunks(new_screen: impl Fn(usize, usize, usize) -> HeadlessTerminalScreen) {
+        let mut screen = new_screen(20, 6, 100);
         screen.process(b"\x1b]133;A\x07$ first\r\nout\r\n");
         // Marker split across process calls must still be detected once.
         screen.process(b"\x1b]13");
@@ -2416,9 +3340,19 @@ mod tests {
 
     #[test]
     fn osc1337_inline_images_anchor_to_grid_and_reserve_rows() {
+        fixture_osc1337_inline_images_anchor_to_grid_and_reserve_rows(HeadlessTerminalScreen::new);
+    }
+
+    #[cfg(feature = "ghostty-vt")]
+    #[test]
+    fn ghostty_interception_osc1337_inline_images_anchor_to_grid_and_reserve_rows() {
+        fixture_osc1337_inline_images_anchor_to_grid_and_reserve_rows(super::ghostty_core_tests::ghostty);
+    }
+
+    fn fixture_osc1337_inline_images_anchor_to_grid_and_reserve_rows(new_screen: impl Fn(usize, usize, usize) -> HeadlessTerminalScreen) {
         // 1x1 transparent PNG.
         const PNG_BASE64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
-        let mut screen = HeadlessTerminalScreen::new(20, 6, 100);
+        let mut screen = new_screen(20, 6, 100);
         screen.process(b"before\r\n");
         let sequence = format!("\x1b]1337;File=name=dGVzdA==;inline=1:{PNG_BASE64}\x07");
         // Split the sequence across feeds to exercise the capture carry.
@@ -2442,11 +3376,21 @@ mod tests {
 
     #[test]
     fn alt_screen_keyframe_reconstructs_into_fresh_screen() {
+        fixture_alt_screen_keyframe_reconstructs_into_fresh_screen(HeadlessTerminalScreen::new);
+    }
+
+    #[cfg(feature = "ghostty-vt")]
+    #[test]
+    fn ghostty_recovery_alt_screen_keyframe_reconstructs_into_fresh_screen() {
+        fixture_alt_screen_keyframe_reconstructs_into_fresh_screen(super::ghostty_core_tests::ghostty);
+    }
+
+    fn fixture_alt_screen_keyframe_reconstructs_into_fresh_screen(new_screen: impl Fn(usize, usize, usize) -> HeadlessTerminalScreen) {
         // The desktop re-attach path (subscribe_output) replays a session's
         // screen keyframe to rebuild an alt-screen TUI. Verify the alacritty
         // keyframe round-trips: enter alt, paint, snapshot -> replay into a
         // fresh screen -> alt mode + content restored.
-        let mut src = HeadlessTerminalScreen::new(20, 6, 100);
+        let mut src = new_screen(20, 6, 100);
         src.process(b"\x1b[?1049h\x1b[H\x1b[2JCONVERSATION\r\nmore lines\x1b[6;1H> input box");
         let src_snap = src.snapshot();
         assert!(
@@ -2458,7 +3402,7 @@ mod tests {
             "source keyframe should hold content"
         );
 
-        let mut dst = HeadlessTerminalScreen::new(20, 6, 100);
+        let mut dst = new_screen(20, 6, 100);
         dst.process_replay(src_snap.data.as_bytes());
         let dst_snap = dst.snapshot();
         assert!(
@@ -2475,10 +3419,20 @@ mod tests {
 
     #[test]
     fn alt_screen_content_survives_resize_roundtrip() {
+        fixture_alt_screen_content_survives_resize_roundtrip(HeadlessTerminalScreen::new);
+    }
+
+    #[cfg(feature = "ghostty-vt")]
+    #[test]
+    fn ghostty_core_alt_screen_content_survives_resize_roundtrip() {
+        fixture_alt_screen_content_survives_resize_roundtrip(super::ghostty_core_tests::ghostty);
+    }
+
+    fn fixture_alt_screen_content_survives_resize_roundtrip(new_screen: impl Fn(usize, usize, usize) -> HeadlessTerminalScreen) {
         // Mobile claims (small grid) then desktop reclaims (large grid). The
         // alt-screen content must still be in the snapshot after the round-trip
         // (alacritty does not reflow the alt screen, but must not drop it).
-        let mut screen = HeadlessTerminalScreen::new(40, 10, 100);
+        let mut screen = new_screen(40, 10, 100);
         screen.process(b"\x1b[?1049h\x1b[H\x1b[2J");
         screen.process(b"alpha\r\nbravo\r\ncharlie\x1b[10;1H> prompt");
         screen.resize(24, 20); // mobile-ish (narrow/tall)
@@ -2494,7 +3448,17 @@ mod tests {
 
     #[test]
     fn resize_bursts_settle_on_final_dimensions() {
-        let mut screen = HeadlessTerminalScreen::new(20, 4, 100);
+        fixture_resize_bursts_settle_on_final_dimensions(HeadlessTerminalScreen::new);
+    }
+
+    #[cfg(feature = "ghostty-vt")]
+    #[test]
+    fn ghostty_core_resize_bursts_settle_on_final_dimensions() {
+        fixture_resize_bursts_settle_on_final_dimensions(super::ghostty_core_tests::ghostty);
+    }
+
+    fn fixture_resize_bursts_settle_on_final_dimensions(new_screen: impl Fn(usize, usize, usize) -> HeadlessTerminalScreen) {
+        let mut screen = new_screen(20, 4, 100);
         screen.process(b"ready");
         for cols in [30usize, 40, 50, 60, 25] {
             screen.resize(cols, 10);
@@ -2509,7 +3473,17 @@ mod tests {
 
     #[test]
     fn keeps_resize_state() {
-        let mut screen = HeadlessTerminalScreen::new(20, 4, 100);
+        fixture_keeps_resize_state(HeadlessTerminalScreen::new);
+    }
+
+    #[cfg(feature = "ghostty-vt")]
+    #[test]
+    fn ghostty_core_keeps_resize_state() {
+        fixture_keeps_resize_state(super::ghostty_core_tests::ghostty);
+    }
+
+    fn fixture_keeps_resize_state(new_screen: impl Fn(usize, usize, usize) -> HeadlessTerminalScreen) {
+        let mut screen = new_screen(20, 4, 100);
         screen.resize(30, 10);
         screen.process(b"ready");
 
@@ -2522,7 +3496,17 @@ mod tests {
 
     #[test]
     fn preserves_wide_text_without_split_cells() {
-        let mut screen = HeadlessTerminalScreen::new(40, 4, 100);
+        fixture_preserves_wide_text_without_split_cells(HeadlessTerminalScreen::new);
+    }
+
+    #[cfg(feature = "ghostty-vt")]
+    #[test]
+    fn ghostty_core_preserves_wide_text_without_split_cells() {
+        fixture_preserves_wide_text_without_split_cells(super::ghostty_core_tests::ghostty);
+    }
+
+    fn fixture_preserves_wide_text_without_split_cells(new_screen: impl Fn(usize, usize, usize) -> HeadlessTerminalScreen) {
+        let mut screen = new_screen(40, 4, 100);
         screen.process("第 2003行 测 试 文 本".as_bytes());
 
         let snapshot = screen.snapshot();
@@ -2538,7 +3522,17 @@ mod tests {
 
     #[test]
     fn plain_cells_keep_default_colors_for_app_theme_resolution() {
-        let mut screen = HeadlessTerminalScreen::new(20, 4, 100);
+        fixture_plain_cells_keep_default_colors_for_app_theme_resolution(HeadlessTerminalScreen::new);
+    }
+
+    #[cfg(feature = "ghostty-vt")]
+    #[test]
+    fn ghostty_core_plain_cells_keep_default_colors_for_app_theme_resolution() {
+        fixture_plain_cells_keep_default_colors_for_app_theme_resolution(super::ghostty_core_tests::ghostty);
+    }
+
+    fn fixture_plain_cells_keep_default_colors_for_app_theme_resolution(new_screen: impl Fn(usize, usize, usize) -> HeadlessTerminalScreen) {
+        let mut screen = new_screen(20, 4, 100);
         screen.process(b"theme");
 
         let snapshot = screen.snapshot();
@@ -2554,7 +3548,17 @@ mod tests {
 
     #[test]
     fn sgr_colors_remain_semantic_until_ui_palette_resolution() {
-        let mut screen = HeadlessTerminalScreen::new(20, 4, 100);
+        fixture_sgr_colors_remain_semantic_until_ui_palette_resolution(HeadlessTerminalScreen::new);
+    }
+
+    #[cfg(feature = "ghostty-vt")]
+    #[test]
+    fn ghostty_core_sgr_colors_remain_semantic_until_ui_palette_resolution() {
+        fixture_sgr_colors_remain_semantic_until_ui_palette_resolution(super::ghostty_core_tests::ghostty);
+    }
+
+    fn fixture_sgr_colors_remain_semantic_until_ui_palette_resolution(new_screen: impl Fn(usize, usize, usize) -> HeadlessTerminalScreen) {
+        let mut screen = new_screen(20, 4, 100);
         screen.process(b"\x1b[31mred\x1b[0m \x1b[48;5;4mblue-bg");
 
         let snapshot = screen.snapshot();
@@ -2576,7 +3580,17 @@ mod tests {
 
     #[test]
     fn scrolls_viewport_through_history() {
-        let mut screen = HeadlessTerminalScreen::new(20, 4, 100);
+        fixture_scrolls_viewport_through_history(HeadlessTerminalScreen::new);
+    }
+
+    #[cfg(feature = "ghostty-vt")]
+    #[test]
+    fn ghostty_core_scrolls_viewport_through_history() {
+        fixture_scrolls_viewport_through_history(super::ghostty_core_tests::ghostty);
+    }
+
+    fn fixture_scrolls_viewport_through_history(new_screen: impl Fn(usize, usize, usize) -> HeadlessTerminalScreen) {
+        let mut screen = new_screen(20, 4, 100);
         screen.process(b"one\r\ntwo\r\nthree\r\nfour\r\nfive\r\nsix");
         assert_eq!(screen.snapshot().display_offset, 0);
 
@@ -2605,7 +3619,17 @@ mod tests {
 
     #[test]
     fn scroll_to_offset_targets_absolute_history_position() {
-        let mut screen = HeadlessTerminalScreen::new(20, 4, 100);
+        fixture_scroll_to_offset_targets_absolute_history_position(HeadlessTerminalScreen::new);
+    }
+
+    #[cfg(feature = "ghostty-vt")]
+    #[test]
+    fn ghostty_core_scroll_to_offset_targets_absolute_history_position() {
+        fixture_scroll_to_offset_targets_absolute_history_position(super::ghostty_core_tests::ghostty);
+    }
+
+    fn fixture_scroll_to_offset_targets_absolute_history_position(new_screen: impl Fn(usize, usize, usize) -> HeadlessTerminalScreen) {
+        let mut screen = new_screen(20, 4, 100);
         screen.process(b"one\r\ntwo\r\nthree\r\nfour\r\nfive\r\nsix\r\nseven\r\neight");
 
         screen.scroll_to_offset(3);
@@ -2623,7 +3647,17 @@ mod tests {
 
     #[test]
     fn clear_keep_prompt_moves_cursor_row_to_top_and_drops_history() {
-        let mut screen = HeadlessTerminalScreen::new(20, 4, 100);
+        fixture_clear_keep_prompt_moves_cursor_row_to_top_and_drops_history(HeadlessTerminalScreen::new);
+    }
+
+    #[cfg(feature = "ghostty-vt")]
+    #[test]
+    fn ghostty_core_clear_keep_prompt_moves_cursor_row_to_top_and_drops_history() {
+        fixture_clear_keep_prompt_moves_cursor_row_to_top_and_drops_history(super::ghostty_core_tests::ghostty);
+    }
+
+    fn fixture_clear_keep_prompt_moves_cursor_row_to_top_and_drops_history(new_screen: impl Fn(usize, usize, usize) -> HeadlessTerminalScreen) {
+        let mut screen = new_screen(20, 4, 100);
         screen.process(b"one\r\ntwo\r\nthree\r\nfour\r\nfive\r\nprompt$ ");
 
         screen.clear_keep_prompt();
@@ -2654,16 +3688,27 @@ mod tests {
 
     #[test]
     fn pty_responder_answers_cursor_position_and_mode_queries() {
+        fixture_pty_responder_answers_cursor_position_and_mode_queries(HeadlessTerminalScreen::new_with_responder);
+    }
+
+    #[cfg(feature = "ghostty-vt")]
+    #[test]
+    fn ghostty_responder_pty_responder_answers_cursor_position_and_mode_queries() {
+        fixture_pty_responder_answers_cursor_position_and_mode_queries(
+            super::ghostty_responder_tests::ghostty,
+        );
+    }
+
+    fn fixture_pty_responder_answers_cursor_position_and_mode_queries(
+        make: impl Fn(usize, usize, usize, Option<TerminalPtyResponder>) -> HeadlessTerminalScreen,
+    ) {
         let replies = Arc::new(parking_lot_free_buffer::Buffer::default());
         let responder: TerminalPtyResponder = {
             let replies = replies.clone();
             Arc::new(move |bytes: &[u8]| replies.push(bytes))
         };
-        let mut screen = HeadlessTerminalScreen::new_with_responder(20, 4, 100, Some(responder));
+        let mut screen = make(20, 4, 100, Some(responder));
 
-        // This exercises the real worker path: the Ghostty terminal installs
-        // callbacks during construction, is then moved into the worker, and
-        // later dispatches PTY replies from vt_write.
         // CPR (CSI 6n), DECRQM for bracketed paste, DA1 (CSI c).
         screen.process(b"hi\x1b[6n\x1b[?2004$p\x1b[c");
         // Synchronize on the worker queue before reading replies.
@@ -2681,12 +3726,26 @@ mod tests {
 
     #[test]
     fn replayed_history_does_not_answer_stale_queries() {
+        fixture_replayed_history_does_not_answer_stale_queries(HeadlessTerminalScreen::new_with_responder);
+    }
+
+    #[cfg(feature = "ghostty-vt")]
+    #[test]
+    fn ghostty_responder_replayed_history_does_not_answer_stale_queries() {
+        fixture_replayed_history_does_not_answer_stale_queries(
+            super::ghostty_responder_tests::ghostty,
+        );
+    }
+
+    fn fixture_replayed_history_does_not_answer_stale_queries(
+        make: impl Fn(usize, usize, usize, Option<TerminalPtyResponder>) -> HeadlessTerminalScreen,
+    ) {
         let replies = Arc::new(parking_lot_free_buffer::Buffer::default());
         let responder: TerminalPtyResponder = {
             let replies = replies.clone();
             Arc::new(move |bytes: &[u8]| replies.push(bytes))
         };
-        let mut screen = HeadlessTerminalScreen::new_with_responder(20, 4, 100, Some(responder));
+        let mut screen = make(20, 4, 100, Some(responder));
 
         // Recorded output containing a stale CPR query must not reply...
         screen.process_replay(b"restored\x1b[6n");
@@ -2701,12 +3760,26 @@ mod tests {
 
     #[test]
     fn configured_colors_answer_dynamic_color_queries() {
+        fixture_configured_colors_answer_dynamic_color_queries(HeadlessTerminalScreen::new_with_responder);
+    }
+
+    #[cfg(feature = "ghostty-vt")]
+    #[test]
+    fn ghostty_responder_configured_colors_answer_dynamic_color_queries() {
+        fixture_configured_colors_answer_dynamic_color_queries(
+            super::ghostty_responder_tests::ghostty,
+        );
+    }
+
+    fn fixture_configured_colors_answer_dynamic_color_queries(
+        make: impl Fn(usize, usize, usize, Option<TerminalPtyResponder>) -> HeadlessTerminalScreen,
+    ) {
         let replies = Arc::new(parking_lot_free_buffer::Buffer::default());
         let responder: TerminalPtyResponder = {
             let replies = replies.clone();
             Arc::new(move |bytes: &[u8]| replies.push(bytes))
         };
-        let mut screen = HeadlessTerminalScreen::new_with_responder(20, 4, 100, Some(responder));
+        let mut screen = make(20, 4, 100, Some(responder));
         screen.set_query_colors(Some(TerminalQueryColors {
             foreground: (0x2a, 0x31, 0x40),
             background: (0xfa, 0xfb, 0xfc),
@@ -2728,12 +3801,26 @@ mod tests {
 
     #[test]
     fn unset_colors_do_not_answer_dynamic_color_queries() {
+        fixture_unset_colors_do_not_answer_dynamic_color_queries(HeadlessTerminalScreen::new_with_responder);
+    }
+
+    #[cfg(feature = "ghostty-vt")]
+    #[test]
+    fn ghostty_responder_unset_colors_do_not_answer_dynamic_color_queries() {
+        fixture_unset_colors_do_not_answer_dynamic_color_queries(
+            super::ghostty_responder_tests::ghostty,
+        );
+    }
+
+    fn fixture_unset_colors_do_not_answer_dynamic_color_queries(
+        make: impl Fn(usize, usize, usize, Option<TerminalPtyResponder>) -> HeadlessTerminalScreen,
+    ) {
         let replies = Arc::new(parking_lot_free_buffer::Buffer::default());
         let responder: TerminalPtyResponder = {
             let replies = replies.clone();
             Arc::new(move |bytes: &[u8]| replies.push(bytes))
         };
-        let mut screen = HeadlessTerminalScreen::new_with_responder(20, 4, 100, Some(responder));
+        let mut screen = make(20, 4, 100, Some(responder));
 
         screen.process(b"\x1b]10;?\x07\x1b]11;?\x07");
         let _ = screen.snapshot();
@@ -2743,12 +3830,26 @@ mod tests {
 
     #[test]
     fn replayed_color_queries_do_not_write_to_the_pty() {
+        fixture_replayed_color_queries_do_not_write_to_the_pty(HeadlessTerminalScreen::new_with_responder);
+    }
+
+    #[cfg(feature = "ghostty-vt")]
+    #[test]
+    fn ghostty_responder_replayed_color_queries_do_not_write_to_the_pty() {
+        fixture_replayed_color_queries_do_not_write_to_the_pty(
+            super::ghostty_responder_tests::ghostty,
+        );
+    }
+
+    fn fixture_replayed_color_queries_do_not_write_to_the_pty(
+        make: impl Fn(usize, usize, usize, Option<TerminalPtyResponder>) -> HeadlessTerminalScreen,
+    ) {
         let replies = Arc::new(parking_lot_free_buffer::Buffer::default());
         let responder: TerminalPtyResponder = {
             let replies = replies.clone();
             Arc::new(move |bytes: &[u8]| replies.push(bytes))
         };
-        let mut screen = HeadlessTerminalScreen::new_with_responder(20, 4, 100, Some(responder));
+        let mut screen = make(20, 4, 100, Some(responder));
         screen.set_query_colors(Some(TerminalQueryColors {
             foreground: (0xee, 0xee, 0xee),
             background: (0x1e, 0x22, 0x2b),
@@ -2762,7 +3863,17 @@ mod tests {
 
     #[test]
     fn live_input_mode_reflects_engine_state_immediately() {
-        let mut screen = HeadlessTerminalScreen::new(20, 4, 100);
+        fixture_live_input_mode_reflects_engine_state_immediately(HeadlessTerminalScreen::new);
+    }
+
+    #[cfg(feature = "ghostty-vt")]
+    #[test]
+    fn ghostty_core_live_input_mode_reflects_engine_state_immediately() {
+        fixture_live_input_mode_reflects_engine_state_immediately(super::ghostty_core_tests::ghostty);
+    }
+
+    fn fixture_live_input_mode_reflects_engine_state_immediately(new_screen: impl Fn(usize, usize, usize) -> HeadlessTerminalScreen) {
+        let mut screen = new_screen(20, 4, 100);
         assert!(!screen.input_mode().bracketed_paste);
         screen.process(b"\x1b[?2004h");
         assert!(screen.input_mode().bracketed_paste);
@@ -2789,7 +3900,17 @@ mod tests {
 
     #[test]
     fn snapshot_request_preserves_command_order_without_blocking_caller() {
-        let mut screen = HeadlessTerminalScreen::new(20, 4, 100);
+        fixture_snapshot_request_preserves_command_order_without_blocking_caller(HeadlessTerminalScreen::new);
+    }
+
+    #[cfg(feature = "ghostty-vt")]
+    #[test]
+    fn ghostty_core_snapshot_request_preserves_command_order_without_blocking_caller() {
+        fixture_snapshot_request_preserves_command_order_without_blocking_caller(super::ghostty_core_tests::ghostty);
+    }
+
+    fn fixture_snapshot_request_preserves_command_order_without_blocking_caller(new_screen: impl Fn(usize, usize, usize) -> HeadlessTerminalScreen) {
+        let mut screen = new_screen(20, 4, 100);
         screen.process(b"before");
         screen.process(b"\r\x1b[2Kafter");
 
@@ -2806,7 +3927,17 @@ mod tests {
 
     #[test]
     fn keyframe_replaces_previous_screen_and_scrollback() {
-        let mut screen = HeadlessTerminalScreen::new(20, 4, 100);
+        fixture_keyframe_replaces_previous_screen_and_scrollback(HeadlessTerminalScreen::new);
+    }
+
+    #[cfg(feature = "ghostty-vt")]
+    #[test]
+    fn ghostty_recovery_keyframe_replaces_previous_screen_and_scrollback() {
+        fixture_keyframe_replaces_previous_screen_and_scrollback(super::ghostty_core_tests::ghostty);
+    }
+
+    fn fixture_keyframe_replaces_previous_screen_and_scrollback(new_screen: impl Fn(usize, usize, usize) -> HeadlessTerminalScreen) {
+        let mut screen = new_screen(20, 4, 100);
         screen.process(b"old one\r\nold two\r\nold three\r\nold four\r\nold five");
 
         screen.replace_with_keyframe(b"\x1b[2J\x1b[Hnew one\r\n\x1b[3;1Hnew input");
@@ -2825,7 +3956,17 @@ mod tests {
 
     #[test]
     fn visible_keyframe_does_not_add_rows_to_scrollback() {
-        let mut screen = HeadlessTerminalScreen::new(20, 4, 100);
+        fixture_visible_keyframe_does_not_add_rows_to_scrollback(HeadlessTerminalScreen::new);
+    }
+
+    #[cfg(feature = "ghostty-vt")]
+    #[test]
+    fn ghostty_recovery_visible_keyframe_does_not_add_rows_to_scrollback() {
+        fixture_visible_keyframe_does_not_add_rows_to_scrollback(super::ghostty_core_tests::ghostty);
+    }
+
+    fn fixture_visible_keyframe_does_not_add_rows_to_scrollback(new_screen: impl Fn(usize, usize, usize) -> HeadlessTerminalScreen) {
+        let mut screen = new_screen(20, 4, 100);
         screen.process(b"one\r\ntwo\r\nthree\r\nfour\r\nfive\r\nsix");
         let before = screen.snapshot().total_lines;
 
@@ -2838,7 +3979,17 @@ mod tests {
 
     #[test]
     fn visible_keyframe_switches_between_primary_and_alternate_buffers() {
-        let mut screen = HeadlessTerminalScreen::new(20, 4, 100);
+        fixture_visible_keyframe_switches_between_primary_and_alternate_buffers(HeadlessTerminalScreen::new);
+    }
+
+    #[cfg(feature = "ghostty-vt")]
+    #[test]
+    fn ghostty_recovery_visible_keyframe_switches_between_primary_and_alternate_buffers() {
+        fixture_visible_keyframe_switches_between_primary_and_alternate_buffers(super::ghostty_core_tests::ghostty);
+    }
+
+    fn fixture_visible_keyframe_switches_between_primary_and_alternate_buffers(new_screen: impl Fn(usize, usize, usize) -> HeadlessTerminalScreen) {
+        let mut screen = new_screen(20, 4, 100);
         screen.process(b"primary");
 
         screen.replace_visible_with_keyframe(b"\x1b[?1049h\x1b[H\x1b[2Jalternate");
@@ -2855,7 +4006,17 @@ mod tests {
 
     #[test]
     fn hides_cursor_when_current_input_row_is_outside_viewport() {
-        let mut screen = HeadlessTerminalScreen::new(20, 4, 100);
+        fixture_hides_cursor_when_current_input_row_is_outside_viewport(HeadlessTerminalScreen::new);
+    }
+
+    #[cfg(feature = "ghostty-vt")]
+    #[test]
+    fn ghostty_core_hides_cursor_when_current_input_row_is_outside_viewport() {
+        fixture_hides_cursor_when_current_input_row_is_outside_viewport(super::ghostty_core_tests::ghostty);
+    }
+
+    fn fixture_hides_cursor_when_current_input_row_is_outside_viewport(new_screen: impl Fn(usize, usize, usize) -> HeadlessTerminalScreen) {
+        let mut screen = new_screen(20, 4, 100);
         screen.process(b"one\r\ntwo\r\nthree\r\nfour\r\nfive\r\nsix\r\nseven");
         let bottom = screen.snapshot();
         assert!(bottom.cursor.visible);
@@ -2869,7 +4030,17 @@ mod tests {
 
     #[test]
     fn pixel_scroll_keeps_fractional_offset_without_synthetic_rows() {
-        let mut screen = HeadlessTerminalScreen::new(20, 4, 100);
+        fixture_pixel_scroll_keeps_fractional_offset_without_synthetic_rows(HeadlessTerminalScreen::new);
+    }
+
+    #[cfg(feature = "ghostty-vt")]
+    #[test]
+    fn ghostty_core_pixel_scroll_keeps_fractional_offset_without_synthetic_rows() {
+        fixture_pixel_scroll_keeps_fractional_offset_without_synthetic_rows(super::ghostty_core_tests::ghostty);
+    }
+
+    fn fixture_pixel_scroll_keeps_fractional_offset_without_synthetic_rows(new_screen: impl Fn(usize, usize, usize) -> HeadlessTerminalScreen) {
+        let mut screen = new_screen(20, 4, 100);
         screen.process(b"one\r\ntwo\r\nthree\r\nfour\r\nfive\r\nsix");
 
         screen.scroll_pixels(7.0, 10.0);
@@ -2894,7 +4065,17 @@ mod tests {
 
     #[test]
     fn remote_viewport_snapshot_is_read_only_and_line_limited() {
-        let mut screen = HeadlessTerminalScreen::new(20, 4, 100);
+        fixture_remote_viewport_snapshot_is_read_only_and_line_limited(HeadlessTerminalScreen::new);
+    }
+
+    #[cfg(feature = "ghostty-vt")]
+    #[test]
+    fn ghostty_core_remote_viewport_snapshot_is_read_only_and_line_limited() {
+        fixture_remote_viewport_snapshot_is_read_only_and_line_limited(super::ghostty_core_tests::ghostty);
+    }
+
+    fn fixture_remote_viewport_snapshot_is_read_only_and_line_limited(new_screen: impl Fn(usize, usize, usize) -> HeadlessTerminalScreen) {
+        let mut screen = new_screen(20, 4, 100);
         screen.process(b"one\r\ntwo\r\nthree\r\nfour\r\nfive\r\nsix\r\nseven\r\neight");
         screen.scroll_lines(2);
         let before = screen.snapshot().display_offset;
@@ -2911,7 +4092,17 @@ mod tests {
 
     #[test]
     fn remote_viewport_snapshot_preserves_wrapped_rows_across_overscan() {
-        let mut screen = HeadlessTerminalScreen::new(5, 3, 100);
+        fixture_remote_viewport_snapshot_preserves_wrapped_rows_across_overscan(HeadlessTerminalScreen::new);
+    }
+
+    #[cfg(feature = "ghostty-vt")]
+    #[test]
+    fn ghostty_core_remote_viewport_snapshot_preserves_wrapped_rows_across_overscan() {
+        fixture_remote_viewport_snapshot_preserves_wrapped_rows_across_overscan(super::ghostty_core_tests::ghostty);
+    }
+
+    fn fixture_remote_viewport_snapshot_preserves_wrapped_rows_across_overscan(new_screen: impl Fn(usize, usize, usize) -> HeadlessTerminalScreen) {
+        let mut screen = new_screen(5, 3, 100);
         screen.process(b"abcdef\r\none\r\ntwo\r\nthree\r\nfour");
 
         let snapshot = screen.remote_viewport_snapshot_request(0, 2, 0).snapshot();
@@ -2922,7 +4113,17 @@ mod tests {
 
     #[test]
     fn set_scrollback_shrinks_history() {
-        let mut screen = HeadlessTerminalScreen::new(20, 4, 100);
+        fixture_set_scrollback_shrinks_history(HeadlessTerminalScreen::new);
+    }
+
+    #[cfg(feature = "ghostty-vt")]
+    #[test]
+    fn ghostty_core_set_scrollback_shrinks_history() {
+        fixture_set_scrollback_shrinks_history(super::ghostty_core_tests::ghostty);
+    }
+
+    fn fixture_set_scrollback_shrinks_history(new_screen: impl Fn(usize, usize, usize) -> HeadlessTerminalScreen) {
+        let mut screen = new_screen(20, 4, 100);
         for index in 0..20 {
             screen.process(format!("line-{index}\r\n").as_bytes());
         }
@@ -2941,8 +4142,146 @@ mod tests {
     }
 
     #[test]
+    fn parsed_baseline_preserves_hidden_cursor_for_subsequent_live_erase() {
+        fixture_parsed_baseline_preserves_hidden_cursor_for_subsequent_live_erase(HeadlessTerminalScreen::new);
+    }
+
+    #[cfg(feature = "ghostty-vt")]
+    #[test]
+    fn ghostty_recovery_cross_engine_roundtrip() {
+        let stable = HeadlessTerminalScreen::new;
+        let ghostty = super::ghostty_core_tests::ghostty;
+        for (source, target) in [
+            (stable as fn(usize, usize, usize) -> HeadlessTerminalScreen, ghostty as fn(usize, usize, usize) -> HeadlessTerminalScreen),
+            (ghostty, stable),
+        ] {
+            for bytes in [
+                "\x1b[?1h\x1b[?2004h\x1b[?1004h\x1b[=3;1u\x1b[31;1mstyled\x1b[0m\r\n\x1b]8;;https://example.com\x1b\\\x1b[4:3;58;5;2m中文e\u{301}\x1b[0m\x1b]8;;\x1b\\\x1b[3;4H\x1b[?25l".as_bytes(),
+                b"\x1b[?1049h\x1b[?1006h\x1b[?1002hALT UI\r\ninput",
+            ] {
+                let mut src = source(20, 4, 100);
+                src.process_replay(bytes);
+                let expected = src.snapshot();
+                let mut dst = target(20, 4, 100);
+                dst.replace_with_keyframe(expected.data.as_bytes());
+                assert_eq!(dst.snapshot(), expected);
+            }
+            let mut src = source(8, 4, 100);
+            src.process_replay("styled\r\nabcdefghijklmnopQRST\r\n中文e\u{301}\r\nlast".as_bytes());
+            let baseline = src.baseline_snapshot_request(200000, 2000, None).snapshot_with_integrity();
+            let mut dst = target(8, 4, 100);
+            dst.rebuild_from_baseline(baseline.history.unwrap().data.as_bytes(), baseline.snapshot.data.as_bytes(), &baseline.snapshot.wrapped_rows);
+            for offset in 0..=src.snapshot().total_lines - 4 {
+                src.scroll_to_offset(offset);
+                dst.scroll_to_offset(offset);
+                assert_eq!(dst.snapshot(), src.snapshot(), "offset {offset}");
+            }
+        }
+    }
+
+    #[cfg(feature = "ghostty-vt")]
+    #[test]
+    fn ghostty_recovery_history_preserves_styled_blank_cells() {
+        let mut stable = HeadlessTerminalScreen::new(20, 4, 100);
+        let mut native = super::ghostty_core_tests::ghostty(20, 4, 100);
+        for screen in [&mut stable, &mut native] {
+            screen.process_replay(b"\x1b]8;;https://example.com\x1b\\ \x1b]8;;\x1b\\\x1b[58;5;2m \x1b[0m\r\n2\r\n3\r\n4\r\n5");
+        }
+        assert_eq!(native.primary_history(), stable.primary_history());
+    }
+
+    #[cfg(feature = "ghostty-vt")]
+    #[test]
+    fn ghostty_recovery_visible_repaint_keeps_history_and_wraps() {
+        let mut src = HeadlessTerminalScreen::new(8, 4, 100);
+        let mut dst = super::ghostty_core_tests::ghostty(8, 4, 100);
+        for screen in [&mut src, &mut dst] {
+            screen.process_replay(b"one\r\ntwo\r\nthree\r\nfour\r\nfive\r\nsix");
+        }
+        let before = dst.primary_history().unwrap();
+        assert_eq!(src.primary_history().unwrap(), before);
+        src.replace_visible_with_keyframe(b"\x1b[?1049l\x1b[0m\x1b[H\x1b[2J");
+        src.process_replay("1234567中Z\r\n\x1b[4:3;58;5;2mabcdefghij\x1b[0m".as_bytes());
+        let key = src.snapshot();
+        dst.replace_visible_with_keyframe(key.data.as_bytes());
+        dst.restore_visible_wrapped_rows(&key.wrapped_rows);
+        assert_eq!(dst.snapshot(), key);
+        assert_eq!(dst.primary_history().unwrap(), before);
+    }
+
+    #[cfg(feature = "ghostty-vt")]
+    #[test]
+    fn ghostty_recovery_visible_repaint_preserves_current_style_without_sgr_reset() {
+        let mut stable = HeadlessTerminalScreen::new(20, 4, 100);
+        let mut native = super::ghostty_core_tests::ghostty(20, 4, 100);
+        for screen in [&mut stable, &mut native] {
+            screen.process_replay(b"one\r\ntwo\r\nthree\r\nfour\r\nfive\x1b[48;5;17m");
+            screen.replace_visible_with_keyframe(b"\x1b[?1049l\x1b[H\x1b[2Jcurrent");
+        }
+        assert_eq!(native.snapshot(), stable.snapshot());
+    }
+
+    #[cfg(feature = "ghostty-vt")]
+    #[test]
+    fn ghostty_recovery_origin_and_truncation() {
+        let mut src = super::ghostty_core_tests::ghostty(20, 4, 100);
+        src.process_replay(b"one\r\ntwo\r\nthree\r\nfour\r\nfive");
+        let baseline = src.baseline_snapshot_request(200000, 2000, None).snapshot_with_integrity();
+        assert!(!baseline.primary_origin_complete);
+        let history = baseline.history.unwrap();
+        assert!(history.data.contains("one"));
+        assert!(!history.line_limit_truncated);
+        assert!(!history.char_limit_truncated);
+        let baseline = src.baseline_snapshot_request(20, 2, None).snapshot_with_integrity();
+        let history = baseline.history.unwrap();
+        assert!(history.line_limit_truncated);
+        assert!(history.char_limit_truncated);
+        src.process_replay(b"\x1b[?1049hALT");
+        let alt = src.baseline_snapshot_request(200000, 2000, None).snapshot_with_integrity();
+        assert!(!alt.primary_origin_complete);
+        assert!(alt.history.is_none());
+        assert!(src.primary_history().is_none());
+        src.process_replay(b"\x1b[?1049l");
+        src.resize(20, 5);
+        assert!(!src.baseline_snapshot_request(200000, 2000, None).snapshot_with_integrity().primary_origin_complete);
+    }
+
+    #[cfg(feature = "ghostty-vt")]
+    #[test]
+    fn ghostty_recovery_parsed_baseline_preserves_hidden_cursor_for_subsequent_live_erase() {
+        fixture_parsed_baseline_preserves_hidden_cursor_for_subsequent_live_erase(super::ghostty_core_tests::ghostty);
+    }
+
+    fn fixture_parsed_baseline_preserves_hidden_cursor_for_subsequent_live_erase(new_screen: impl Fn(usize, usize, usize) -> HeadlessTerminalScreen) {
+        let mut host = new_screen(20, 4, 100);
+        host.process_replay(b"BASE\r\nGAP\r\n\r\nLIVE\x1b[3;1H\x1b[?25l");
+        let (history, key) = host.baseline_snapshot_request(200000, 2000, None).snapshot();
+        let mut pane = new_screen(20, 4, 100);
+        pane.rebuild_from_baseline(history.unwrap().as_bytes(), key.data.as_bytes(), &key.wrapped_rows);
+        assert!(pane.snapshot().data.contains("LIVE"));
+        host.process_replay(b"\x1b[2KAFTER");
+        pane.process_replay(b"\x1b[2KAFTER");
+        let expected = host.snapshot();
+        let actual = pane.snapshot();
+        assert!(actual.data.contains("LIVE"), "hidden cursor must preserve the LIVE row");
+        assert_eq!(actual.cells, expected.cells);
+        assert_eq!(actual.cursor, expected.cursor);
+        assert_eq!(actual.wrapped_rows, expected.wrapped_rows);
+    }
+
+    #[test]
     fn parsed_baseline_preserves_styles_wraps_and_host_viewport() {
-        let mut screen = HeadlessTerminalScreen::new(8, 4, 100);
+        fixture_parsed_baseline_preserves_styles_wraps_and_host_viewport(HeadlessTerminalScreen::new);
+    }
+
+    #[cfg(feature = "ghostty-vt")]
+    #[test]
+    fn ghostty_recovery_parsed_baseline_preserves_styles_wraps_and_host_viewport() {
+        fixture_parsed_baseline_preserves_styles_wraps_and_host_viewport(super::ghostty_core_tests::ghostty);
+    }
+
+    fn fixture_parsed_baseline_preserves_styles_wraps_and_host_viewport(new_screen: impl Fn(usize, usize, usize) -> HeadlessTerminalScreen) {
+        let mut screen = new_screen(8, 4, 100);
         screen.process(
             "\x1b[31;1mstyled\x1b[0m\r\nabcdefghijklmnopQRST\r\n中文e\u{301}\r\n1234567中Z\r\n"
                 .as_bytes(),
@@ -2962,7 +4301,7 @@ mod tests {
         );
         let history = history.unwrap();
         assert!(history.contains("styled"));
-        let mut replay = HeadlessTerminalScreen::new(8, 4, 100);
+        let mut replay = new_screen(8, 4, 100);
         replay.process_replay(history.as_bytes());
         replay.replace_visible_with_keyframe(current.data.as_bytes());
         replay.restore_visible_wrapped_rows(&current.wrapped_rows);
@@ -2986,7 +4325,17 @@ mod tests {
 
     #[test]
     fn parsed_baseline_budgets_keep_whole_ansi_rows_and_tail() {
-        let mut screen = HeadlessTerminalScreen::new(20, 4, 100);
+        fixture_parsed_baseline_budgets_keep_whole_ansi_rows_and_tail(HeadlessTerminalScreen::new);
+    }
+
+    #[cfg(feature = "ghostty-vt")]
+    #[test]
+    fn ghostty_recovery_parsed_baseline_budgets_keep_whole_ansi_rows_and_tail() {
+        fixture_parsed_baseline_budgets_keep_whole_ansi_rows_and_tail(super::ghostty_core_tests::ghostty);
+    }
+
+    fn fixture_parsed_baseline_budgets_keep_whole_ansi_rows_and_tail(new_screen: impl Fn(usize, usize, usize) -> HeadlessTerminalScreen) {
+        let mut screen = new_screen(20, 4, 100);
         for index in 0..50 {
             screen.process(
                 format!(
@@ -3001,7 +4350,7 @@ mod tests {
                 .snapshot();
             let data = data.unwrap();
             assert!(data.chars().count() <= budget);
-            let mut replay = HeadlessTerminalScreen::new(20, 4, 100);
+            let mut replay = new_screen(20, 4, 100);
             replay.process_replay(data.as_bytes());
             replay.process(b"SAFE_MARKER");
             let snapshot = replay.snapshot();
@@ -3019,7 +4368,17 @@ mod tests {
 
     #[test]
     fn parsed_baseline_does_not_swap_or_clear_the_alternate_screen() {
-        let mut screen = HeadlessTerminalScreen::new(20, 4, 100);
+        fixture_parsed_baseline_does_not_swap_or_clear_the_alternate_screen(HeadlessTerminalScreen::new);
+    }
+
+    #[cfg(feature = "ghostty-vt")]
+    #[test]
+    fn ghostty_recovery_parsed_baseline_does_not_swap_or_clear_the_alternate_screen() {
+        fixture_parsed_baseline_does_not_swap_or_clear_the_alternate_screen(super::ghostty_core_tests::ghostty);
+    }
+
+    fn fixture_parsed_baseline_does_not_swap_or_clear_the_alternate_screen(new_screen: impl Fn(usize, usize, usize) -> HeadlessTerminalScreen) {
+        let mut screen = new_screen(20, 4, 100);
         screen.process(b"primary\r\n\x1b[?1049h\x1b[HALT_UI");
         let before = screen.snapshot();
         let (data, current) = screen
@@ -3037,7 +4396,17 @@ mod tests {
 
     #[test]
     fn regenerated_snapshot_keeps_default_background_after_styled_band() {
-        let mut screen = HeadlessTerminalScreen::new(20, 4, 100);
+        fixture_regenerated_snapshot_keeps_default_background_after_styled_band(HeadlessTerminalScreen::new);
+    }
+
+    #[cfg(feature = "ghostty-vt")]
+    #[test]
+    fn ghostty_core_regenerated_snapshot_keeps_default_background_after_styled_band() {
+        fixture_regenerated_snapshot_keeps_default_background_after_styled_band(super::ghostty_core_tests::ghostty);
+    }
+
+    fn fixture_regenerated_snapshot_keeps_default_background_after_styled_band(new_screen: impl Fn(usize, usize, usize) -> HeadlessTerminalScreen) {
+        let mut screen = new_screen(20, 4, 100);
         // Row 0: a BCE-erased panel band (background-only cells) with wide
         // CJK text. Row 1: default-style wide text after a 3-column gap.
         screen.process("\x1b[H\x1b[48;5;17m\x1b[2K中文面板\x1b[0m\r\n\x1b[3C下一行".as_bytes());
@@ -3046,7 +4415,7 @@ mod tests {
         // Replay the snapshot data into a fresh screen, as the mobile remote
         // terminal does, and verify the band background does not leak into
         // gap cells on the following row.
-        let mut regenerated = HeadlessTerminalScreen::new(20, 4, 100);
+        let mut regenerated = new_screen(20, 4, 100);
         regenerated.process(snapshot.data.as_bytes());
         let regenerated = regenerated.snapshot();
 
@@ -3069,12 +4438,534 @@ mod tests {
 
     #[test]
     fn keeps_requested_small_viewport_size() {
-        let mut screen = HeadlessTerminalScreen::new(5, 3, 100);
+        fixture_keeps_requested_small_viewport_size(HeadlessTerminalScreen::new);
+    }
+
+    #[cfg(feature = "ghostty-vt")]
+    #[test]
+    fn ghostty_core_keeps_requested_small_viewport_size() {
+        fixture_keeps_requested_small_viewport_size(super::ghostty_core_tests::ghostty);
+    }
+
+    fn fixture_keeps_requested_small_viewport_size(new_screen: impl Fn(usize, usize, usize) -> HeadlessTerminalScreen) {
+        let mut screen = new_screen(5, 3, 100);
         screen.process(b"small");
 
         let snapshot = screen.snapshot();
 
         assert_eq!(snapshot.cols, 5);
         assert_eq!(snapshot.rows, 3);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn hidden_primary_observation_is_read_only() {
+    let replies = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let reply_sink = replies.clone();
+    let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let event_sink = events.clone();
+    let mut screen = HeadlessTerminalScreen::new_with_responder(12, 3, 100,
+        Some(Arc::new(move |bytes| reply_sink.lock().unwrap().extend_from_slice(bytes))));
+    screen.set_event_sink(Arc::new(move |event| event_sink.lock().unwrap().push(event)));
+    screen.process_replay("repeat界\r\nrepeat界\r\nabcdefghijklmnop\r\nline4\r\nline5\r\n".as_bytes());
+    screen.scroll_to_offset(2);
+    let primary = screen.primary_history().unwrap();
+    screen.process_replay(b"\x1b[?104");
+    screen.process_replay(b"9hALT\x1b[6n\x1b]52;c;aWdub3Jl\x07\x07");
+    let alt = screen.snapshot();
+    assert!(alt.input_mode.alternate_screen);
+    assert_eq!(screen.primary_history().unwrap(), primary);
+    assert_eq!(screen.snapshot(), alt);
+    assert!(replies.lock().unwrap().is_empty());
+    assert!(events.lock().unwrap().is_empty());
+    screen.process_replay(b"\x1b[?1049l");
+    assert_eq!(screen.primary_history().unwrap(), primary);
+
+    // A synchronized parser batch can contain both the history append and
+    // the transition. Capture at dispatch, and mirror inactive-grid reflow.
+    screen.process_replay(b"\x1b[?2026hmore\r\n\x1b[?1049hALT\x1b[?2026l");
+    assert!(screen.snapshot().input_mode.alternate_screen);
+    screen.resize(16, 4);
+    screen.set_scrollback(2);
+    let resized_hidden = screen.primary_history().unwrap();
+    screen.process_replay(b"\x1b[?1049l");
+    assert_eq!(screen.primary_history().unwrap(), resized_hidden);
+    assert!(replies.lock().unwrap().is_empty());
+    assert!(events.lock().unwrap().is_empty());
+}
+
+#[cfg(all(test, feature = "ghostty-vt"))]
+#[path = "headless_screen/corpus_tests.rs"]
+mod corpus_tests;
+
+#[cfg(all(test, feature = "ghostty-vt"))]
+mod ghostty_core_tests {
+    use super::*;
+
+    pub(super) fn ghostty(cols: usize, rows: usize, scrollback: usize) -> HeadlessTerminalScreen {
+        let mut screen = HeadlessTerminalScreen::new_with_backend_at(
+            cols, rows, scrollback,
+            std::env::var_os("CODUX_T21_TEST_DLL").map(std::path::PathBuf::from),
+        );
+        assert_eq!(screen.backend_kind(), VtBackendKind::Ghostty);
+        assert_eq!(screen.backend_fallback_reason(), None);
+        screen.scroll_to_bottom();
+        screen
+    }
+
+    #[test]
+    fn ghostty_interception_prompt_cap_and_native_semantics() {
+        use crate::ghostty_ffi::CoreTerminal;
+        let mut ghost = ghostty(20, 6, 1000);
+        let mut stable = HeadlessTerminalScreen::new(20, 6, 1000);
+        let path = std::env::var_os("CODUX_T21_TEST_DLL").map(std::path::PathBuf::from);
+        let mut raw = CoreTerminal::new(20, 6, 1000, path.as_deref()).unwrap();
+        // Use complete shell lifecycle markers, alternating BEL and split ST.
+        for line in 0..505 {
+            let chunks: &[&[u8]] = if line % 2 == 0 {
+                &[b"\x1b]13", b"3;A\x07$ ", b"\x1b]133;B\x07cmd\x1b]133;C\x07", b"\x1b]133;D;0\x07\r\n"]
+            } else {
+                &[b"\x1b]133;A\x1b", b"\\$ ", b"\x1b]133;B\x07cmd\x1b]133;C\x07", b"\x1b]133;D;0\x07\r\n"]
+            };
+            for chunk in chunks {
+                ghost.process_replay(chunk);
+                stable.process_replay(chunk);
+                raw.write(chunk).unwrap();
+            }
+        }
+        let stable_snapshot = stable.snapshot();
+        let ghost_snapshot = ghost.snapshot();
+        let expected: Vec<_> = (5..505).collect();
+        assert_eq!(stable_snapshot.prompt_marks, expected);
+        let native_rows = raw.semantic_prompt_rows().unwrap();
+        println!("U7: native primary prompt rows count={}, first={:?}, last={:?}; shared count={}, first={:?}, last={:?}",
+            native_rows.len(), native_rows.first(), native_rows.last(),
+            expected.len(), expected.first(), expected.last());
+        assert_eq!(native_rows, (0..505).collect::<Vec<_>>());
+        assert_ne!(native_rows, expected, "native row metadata has no Codux cap");
+        assert_eq!(ghost_snapshot.total_lines, stable_snapshot.total_lines);
+        assert_eq!(ghost_snapshot.prompt_marks, expected);
+        for screen in [&mut ghost, &mut stable] {
+            screen.scroll_to_offset(100);
+            assert_eq!(screen.snapshot().prompt_marks, expected);
+            screen.clear();
+            assert!(screen.snapshot().prompt_marks.is_empty());
+        }
+    }
+
+    #[test]
+    fn ghostty_interception_images_scrolled_anchor_and_count_budget() {
+        const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+        let mut ghost = ghostty(20, 6, 100);
+        let mut stable = HeadlessTerminalScreen::new(20, 6, 100);
+        for screen in [&mut ghost, &mut stable] {
+            screen.process(b"line\r\n".repeat(9).as_slice());
+            screen.process(b"abc");
+            let seq = format!("\x1b]1337;File=inline=1;width=2;height=2:{PNG}\x1b\\");
+            for byte in seq.as_bytes() {
+                screen.process(std::slice::from_ref(byte));
+            }
+            let snap = screen.snapshot();
+            assert_eq!(snap.images.len(), 1);
+            let image = &snap.images[0];
+            assert_eq!((image.row, image.col, image.cols, image.rows), (3, 3, 2, 2));
+            assert_eq!(image.data.as_slice(), general_purpose::STANDARD.decode(PNG).unwrap());
+            // Reject non-inline downloads; do not allocate an id or reserve rows.
+            let ignored = format!("\x1b]1337;File=inline=0:{PNG}\x07");
+            screen.process(ignored.as_bytes());
+            assert_eq!(screen.snapshot(), snap);
+            let seq = format!("\x1b]1337;File=inline=1:{PNG}\x07");
+            for _ in 0..32 {
+                screen.process(seq.as_bytes());
+            }
+            let bottom = screen.snapshot();
+            let mut retained = std::collections::BTreeSet::new();
+            for offset in 0..=bottom.total_lines - bottom.rows {
+                screen.scroll_to_offset(offset);
+                retained.extend(screen.snapshot().images.iter().map(|image| image.id));
+            }
+            assert_eq!(retained, (1..=32).collect(), "only the oldest image is evicted");
+            screen.scroll_to_bottom();
+        }
+        assert_eq!(ghost.snapshot(), stable.snapshot());
+    }
+
+    #[test]
+    fn ghostty_interception_image_byte_budget() {
+        let path = std::env::var_os("CODUX_T21_TEST_DLL").map(std::path::PathBuf::from);
+        let mut worker = TerminalScreenWorker::new(Box::new(
+            ghostty_engine::GhosttyEngine::new(20, 6, 100, None, path.as_deref()).unwrap()
+        ));
+        // Storage accounting counts decoded bytes, not the base64 representation.
+        // Use shared backing data to test exact budget boundaries without large decoding work.
+        let payload = Arc::new(vec![0; 16 * 1024 * 1024]);
+        for id in 0..5 {
+            worker.images.push(StoredInlineImage {
+                id, line: 0, col: 0, rows: 1, cols: 1, alt_screen: false, data: payload.clone(),
+            });
+            worker.enforce_image_budget();
+            assert_eq!(worker.images.len(), (id as usize + 1).min(4));
+        }
+        assert_eq!(worker.images.iter().map(|image| image.id).collect::<Vec<_>>(), vec![1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn ghostty_interception_native_image_media_disabled() {
+        use crate::ghostty_ffi::CoreTerminal;
+        let path = std::env::var_os("CODUX_T21_TEST_DLL").map(std::path::PathBuf::from);
+        let raw = CoreTerminal::new(20, 6, 100, path.as_deref()).unwrap();
+        assert_eq!(raw.external_image_media().unwrap(), (false, false, false));
+    }
+
+    #[test]
+    fn ghostty_interception_marks_ignore_viewport_offset_and_alt_history() {
+        let mut ghost = ghostty(20, 6, 100);
+        let mut stable = HeadlessTerminalScreen::new(20, 6, 100);
+        for screen in [&mut ghost, &mut stable] {
+            screen.process(b"line\r\n".repeat(10).as_slice());
+            screen.scroll_to_offset(4);
+            screen.process(b"\x1b]133;A\x07$ ");
+            assert_eq!(screen.snapshot().prompt_marks, vec![10]);
+            screen.scroll_to_bottom();
+            screen.process(b"\x1b[?1049h\x1b[3;1H\x1b]133;A\x07alt");
+            assert_eq!(screen.snapshot().prompt_marks, vec![2]);
+        }
+    }
+
+    #[test]
+    fn ghostty_core_snapshot_fields() {
+        let mut native = ghostty(20, 4, 100);
+        let mut stable = HeadlessTerminalScreen::new(20, 4, 100);
+        for text in [
+            "\x1b]2;demo\x07\x1b[1;2;3;4:3;58;2;255;0;10;31;48;5;4mcurly\x1b[0m",
+            "\x1b[4:2mD\x1b[4:4mO\x1b[4:5;58;5;9mA\x1b[0m",
+            "\x1b]8;;https://example.com/a&b\x1b\\第e\u{301}\x1b]8;;\x1b\\",
+            "\r\n012345678901234567890123\x1b[?1;2004;1004;1002;1006h\x1b[>15u\x1b[6 q",
+            "\x1b[?25l",
+        ] {
+            for screen in [&mut native, &mut stable] { screen.process(text.as_bytes()); }
+            assert_eq!(native.snapshot(), stable.snapshot(), "after {text:?}");
+        }
+    }
+
+    #[test]
+    fn ghostty_core_clear_resets_partial_parser() {
+        let mut native = ghostty(20, 4, 100);
+        let mut stable = HeadlessTerminalScreen::new(20, 4, 100);
+        for screen in [&mut native, &mut stable] {
+            screen.process(b"old\x1b]2;unfinished");
+            screen.clear();
+            screen.process(b"ready");
+        }
+        assert_eq!(native.snapshot(), stable.snapshot());
+    }
+
+    #[test]
+    fn ghostty_core_capped_history_and_zero_limit() {
+        let mut native = ghostty(80, 4, 500);
+        let mut stable = HeadlessTerminalScreen::new(80, 4, 500);
+        for screen in [&mut native, &mut stable] {
+            for row in 0..600 {
+                screen.process(format!("line-{row:04}\r\n").as_bytes());
+            }
+            screen.scroll_to_offset(500);
+        }
+        let retained = native.snapshot();
+        assert_eq!(retained.display_offset, 24, "fixed 1.0.2 sub-page eviction fixture");
+        assert_eq!(retained.total_lines, 4 + retained.display_offset);
+        assert_eq!(stable.snapshot().total_lines, 504);
+        assert_eq!(stable.snapshot().display_offset, 500);
+        // Native retention is page-granular, not an exact ring of 500 rows.
+        // Compare the same retained tail, then independently check the cap.
+        stable.scroll_to_offset(retained.display_offset);
+        let expected = stable.snapshot();
+        assert_eq!(retained.cells, expected.cells);
+        assert_eq!(retained.data, expected.data);
+        assert_eq!(retained.wrapped_rows, expected.wrapped_rows);
+        assert_eq!(retained.cursor, expected.cursor);
+        for screen in [&mut native, &mut stable] {
+            screen.set_scrollback(0);
+            screen.scroll_to_offset(500);
+        }
+        assert_eq!(native.snapshot(), stable.snapshot());
+        for screen in [&mut native, &mut stable] {
+            screen.set_scrollback(500);
+            screen.process(b"new\r\n");
+            screen.scroll_to_offset(500);
+        }
+        assert_eq!(native.snapshot(), stable.snapshot());
+    }
+
+    #[test]
+    fn ghostty_core_cursor_and_mode_transitions() {
+        let mut native = ghostty(20, 4, 100);
+        let mut stable = HeadlessTerminalScreen::new(20, 4, 100);
+        for text in [
+            "\x1b[1;7;8;9mX\x1b[0m\x1b[48;2;1;2;3m\x1b[2K\x1b[0m",
+            "第\x1b[1;3H\x1b[2 q",
+            "\x1b[4 q",
+            "\x1b[6 q",
+            "\x1b[?1000;1005h",
+            "\x1b[?1000;1005l\x1b[?1003;1006h",
+            "\x1b[?1003;1006;1007l\x1b[>31u",
+            "\x1b[<u\x1b[?25l",
+            "\x1b[?25h\x1b[?1007h",
+        ] {
+            for screen in [&mut native, &mut stable] { screen.process(text.as_bytes()); }
+            assert_eq!(native.snapshot_request(false).snapshot(), stable.snapshot_request(false).snapshot(), "after {text:?}");
+        }
+    }
+
+    #[test]
+    fn ghostty_core_feed_resize_and_scroll() {
+        let mut native = ghostty(20, 4, 100);
+        let mut stable = HeadlessTerminalScreen::new(20, 4, 100);
+        let mut bytes = vec![b'x'; PROCESS_CHUNK_BYTES - 1];
+        bytes.extend_from_slice("第\x1b[2J\x1b[Hready".as_bytes());
+        for screen in [&mut native, &mut stable] {
+            screen.process(&bytes);
+            screen.resize(25, 5);
+            screen.process(b"\x1b[?1049h\x1b[Halternate");
+            screen.resize(30, 6);
+            screen.resize(25, 5);
+        }
+        let a = native.snapshot();
+        let b = stable.snapshot();
+        assert_eq!(a, b);
+        let mut native = ghostty(20, 4, 100);
+        let mut stable = HeadlessTerminalScreen::new(20, 4, 100);
+        for screen in [&mut native, &mut stable] {
+            screen.process(b"one\r\ntwo\r\nthree\r\nfour\r\nfive\r\nsix");
+            screen.scroll_to_offset(2);
+        }
+        assert_eq!(native.snapshot(), stable.snapshot());
+    }
+}
+
+#[cfg(all(test, feature = "ghostty-vt"))]
+mod ghostty_responder_tests {
+    use super::*;
+
+    pub(super) fn ghostty(
+        cols: usize,
+        rows: usize,
+        scrollback: usize,
+        responder: Option<TerminalPtyResponder>,
+    ) -> HeadlessTerminalScreen {
+        let screen = HeadlessTerminalScreen::new_with_backend_path(
+            VtBackendKind::Ghostty,
+            cols,
+            rows,
+            scrollback,
+            responder,
+            std::env::var_os("CODUX_T21_TEST_DLL").map(std::path::PathBuf::from),
+        );
+        assert_eq!(screen.backend_kind(), VtBackendKind::Ghostty);
+        assert_eq!(screen.backend_fallback_reason(), None);
+        screen
+    }
+
+    fn response(
+        make: impl Fn(usize, usize, usize, Option<TerminalPtyResponder>) -> HeadlessTerminalScreen,
+        chunks: &[&[u8]],
+    ) -> Vec<u8> {
+        let replies = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let captured = replies.clone();
+        let mut screen = make(
+            20,
+            4,
+            100,
+            Some(Arc::new(move |bytes| {
+                captured.lock().unwrap().extend_from_slice(bytes)
+            })),
+        );
+        for chunk in chunks {
+            screen.process(chunk);
+        }
+        let _ = screen.snapshot();
+        let result = replies.lock().unwrap().clone();
+        result
+    }
+
+    #[test]
+    fn ghostty_responder_exact_query_matrix() {
+        let cases: &[(&str, &[&[u8]])] = &[
+            ("DSR", &[b"\x1b[5n"]),
+            ("CPR", &[b"hi\x1b[", b"6n"]),
+            ("DECRQM", &[b"\x1b[?2004$p\x1b[?2004h\x1b[?2004$p\x1b[?9999$p\x1b[?2026$p\x1b[4$p"]),
+            ("CPR origin", &[b"\x1b[2;4r\x1b[?6h\x1b[2;4H\x1b[6n"]),
+            ("DECRQM supported/default", &[b"\x1b[?1$p\x1b[?3$p\x1b[?6$p\x1b[?7$p\x1b[?12$p\x1b[?25$p\x1b[?1000$p\x1b[?1002$p\x1b[?1003$p\x1b[?1004$p\x1b[?1005$p\x1b[?1006$p\x1b[?1007$p\x1b[?1042$p\x1b[?1049$p\x1b[?2004$p\x1b[?2026$p\x1b[20$p\x1b[?47$p\x1b[?69$p\x1b[2$p"]),
+            ("DECRQM urgency toggles", &[b"\x1b[?1042$p\x1b[?1042l\x1b[?1042$p\x1b[?1042h\x1b[?1042$p"]),
+            ("CPR multiple / private", &[b"\x1b[6nhello\x1b[6n\x1b[?6n\r\n\x1b[6n"]),
+            ("XTWINOPS geometry", &[b"\x1b[14t\x1b[18t\x1b[16t\x1b[19t"]),
+            ("DA", &[b"\x1b[c\x1b[>c\x1b[=c"]),
+            ("kitty", &[b"\x1b[?u\x1b[>3u\x1b[?u\x1b[<u\x1b[?u"]),
+            ("XTVERSION", &[b"\x1b[>q"]),
+            ("OSC10/11", &[b"\x1b]10;?\x07\x1b]11;?\x1b\\", b"\x1b]10;rgb:12/34/56\x07\x1b]11;rgb:ab/cd/ef\x07\x1b]10;?\x07\x1b]11;?\x1b\\"]),
+            ("OSC4", &[b"\x1b]4;2;?\x07", b"\x1b]4;2;rgb:12/34/56\x07\x1b]4;2;?\x07", b"\x1b]104;2\x07\x1b]4;2;?\x1b\\"]),
+            ("OSC deferred colors", &[b"\x1b]4;2;?\x07\x1b[5n\x1b]4;2;rgb:12/34/56\x07\x1b]10;?\x1b\\\x1b]10;rgb:ab/cd/ef\x07\x1b[6n", b"\x1b]4;2;?\x07\x1b]104;2\x07"]),
+            ("OSC multi colors", &[b"\x1b]4;1;rgb:11/22/33;2;rgb:44/55/66\x07", b"\x1b]4;1;?;2;?\x1b\\"]),
+            ("clipboard read / title report", &[b"\x1b]2;demo\x07\x1b]52;c;?\x07\x1b[21t"]),
+        ];
+        let mut failures = Vec::new();
+        for (name, chunks) in cases {
+            let expected = response(HeadlessTerminalScreen::new_with_responder, chunks);
+            let actual = response(ghostty, chunks);
+            eprintln!(
+                "{name}: stable={:?}, ghostty={:?}",
+                String::from_utf8_lossy(&expected),
+                String::from_utf8_lossy(&actual)
+            );
+            if actual != expected {
+                failures.push(name);
+            }
+        }
+        assert!(failures.is_empty(), "query mismatches: {failures:?}");
+    }
+
+    #[test]
+    fn ghostty_responder_replay_sync_does_not_escape_on_live_end() {
+        let replies = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let out = replies.clone();
+        let mut screen = ghostty(
+            20,
+            4,
+            100,
+            Some(Arc::new(move |bytes| {
+                out.lock().unwrap().extend_from_slice(bytes)
+            })),
+        );
+        screen.set_query_colors(Some(TerminalQueryColors {
+            foreground: (1, 2, 3),
+            background: (4, 5, 6),
+        }));
+        screen.process_replay(b"\x1b[?2026h\x1b]10;?\x07");
+        let _ = screen.snapshot();
+        assert!(replies.lock().unwrap().is_empty());
+        screen.process(b"\x1b[?2026l\x1b[5n");
+        let _ = screen.snapshot();
+        assert_eq!(*replies.lock().unwrap(), b"\x1b[0n");
+    }
+
+    #[test]
+    fn ghostty_responder_many_queries_complete_worker_barrier() {
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let out = count.clone();
+            let mut screen = ghostty(
+                20,
+                4,
+                100,
+                Some(Arc::new(move |bytes| {
+                    assert_eq!(bytes, b"\x1b[0n");
+                    out.fetch_add(1, Ordering::Relaxed);
+                })),
+            );
+            let stream = b"\x1b[5n".repeat(20_000);
+            screen.process_replay(&stream);
+            screen.process(&stream);
+            let _ = screen.snapshot();
+            done_tx.send(count.load(Ordering::Relaxed)).unwrap();
+        });
+        assert_eq!(
+            done_rx
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .unwrap(),
+            20_000
+        );
+    }
+    #[test]
+    fn ghostty_responder_clipboard_policy_preserves_text_events() {
+        fn collect(
+            make: impl Fn(usize, usize, usize, Option<TerminalPtyResponder>) -> HeadlessTerminalScreen,
+        ) -> Vec<TerminalScreenEvent> {
+            let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let sink = events.clone();
+            let mut screen = make(20, 4, 100, None);
+            screen.set_event_sink(Arc::new(move |event| sink.lock().unwrap().push(event)));
+            screen.process(b"\x1b]52;c;aGVsbG8=\x07\x1b]52;p;d29ybGQ=\x1b\\\x1b]52;s;dGV4dA==\x07\x1b]52;c;\x07\x1b]52;c;?\x07\x07");
+            let _ = screen.snapshot();
+            let result = events.lock().unwrap().clone();
+            result
+        }
+        let stable = collect(HeadlessTerminalScreen::new_with_responder);
+        let native = collect(ghostty);
+        assert_eq!(native, stable);
+    }
+
+    #[test]
+    fn ghostty_responder_color_configuration_reset_and_clear() {
+        fn collect(
+            make: impl Fn(usize, usize, usize, Option<TerminalPtyResponder>) -> HeadlessTerminalScreen,
+        ) -> Vec<u8> {
+            let replies = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let out = replies.clone();
+            let mut screen = make(
+                20,
+                4,
+                100,
+                Some(Arc::new(move |bytes| {
+                    out.lock().unwrap().extend_from_slice(bytes)
+                })),
+            );
+            screen.set_query_colors(Some(TerminalQueryColors {
+                foreground: (1, 2, 3),
+                background: (4, 5, 6),
+            }));
+            screen.process(b"\x1b]10;rgb:12/34/56\x07\x1b]4;2;rgb:11/22/33\x07");
+            screen.clear();
+            screen.process(b"\x1b]10;?\x07\x1b]11;?\x07\x1b]4;2;?\x07");
+            screen.set_query_colors(None);
+            screen.process(b"\x1b]10;?\x07\x1b]11;?\x07");
+            let _ = screen.snapshot();
+            let result = replies.lock().unwrap().clone();
+            result
+        }
+        assert_eq!(
+            collect(ghostty),
+            collect(HeadlessTerminalScreen::new_with_responder)
+        );
+    }
+    #[test]
+    fn ghostty_responder_internal_clear_does_not_defer_events_to_live() {
+        let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let captured = events.clone();
+        let mut screen = ghostty(20, 4, 100, None);
+        screen.set_event_sink(Arc::new(move |event| captured.lock().unwrap().push(event)));
+        screen.process_replay(b"\x1b]52;c;aGVsbG8=");
+        screen.clear_keep_prompt();
+        screen.process(b"live");
+        let _ = screen.snapshot();
+        assert!(events.lock().unwrap().is_empty());
+    }
+    #[test]
+    fn ghostty_responder_replay_and_split_events() {
+        let replies = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let out = replies.clone();
+        let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = events.clone();
+        let mut screen = ghostty(
+            20,
+            4,
+            100,
+            Some(Arc::new(move |bytes| {
+                out.lock().unwrap().extend_from_slice(bytes)
+            })),
+        );
+        screen.set_event_sink(Arc::new(move |event| sink.lock().unwrap().push(event)));
+        screen.process_replay(b"\x1b[5n\x1b[c\x1b[?u\x1b]52;c;aGVsbG8=\x07\x07");
+        screen.process(b"\x1b]52;c;aGVs");
+        screen.process(b"bG8=\x1b\\\x1b]52;c;?\x07\x07\x1b[5n");
+        let _ = screen.snapshot();
+        assert_eq!(
+            *events.lock().unwrap(),
+            vec![
+                TerminalScreenEvent::ClipboardStore("hello".into()),
+                TerminalScreenEvent::Bell
+            ]
+        );
+        assert_eq!(*replies.lock().unwrap(), b"\x1b[0n");
     }
 }

@@ -1,8 +1,51 @@
 use crate::terminal_pty::TerminalPtyConfig;
 use codux_terminal_core::TerminalEvent;
 use serde_json::Value;
+pub use codux_protocol::TerminalHistoryProof;
 
 pub type RuntimeTerminalOutputForwarder = Box<dyn Fn(Vec<u8>) + Send + Sync>;
+/// An explicitly requested, completely assembled authority snapshot.
+pub struct RuntimeTerminalBaseline {
+    pub history_proof: Option<TerminalHistoryProof>,
+    pub screen_data: String,
+    pub wrapped_rows: Vec<bool>,
+    pub buffer_end: usize,
+    pub has_previous: bool,
+}
+
+/// In-process acceptance gate. Cancellation and application share one lock,
+/// so an expired transaction cannot mutate the screen later.
+#[derive(Default)]
+pub struct RuntimeTerminalRecoveryAck {
+    state: std::sync::Mutex<Option<Result<(), String>>>,
+}
+
+impl RuntimeTerminalRecoveryAck {
+    pub fn apply(&self, apply: impl FnOnce() -> Result<(), String>) -> Option<Result<(), String>> {
+        let mut state = self.state.lock().unwrap();
+        if state.is_some() { return None; }
+        let result = apply();
+        *state = Some(result.clone());
+        Some(result)
+    }
+
+    pub(crate) fn result(&self) -> Option<Result<(), String>> {
+        self.state.lock().unwrap().clone()
+    }
+
+    pub(crate) fn cancel(&self) {
+        let mut state = self.state.lock().unwrap();
+        if state.is_none() { *state = Some(Err("Hosted recovery expired".into())); }
+    }
+}
+
+pub struct RuntimeTerminalOutput {
+    pub bytes: Vec<u8>,
+    pub replay: bool,
+    pub baseline: Option<Result<RuntimeTerminalBaseline, String>>,
+    pub recovery_ack: Option<std::sync::Arc<RuntimeTerminalRecoveryAck>>,
+}
+pub type RuntimeTerminalFrameForwarder = Box<dyn Fn(RuntimeTerminalOutput) + Send + Sync>;
 pub type RuntimeTerminalEventForwarder = Box<dyn Fn(TerminalEvent) + Send + Sync>;
 
 pub trait RuntimeTerminalController: Send + Sync {
@@ -13,6 +56,14 @@ pub trait RuntimeTerminalController: Send + Sync {
     fn close_terminal(&self, session_id: &str) -> Result<(), String>;
     fn close_terminal_fire(&self, session_id: &str) -> bool;
     fn register_terminal_output(&self, session_id: &str, forwarder: RuntimeTerminalOutputForwarder);
+    fn register_terminal_frames(&self, session_id: &str, forwarder: RuntimeTerminalFrameForwarder) {
+        self.register_terminal_output(session_id, Box::new(move |bytes| {
+            forwarder(RuntimeTerminalOutput { bytes, replay: false, baseline: None, recovery_ack: None });
+        }));
+    }
+    fn register_terminal_recovery(&self, session_id: &str, forwarder: RuntimeTerminalFrameForwarder) {
+        self.register_terminal_frames(session_id, forwarder);
+    }
     fn unregister_terminal_output(&self, session_id: &str);
     fn register_terminal_events(
         &self,
@@ -63,4 +114,12 @@ impl RuntimeTerminalController for crate::remote::RemoteController {
     fn unregister_terminal_output(&self, session_id: &str) {
         crate::remote::RemoteController::unregister_terminal_output(self, session_id);
     }
+
+    fn register_terminal_frames(&self, session_id: &str, forwarder: RuntimeTerminalFrameForwarder) {
+        crate::remote::RemoteController::register_terminal_frames(self, session_id, forwarder);
+    }
+    fn register_terminal_recovery(&self, session_id: &str, forwarder: RuntimeTerminalFrameForwarder) {
+        crate::remote::RemoteController::register_terminal_recovery(self, session_id, forwarder);
+    }
+
 }

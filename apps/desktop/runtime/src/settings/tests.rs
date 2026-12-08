@@ -125,6 +125,120 @@ mod tests {
     };
 
     #[test]
+    fn terminal_vt_backend_defaults_to_alacritty() {
+        assert_eq!(SettingsSummary::default().terminal_vt_backend, "alacritty");
+        assert_eq!(AppSettings::default().terminal_vt_backend, "alacritty");
+        let settings: AppSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(settings.terminal_vt_backend, "alacritty");
+        assert_eq!(summary_from_raw(&Map::new()).terminal_vt_backend, "alacritty");
+    }
+
+    #[test]
+    fn terminal_vt_backend_normalizes_both_read_paths() {
+        for (value, expected) in [
+            (serde_json::json!("alacritty"), "alacritty"),
+            (serde_json::json!("  ALACRITTY\t"), "alacritty"),
+            (serde_json::json!("ghostty"), "ghostty"),
+            (serde_json::json!(" \tGhOsTtY\n"), "ghostty"),
+            (serde_json::json!("unknown"), "alacritty"),
+            (serde_json::json!(""), "alacritty"),
+            (serde_json::json!(" \t\n"), "alacritty"),
+            (serde_json::json!("ghostty!"), "alacritty"),
+            (serde_json::json!(null), "alacritty"),
+            (serde_json::json!(42), "alacritty"),
+            (serde_json::json!(true), "alacritty"),
+            (serde_json::json!(["ghostty"]), "alacritty"),
+            (serde_json::json!({"backend": "ghostty"}), "alacritty"),
+        ] {
+            let support_dir = temp_dir("settings-vt-backend-normalization");
+            let path = support_dir.join("settings.json");
+            let raw = serde_json::json!({"language": "ja", "terminalVtBackend": value});
+            let original = format!("{}\n", serde_json::to_string_pretty(&raw).unwrap());
+            fs::write(&path, &original).unwrap();
+            let service = SettingsService::new(support_dir.clone());
+            let store = AppSettingsStore::from_settings_file(path.clone());
+            assert_eq!(service.summary().terminal_vt_backend, expected, "{value}");
+            assert_eq!(store.snapshot().terminal_vt_backend, expected, "{value}");
+            assert_eq!(
+                store.reload_snapshot().terminal_vt_backend,
+                expected,
+                "{value}"
+            );
+            assert_eq!(service.summary().language, "ja");
+            assert_eq!(store.snapshot().language, "ja", "{value}");
+            assert_eq!(ConfigStore::for_file(path.clone()).revision(), 0);
+            assert_eq!(fs::read_to_string(&path).unwrap(), original);
+            fs::remove_dir_all(support_dir).ok();
+        }
+    }
+
+    #[test]
+    fn terminal_vt_backend_legacy_config_load_does_not_write_back() {
+        for original in ["{\n  \"language\": \"ja\"\n}\n", "{}\n"] {
+            let support_dir = temp_dir("settings-vt-backend-legacy");
+            let path = support_dir.join("settings.json");
+            fs::write(&path, original).unwrap();
+            let service = SettingsService::new(support_dir.clone());
+            let store = AppSettingsStore::from_settings_file(path.clone());
+            assert_eq!(service.summary().terminal_vt_backend, "alacritty");
+            assert_eq!(store.snapshot().terminal_vt_backend, "alacritty");
+            assert_eq!(store.reload_snapshot().terminal_vt_backend, "alacritty");
+            assert_eq!(ConfigStore::for_file(path.clone()).revision(), 0);
+            assert_eq!(fs::read_to_string(&path).unwrap(), original);
+            fs::remove_dir_all(support_dir).ok();
+        }
+    }
+
+    #[test]
+    fn terminal_vt_backend_setter_persists_normalized_preference() {
+        let support_dir = temp_dir("settings-vt-backend-persistence");
+        let path = support_dir.join("settings.json");
+        fs::write(&path, r#"{"futureSetting":"keep-me","language":"ja"}"#).unwrap();
+        let service = SettingsService::new(support_dir.clone());
+        let store = AppSettingsStore::from_settings_file(path.clone());
+
+        for (input, expected) in [
+            ("  GhOsTtY\t", "ghostty"),
+            (" ALACRITTY ", "alacritty"),
+            ("ghostty", "ghostty"),
+            ("unknown", "alacritty"),
+            (" \t", "alacritty"),
+        ] {
+            let summary = service.set_terminal_vt_backend(input).unwrap();
+            assert_eq!(summary.terminal_vt_backend, expected);
+            assert_eq!(
+                serde_json::to_value(summary).unwrap()["terminalVtBackend"],
+                expected
+            );
+            crate::config::flush_all_config_writes();
+            let raw: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            assert_eq!(raw["terminalVtBackend"], expected);
+            assert_eq!(raw["futureSetting"], "keep-me");
+            assert_eq!(raw["language"], "ja");
+            let persisted: AppSettings = serde_json::from_value(raw).unwrap();
+            assert_eq!(persisted.terminal_vt_backend, expected);
+            assert_eq!(
+                SettingsService::new(support_dir.clone())
+                    .summary()
+                    .terminal_vt_backend,
+                expected
+            );
+            assert_eq!(store.reload_snapshot().terminal_vt_backend, expected);
+        }
+
+        let updated = store
+            .update(|settings| settings.terminal_vt_backend = " GHOSTTY ".to_string())
+            .unwrap();
+        assert_eq!(updated.terminal_vt_backend, "ghostty");
+        crate::config::flush_all_config_writes();
+        let raw: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(raw["terminalVtBackend"], "ghostty");
+        assert_eq!(raw["futureSetting"], "keep-me");
+        assert_eq!(service.summary().terminal_vt_backend, "ghostty");
+        fs::remove_dir_all(support_dir).ok();
+    }
+
+    #[test]
     fn defaults_terminal_scrollback_to_2000_lines() {
         let support_dir = temp_dir("settings-default-scrollback");
         let summary = SettingsService::new(support_dir).summary();

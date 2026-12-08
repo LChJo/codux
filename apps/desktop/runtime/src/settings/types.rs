@@ -18,6 +18,7 @@ pub struct SettingsSummary {
     pub terminal_paste_images_as_paths: bool,
     /// Absolute path of the preferred terminal shell; empty = platform default.
     pub terminal_shell: String,
+    pub terminal_vt_backend: String,
     pub file_open_default: String,
     pub git_refresh: String,
     pub ai_refresh: String,

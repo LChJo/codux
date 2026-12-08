@@ -9,7 +9,7 @@ Platform-neutral terminal model and traits.
 - Remote PTY session cache semantics.
 - Remote runtime project/terminal selection model and action planning.
 - Baseline restore, retained live output, sequence handling, and cache trimming.
-- `libghostty-vt` backed headless screen read model for controller-side rendering.
+- Headless screen read model for controller-side rendering (Alacritty by default; experimental Ghostty backend behind the `ghostty-vt` feature).
 - Viewport ownership DTOs.
 
 ## Does Not Own

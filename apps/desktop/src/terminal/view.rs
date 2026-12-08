@@ -299,6 +299,50 @@ impl TerminalView {
         self.focus_handle.is_focused(window)
     }
 
+    pub(crate) fn vt_backend_report(
+        &self,
+        cx: &App,
+    ) -> (codux_terminal_core::VtBackendKind, Option<String>) {
+        let screen = self.model.read(cx).handle.screen.lock();
+        (screen.backend_kind(), screen.backend_fallback_reason())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn screen_snapshot_for_test(&self, cx: &App) -> codux_terminal_core::TerminalScreenSnapshot {
+        self.model.read(cx).handle.screen.lock().snapshot()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn screen_at_offset_for_test(&self, offset: usize, cx: &App) -> codux_terminal_core::TerminalScreenSnapshot {
+        self.model.read(cx).handle.screen.lock().snapshot_at_offset_request(offset).snapshot()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn scroll_to_offset_for_test(&self, offset: usize, cx: &App) {
+        self.model.read(cx).handle.screen.lock().scroll_to_offset(offset);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn screen_identity_for_test(&self, cx: &App) -> usize {
+        Arc::as_ptr(&self.model.read(cx).handle.screen) as usize
+    }
+
+    #[cfg(all(test, feature = "smoke-loopback"))]
+    pub(crate) fn truncate_next_recovery_for_test(&self, cx: &mut App) {
+        self.model.update(cx, |model, _| model.truncate_next_recovery_for_test = true);
+    }
+
+    #[cfg(all(test, feature = "smoke-loopback"))]
+    pub(crate) fn primary_history_for_test(&self, cx: &App) -> Option<(usize, Vec<(String, bool)>)> {
+        self.model.read(cx).handle.screen.lock().primary_history()
+    }
+
+    #[cfg(all(test, feature = "smoke-loopback"))]
+    pub(crate) fn recovery_failure_for_test(&self, cx: &App) -> Option<String> {
+        let model = self.model.read(cx);
+        if model.hosted_recovery_failed { model.osc_title() } else { None }
+    }
+
     pub fn config(&self) -> &TerminalConfig {
         &self.config
     }
@@ -310,7 +354,9 @@ impl TerminalView {
             .update(cx, |manager, cx| manager.set_render_visible(visible, cx));
     }
 
-    pub fn update_config(&mut self, config: TerminalConfig, cx: &mut Context<Self>) {
+    pub fn update_config(&mut self, mut config: TerminalConfig, cx: &mut Context<Self>) {
+        // Backend preference belongs to the screen creation, not a live config refresh.
+        config.vt_backend = self.config.vt_backend;
         self.renderer.font_family = config.font_family.clone();
         self.renderer.font_size = config.font_size;
         self.renderer.line_height_multiplier = config.line_height_multiplier;
@@ -1371,12 +1417,31 @@ impl TerminalView {
 
 struct TerminalViewInput<W> {
     stdin_writer: W,
-    bytes_rx: flume::Receiver<Vec<u8>>,
+    bytes_rx: TerminalOutputReceiver,
     session_event_rx: flume::Receiver<TerminalUiEvent>,
     session_event_wake_rx: flume::Receiver<()>,
     session: TerminalSessionBinding,
     config: TerminalConfig,
     restored_output: Option<TerminalOutputSnapshot>,
+}
+
+enum TerminalOutputReceiver {
+    Local(flume::Receiver<Vec<u8>>),
+    Framed(flume::Receiver<RuntimeTerminalOutput>),
+}
+
+impl TerminalOutputReceiver {
+    async fn recv(&self) -> Result<RuntimeTerminalOutput, flume::RecvError> {
+        match self {
+            Self::Local(rx) => rx.recv_async().await.map(|bytes| RuntimeTerminalOutput {
+                bytes,
+                replay: false,
+                baseline: None,
+                recovery_ack: None,
+            }),
+            Self::Framed(rx) => rx.recv_async().await,
+        }
+    }
 }
 
 fn should_send_alternate_scroll(mode: TerminalInputMode, shift_pressed: bool) -> bool {

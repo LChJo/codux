@@ -394,6 +394,8 @@ impl RemoteHostRuntime {
         let state_generation = generation;
         let transport = RemoteTransportFactory::connect_host(
             &settings,
+            #[cfg(feature = "smoke-loopback")]
+            self.smoke_loopback,
             Arc::new(move |device_id, data| {
                 if let Some(runtime) = weak_for_message.upgrade() {
                     runtime.enqueue_transport_message(generation, device_id, data);

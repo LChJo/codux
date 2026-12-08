@@ -2,6 +2,7 @@ fn main() {
     #[cfg(windows)]
     embed_app_icon();
     deploy_windows_conpty();
+    deploy_windows_ghostty();
 }
 
 #[cfg(windows)]
@@ -67,6 +68,32 @@ fn deploy_windows_conpty() {
         for dir in [profile_dir, deps_dir.as_path()] {
             deploy_conpty_file(&source, &dir.join(file_name));
         }
+    }
+}
+
+/// Deploy only for an explicit desktop Ghostty feature build.
+fn deploy_windows_ghostty() {
+    const SOURCE: &str = "resources/ghostty/x64/ghostty-vt.dll";
+    println!("cargo:rerun-if-changed={SOURCE}");
+    if std::env::var_os("CARGO_FEATURE_GHOSTTY_VT").is_none()
+        || std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows")
+        || std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() != Ok("x86_64")
+    {
+        return;
+    }
+
+    let source = std::path::PathBuf::from(
+        std::env::var_os("CARGO_MANIFEST_DIR").expect("Cargo did not provide CARGO_MANIFEST_DIR"),
+    ).join(SOURCE);
+    assert!(source.is_file(), "vendored Ghostty DLL missing: {}", source.display());
+    let out_dir = std::path::PathBuf::from(
+        std::env::var_os("OUT_DIR").expect("Cargo did not provide OUT_DIR"),
+    );
+    let profile_dir = out_dir.ancestors().nth(3).expect("unexpected Cargo OUT_DIR layout");
+    let deps_dir = profile_dir.join("deps");
+    std::fs::create_dir_all(&deps_dir).expect("failed to create deps dir");
+    for dir in [profile_dir, deps_dir.as_path()] {
+        deploy_conpty_file(&source, &dir.join("ghostty-vt.dll"));
     }
 }
 

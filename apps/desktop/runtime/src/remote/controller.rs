@@ -29,7 +29,7 @@ use codux_remote_transport::{
     RemoteTransportStateHandler, WebTunnelIoStream, WebTunnelTcpConnectRequest,
 };
 use serde_json::{Value, json};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
@@ -37,6 +37,7 @@ use std::time::{Duration, Instant};
 
 use super::controller_store::{SavedRemoteHost, SavedRemoteTransport};
 use super::transport_factory::RemoteTransportFactory;
+use crate::runtime_terminal::{RuntimeTerminalBaseline, RuntimeTerminalFrameForwarder, RuntimeTerminalOutput, RuntimeTerminalRecoveryAck};
 
 const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 const CONTROLLER_EVENT_LIMIT: usize = 1024;
@@ -211,10 +212,262 @@ struct ControllerInner {
     terminal_sink: Mutex<Option<TerminalSink>>,
     // Per-session byte forwarders for terminal.output — the desktop terminal UI
     // registers one per remote session and the model parses the bytes itself.
-    terminal_outputs: Mutex<HashMap<String, TerminalOutputForwarder>>,
+    terminal_outputs: Mutex<HashMap<String, RuntimeTerminalFrameForwarder>>,
+    terminal_recoveries: Mutex<HashMap<String, TerminalRecovery>>,
+}
+
+// A tail snapshot has an atomic raw character watermark, whereas its ANSI
+// replay stream may be compact. Only live data is trimmed using the watermark.
+struct TerminalRecovery {
+    generation: String,
+    wake: Arc<tokio::sync::Notify>,
+    ack: Option<Arc<RuntimeTerminalRecoveryAck>>,
+    request_id: Option<String>,
+    assembler: codux_terminal_core::TerminalBufferAssembler,
+    held: BTreeMap<u64, Value>,
+    end: Option<usize>,
+    sequence: u64,
+    failed: bool,
+    committed: bool,
+    history_proof: Option<codux_protocol::TerminalHistoryProof>,
+    snapshot_id: Option<String>,
+    chunks: BTreeMap<u64, Value>,
+    chunk_chars: usize,
+}
+
+impl TerminalRecovery {
+    fn new(request_id: &str) -> Self {
+        Self {
+            generation: request_id.to_owned(),
+            wake: Arc::new(tokio::sync::Notify::new()),
+            ack: None,
+            request_id: Some(request_id.to_owned()),
+            assembler: codux_terminal_core::TerminalBufferAssembler::new(REMOTE_TERMINAL_BUFFER_MAX_CHARS),
+            held: BTreeMap::new(),
+            end: None,
+            sequence: 0,
+            failed: false,
+            committed: false,
+            history_proof: None,
+            snapshot_id: None,
+            chunks: BTreeMap::new(),
+            chunk_chars: 0,
+        }
+    }
+
+    fn fail(&mut self, message: &str, forward: &RuntimeTerminalFrameForwarder) {
+        if let Some(ack) = self.ack.take() { ack.cancel(); }
+        self.request_id = None;
+        self.failed = true;
+        self.held.clear();
+        self.assembler.reset();
+        self.chunks.clear();
+        self.wake.notify_one();
+        forward(RuntimeTerminalOutput {
+            bytes: Vec::new(), replay: true, baseline: Some(Err(message.to_owned())), recovery_ack: None,
+        });
+    }
+
+    fn live(&mut self, payload: Value, forward: &RuntimeTerminalFrameForwarder) {
+        if payload["data"].as_str().unwrap_or_default().is_empty() { return; }
+        if self.request_id.is_some() {
+            let Some(sequence) = payload["outputSeq"].as_u64() else {
+                self.fail("Hosted recovery live frame lacks sequence", forward);
+                return;
+            };
+            if self.held.get(&sequence).is_some_and(|old| old != &payload) {
+                self.fail("Hosted recovery conflicting live sequence", forward);
+            } else if self.held.len() >= 512 && !self.held.contains_key(&sequence) {
+                self.fail("Hosted recovery live queue exceeded its limit", forward);
+            } else {
+                self.held.entry(sequence).or_insert(payload);
+            }
+            return;
+        }
+        match self.trim_live(&payload) {
+            Ok(Some(frame)) => forward(frame),
+            Ok(None) => {},
+            Err(error) => self.fail(error, forward),
+        }
+    }
+
+    fn trim_live(&mut self, payload: &Value) -> Result<Option<RuntimeTerminalOutput>, &'static str> {
+        Self::trim_live_interval(&mut self.end, &mut self.sequence, payload)
+    }
+
+    fn trim_live_interval(
+        previous_end: &mut Option<usize>, previous_sequence: &mut u64, payload: &Value,
+    ) -> Result<Option<RuntimeTerminalOutput>, &'static str> {
+        let data = payload["data"].as_str().unwrap_or_default();
+        if data.is_empty() { return Ok(None); }
+        let (Some(sequence), Some(end)) = (payload["outputSeq"].as_u64(), payload["bufferEnd"].as_u64().and_then(|n| usize::try_from(n).ok())) else {
+            return Err("Hosted recovery live frame lacks watermark or sequence");
+        };
+        let Some(previous) = *previous_end else { return Ok(None); };
+        if end <= previous { return Ok(None); }
+        if sequence <= *previous_sequence {
+            return Err("Hosted recovery live watermark advanced with an expired sequence");
+        }
+        let chars = data.chars().count();
+        let Some(start) = end.checked_sub(chars) else {
+            return Err("Hosted recovery invalid live interval");
+        };
+        if start > previous {
+            return Err("Hosted recovery live interval has a gap");
+        }
+        let covered = previous.saturating_sub(start).min(chars);
+        let index = data.char_indices().nth(covered).map(|(i, _)| i).unwrap_or(data.len());
+        *previous_end = Some(end);
+        *previous_sequence = sequence;
+        Ok(Some(RuntimeTerminalOutput { bytes: data.as_bytes()[index..].to_vec(), replay: false, baseline: None, recovery_ack: None }))
+    }
+
+    fn accept(&mut self, session_id: &str, payload: Value, forward: &RuntimeTerminalFrameForwarder) {
+        self.poll_ack(forward);
+        if self.failed { return; }
+        if payload["buffer"].as_bool() != Some(true) {
+            self.live(payload, forward);
+            return;
+        }
+        if self.ack.is_some() { return; }
+        let Some(request_id) = self.request_id.as_deref() else { return; };
+        if payload["requestId"].as_str() != Some(request_id) || payload["tail"].as_bool() != Some(true) {
+            return;
+        }
+        if payload["baselineFailed"].as_bool() == Some(true) {
+            self.fail(payload["baselineError"].as_str().unwrap_or("Host rejected terminal history recovery"), forward);
+            return;
+        }
+        let proof = match codux_protocol::validate_terminal_history_proof(session_id, request_id, &payload) {
+            Ok(proof) => proof,
+            Err(message) => { self.fail(message, forward); return; }
+        };
+        let snapshot_id = payload["snapshotId"].as_str().map(str::to_owned);
+        if self.history_proof.as_ref().is_some_and(|previous| previous != &proof || self.snapshot_id != snapshot_id) {
+            self.fail("Hosted recovery mixed baseline proofs", forward);
+            return;
+        }
+        self.history_proof = Some(proof.clone());
+        self.snapshot_id = snapshot_id;
+        if payload["chunked"].as_bool() == Some(true) {
+            let (Some(index), Some(count), Some(offset)) = (
+                payload["chunkIndex"].as_u64(), payload["chunkCount"].as_u64(), payload["offset"].as_u64()
+            ) else { self.fail("Hosted recovery invalid chunk metadata", forward); return; };
+            if self.snapshot_id.as_deref().is_none_or(str::is_empty)
+                || count == 0 || count > 512 || index >= count
+                || offset > proof.buffer_length as u64
+                || self.chunks.values().next().is_some_and(|old| old["chunkCount"] != payload["chunkCount"])
+                || self.chunks.get(&index).is_some_and(|old| old != &payload)
+            {
+                self.fail("Hosted recovery conflicting chunk metadata", forward);
+                return;
+            }
+            if index != 0 && (payload.get("screenData").is_some() || payload.get("screenWrappedRows").is_some()) {
+                self.fail("Hosted recovery keyframe belongs to first chunk", forward);
+                return;
+            }
+            if !self.chunks.contains_key(&index) {
+                self.chunk_chars = self.chunk_chars.saturating_add(payload["data"].as_str().unwrap_or_default().chars().count());
+                if self.chunk_chars > proof.buffer_length {
+                    self.fail("Hosted recovery chunks exceed proven window", forward);
+                    return;
+                }
+                self.chunks.insert(index, payload.clone());
+            }
+        } else if !self.chunks.is_empty() || payload["offset"].as_u64() != Some(0) {
+            self.fail("Hosted recovery invalid baseline offset", forward);
+            return;
+        }
+        let Some(payload) = self.assembler.accept(session_id, payload).payload else { return; };
+        let mut offset = 0;
+        for chunk in self.chunks.values() {
+            if chunk["offset"].as_u64() != Some(offset) {
+                self.fail("Hosted recovery non-contiguous chunks", forward);
+                return;
+            }
+            offset += chunk["data"].as_str().unwrap_or_default().chars().count() as u64;
+        }
+        self.chunks.clear();
+        if payload["data"].as_str().map(|data| data.chars().count()) != Some(proof.buffer_length) {
+            self.fail("Hosted recovery incomplete compact export", forward);
+            return;
+        }
+        let (Some(end), Some(sequence), Some(screen_data)) = (
+            payload["bufferEnd"].as_u64().and_then(|n| usize::try_from(n).ok()),
+            payload["outputSeq"].as_u64(),
+            payload["screenData"].as_str(),
+        ) else {
+            self.fail("Hosted recovery baseline lacks authority metadata", forward);
+            return;
+        };
+        let mut held_end = Some(end);
+        let mut held_sequence = sequence;
+        if let Some(error) = self.held.values().find_map(|live| {
+            Self::trim_live_interval(&mut held_end, &mut held_sequence, live).err()
+        }) {
+            self.fail(error, forward);
+            return;
+        }
+        let wrapped_rows = payload["screenWrappedRows"].as_array().map(|rows| rows.iter().filter_map(Value::as_bool).collect()).unwrap_or_default();
+        let ack = Arc::new(RuntimeTerminalRecoveryAck::default());
+        self.ack = Some(ack.clone());
+        self.end = Some(end);
+        self.sequence = sequence;
+        forward(RuntimeTerminalOutput {
+            bytes: payload["data"].as_str().unwrap_or_default().as_bytes().to_vec(),
+            replay: true,
+            baseline: Some(Ok(RuntimeTerminalBaseline {
+                history_proof: Some(proof),
+                screen_data: screen_data.to_owned(),
+                wrapped_rows,
+                buffer_end: end,
+                has_previous: payload["hasPrevious"].as_bool().unwrap_or(false),
+            })),
+            recovery_ack: Some(ack),
+        });
+    }
+
+    fn poll_ack(&mut self, forward: &RuntimeTerminalFrameForwarder) {
+        let Some(result) = self.ack.as_ref().and_then(|ack| ack.result()) else { return; };
+        #[cfg(feature = "smoke-loopback")]
+        if std::env::var_os("CODUX_T36_HOSTED_ROOT").is_some() && std::env::var_os("CODUX_T36_RETENTION").is_some() {
+            println!("retention ack generation={} result={result:?}", self.generation);
+        }
+        self.ack = None;
+        if let Err(error) = result {
+            self.fail(&error, forward);
+            return;
+        }
+        self.request_id = None;
+        // Validate the whole held batch before exposing any of its live bytes.
+        let mut frames = Vec::new();
+        for (_, live) in std::mem::take(&mut self.held) {
+            match self.trim_live(&live) {
+                Ok(Some(frame)) => frames.push(frame),
+                Ok(None) => {},
+                Err(error) => {
+                    self.fail(error, forward);
+                    return;
+                }
+            }
+        }
+        self.committed = true;
+        for frame in frames { forward(frame); }
+    }
+}
+
+impl Drop for TerminalRecovery {
+    fn drop(&mut self) {
+        if let Some(ack) = self.ack.take() { ack.cancel(); }
+        self.wake.notify_one();
+    }
 }
 
 impl ControllerInner {
+    fn begin_terminal_recovery(&self, session_id: &str, request_id: &str) {
+        self.terminal_recoveries.lock().unwrap().insert(session_id.to_owned(), TerminalRecovery::new(request_id));
+    }
+
     /// Route one inbound envelope by request id. Replies from older hosts that
     /// omit it fall back to reply-type matching.
     fn route(&self, data: &[u8]) {
@@ -240,16 +493,26 @@ impl ControllerInner {
             }
             let session_id = envelope.get("sessionId").and_then(Value::as_str);
             let data = payload.get("data").and_then(Value::as_str).unwrap_or("");
-            // Feed ONLY the live byte stream into the emulator — exactly like a
-            // local PTY relay. The host also emits full-screen `screenData`
-            // keyframes (on attach and on every resize), but our desktop emulator
-            // keeps its OWN scrollback built from this byte stream, so replaying a
-            // keyframe on top of it DUPLICATES the screen into scrollback — and a
-            // window drag fires many resize keyframes, so the content piled up
-            // many times over. Resize is handled by the shell's own repaint in the
-            // live stream, just as it is for a local terminal. (The keyframe stays
-            // in the protocol for grid-reconciling clients; this emulator isn't
-            // one — see the tmux-style notes in the remote terminal design.)
+            #[cfg(feature = "smoke-loopback")]
+            if session_id == Some("t36-hosted-session")
+                && let Some(root) = std::env::var_os("CODUX_T36_HOSTED_ROOT")
+            {
+                use std::io::Write;
+                let path = std::path::PathBuf::from(root).join("reattach-wire.jsonl");
+                let mut out = std::fs::OpenOptions::new().create(true).append(true).open(path).unwrap();
+                writeln!(out, "{}", payload).unwrap();
+            }
+            // Independent resize keyframes are not replay streams. Only an
+            // explicitly correlated baseline transaction may replace the grid.
+            if let Some(session_id) = session_id
+                && let Ok(forwarders) = self.terminal_outputs.lock()
+                && let Some(forwarder) = forwarders.get(session_id)
+                && let Ok(mut recoveries) = self.terminal_recoveries.lock()
+                && let Some(recovery) = recoveries.get_mut(session_id)
+            {
+                recovery.accept(session_id, payload, forwarder);
+                return;
+            }
             let is_buffer = payload
                 .get("buffer")
                 .and_then(Value::as_bool)
@@ -260,7 +523,12 @@ impl ControllerInner {
                     && let Ok(forwarders) = self.terminal_outputs.lock()
                     && let Some(forwarder) = forwarders.get(session_id)
                 {
-                    forwarder(data.as_bytes().to_vec());
+                    forwarder(RuntimeTerminalOutput {
+                        bytes: data.as_bytes().to_vec(),
+                        replay: is_buffer,
+                        baseline: None,
+                        recovery_ack: None,
+                    });
                     delivered = true;
                 }
                 // Baseline chunks and dropped output are rare; live output with a
@@ -368,6 +636,22 @@ impl RemoteController {
         target: &RemoteControllerTarget,
         on_state: RemoteTransportStateHandler,
     ) -> Result<Self, String> {
+        Self::connect_with_mode(target, on_state, false).await
+    }
+
+    #[cfg(feature = "smoke-loopback")]
+    pub async fn connect_smoke_loopback(
+        target: &RemoteControllerTarget,
+        on_state: RemoteTransportStateHandler,
+    ) -> Result<Self, String> {
+        Self::connect_with_mode(target, on_state, true).await
+    }
+
+    async fn connect_with_mode(
+        target: &RemoteControllerTarget,
+        on_state: RemoteTransportStateHandler,
+        smoke_loopback: bool,
+    ) -> Result<Self, String> {
         let inner = Arc::new(ControllerInner::default());
         let config = RemoteControllerTransportConfig {
             relay_url: target.relay_url.clone(),
@@ -384,12 +668,20 @@ impl RemoteController {
             }],
         };
         let message_inner = Arc::clone(&inner);
-        let transport = RemoteTransportFactory::connect_controller(
-            &config,
-            Arc::new(move |_source: String, data: Vec<u8>| message_inner.route(&data)),
-            on_state,
-        )
-        .await?;
+        let handler: codux_remote_transport::RemoteTransportMessageHandler =
+            Arc::new(move |_source: String, data: Vec<u8>| message_inner.route(&data));
+        let transport = if smoke_loopback {
+            #[cfg(feature = "smoke-loopback")]
+            {
+                codux_remote_transport::RemoteTransportFactory::connect_controller_smoke_loopback(
+                    &config, handler, on_state, Some(Arc::new(|message| eprintln!("{message}"))),
+                ).await?
+            }
+            #[cfg(not(feature = "smoke-loopback"))]
+            return Err("Loopback fixture is not compiled.".into());
+        } else {
+            RemoteTransportFactory::connect_controller(&config, handler, on_state).await?
+        };
         Ok(Self {
             transport,
             device_id: target.device_id.clone(),
@@ -1015,13 +1307,89 @@ impl RemoteController {
     /// Forward this session's `terminal.output` bytes to `forwarder` (the desktop
     /// terminal model's byte channel).
     pub fn register_terminal_output(&self, session_id: &str, forwarder: TerminalOutputForwarder) {
+        self.register_terminal_frames(session_id, Box::new(move |frame| forwarder(frame.bytes)));
+    }
+
+    pub fn register_terminal_frames(&self, session_id: &str, forwarder: RuntimeTerminalFrameForwarder) {
         if let Ok(mut guard) = self.inner.terminal_outputs.lock() {
+            self.inner.terminal_recoveries.lock().unwrap().remove(session_id);
             guard.insert(session_id.to_string(), forwarder);
         }
     }
 
+    pub fn register_terminal_recovery(&self, session_id: &str, forwarder: RuntimeTerminalFrameForwarder) {
+        let request_id = uuid::Uuid::new_v4().to_string();
+        {
+            let mut guard = self.inner.terminal_outputs.lock().unwrap();
+            self.inner.begin_terminal_recovery(session_id, &request_id);
+            guard.insert(session_id.to_owned(), forwarder);
+        }
+        let transport = Arc::downgrade(&self.transport);
+        let inner = Arc::downgrade(&self.inner);
+        let session_id = session_id.to_owned();
+        let mut request = self.envelope_with_request_id(
+            REMOTE_TERMINAL_BUFFER, json!({
+                "sessionId": session_id, "offset": 0, "maxChars": REMOTE_TERMINAL_BUFFER_MAX_CHARS,
+                "tail": true, "requestId": request_id, "chunkChars": 16384,
+                "historyProofVersion": codux_protocol::TERMINAL_HISTORY_PROOF_VERSION,
+            }), None);
+        crate::async_runtime::spawn(async move {
+            let mut id = request_id;
+            let mut attempt = 0;
+            loop {
+                let sent = match transport.upgrade() {
+                    Some(transport) => transport.send(serde_json::to_vec(&request).unwrap(), None),
+                    None => return,
+                };
+                let deadline = Instant::now() + Duration::from_secs(10);
+                let (ready, committed) = loop {
+                    let (failed, ready, committed) = {
+                        let Some(inner) = inner.upgrade() else { return; };
+                        let outputs = inner.terminal_outputs.lock().unwrap();
+                        let mut recoveries = inner.terminal_recoveries.lock().unwrap();
+                        let (Some(recovery), Some(forwarder)) =
+                            (recoveries.get_mut(&session_id), outputs.get(&session_id)) else { return; };
+                        if recovery.generation != id { return; }
+                        recovery.poll_ack(forwarder);
+                        if !recovery.failed && recovery.request_id.is_some() && (!sent || Instant::now() >= deadline) {
+                            recovery.fail("Hosted baseline request did not complete", forwarder);
+                        }
+                        (recovery.failed, (!recovery.failed && recovery.request_id.is_none()).then(|| recovery.wake.clone()), recovery.committed)
+                    };
+                    if failed || ready.is_some() { break (ready, committed); }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                };
+                if let Some(wake) = ready {
+                    // An accepted session stays idle until a live gap or cancellation.
+                    // Every new gap has its own bounded recovery budget.
+                    attempt = 0;
+                    wake.notified().await;
+                } else if committed {
+                    // A live gap may follow the commit before the task sees the idle state.
+                    attempt = 0;
+                } else if attempt == 0 {
+                    attempt = 1;
+                } else {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                let Some(inner) = inner.upgrade() else { return; };
+                let outputs = inner.terminal_outputs.lock().unwrap();
+                let mut recoveries = inner.terminal_recoveries.lock().unwrap();
+                if !outputs.contains_key(&session_id) ||
+                    !recoveries.get(&session_id).is_some_and(|r| r.generation == id && r.failed) {
+                    return;
+                }
+                id = uuid::Uuid::new_v4().to_string();
+                request["payload"]["requestId"] = json!(id);
+                recoveries.insert(session_id.clone(), TerminalRecovery::new(&id));
+            }
+        });
+    }
+
     pub fn unregister_terminal_output(&self, session_id: &str) {
         if let Ok(mut guard) = self.inner.terminal_outputs.lock() {
+            self.inner.terminal_recoveries.lock().unwrap().remove(session_id);
             guard.remove(session_id);
         }
     }
@@ -1999,6 +2367,378 @@ mod tests {
     }
 
     #[test]
+    fn terminal_output_distinguishes_replay_from_live_without_keyframes() {
+        let inner = Arc::new(ControllerInner::default());
+        let controller = RemoteController {
+            transport: Arc::new(NoopTransport),
+            device_id: "device-1".to_string(),
+            inner: Arc::clone(&inner),
+            next_id: AtomicU64::new(1),
+        };
+        let (tx, rx) = mpsc::channel();
+        controller.register_terminal_frames("session-1", Box::new(move |frame| {
+            tx.send(frame).unwrap();
+        }));
+        inner.route(br#"{"type":"terminal.output","sessionId":"session-1","payload":{"buffer":true,"data":"history","screenData":"ignored"}}"#);
+        inner.route(br#"{"type":"terminal.output","sessionId":"session-1","payload":{"data":"live","screenData":"ignored"}}"#);
+        inner.route(br#"{"type":"terminal.output","sessionId":"session-2","payload":{"buffer":true,"data":"other"}}"#);
+        inner.route(br#"{"type":"terminal.output","sessionId":"session-1","payload":{"data":"","screenData":"ignored"}}"#);
+        let replay = rx.try_recv().unwrap();
+        let live = rx.try_recv().unwrap();
+        assert!(replay.replay);
+        assert_eq!(replay.bytes, b"history");
+        assert!(!live.replay);
+        assert_eq!(live.bytes, b"live");
+        assert!(rx.try_recv().is_err());
+    }
+
+    fn proven_history(mut payload: Value) -> Value {
+        if payload["buffer"] != true || payload["tail"] != true { return payload; }
+        let length = if payload["chunked"] == true { 3 } else {
+            payload["data"].as_str().unwrap_or_default().chars().count()
+        };
+        payload["bufferLength"] = json!(length);
+        payload["startOffset"] = json!(0);
+        payload["offset"] = json!(if payload["chunkIndex"] == 1 { 2 } else { 0 });
+        payload["hasPrevious"] = json!(false);
+        payload["truncated"] = json!(false);
+        payload["historyProof"] = json!({
+            "version":1,"sessionId":"session-1","sessionInstanceId":"instance",
+            "requestId":payload["requestId"],"baselineId":payload["requestId"],
+            "cols":20,"rows":4,"marginRows":0,"marginRowsBelow":0,
+            "bufferEnd":payload["bufferEnd"],"bufferLength":length,"outputSeq":payload["outputSeq"],
+            "primaryOriginComplete":true,"lineLimitTruncated":false,"charLimitTruncated":false
+        });
+        payload
+    }
+
+    #[test]
+    fn terminal_output_recovery_rejects_unknown_history_before_ack() {
+        let mut recovery = TerminalRecovery::new("req");
+        let (tx, rx) = mpsc::channel();
+        let forward: RuntimeTerminalFrameForwarder = Box::new(move |frame| tx.send(frame).unwrap());
+        recovery.accept("session-1", json!({
+            "buffer":true,"tail":true,"requestId":"req","data":"history",
+            "screenData":"key","bufferEnd":7,"outputSeq":1
+        }), &forward);
+        let frame = rx.try_recv().unwrap();
+        assert!(frame.baseline.unwrap().is_err());
+        assert!(frame.bytes.is_empty());
+        assert!(frame.recovery_ack.is_none());
+    }
+
+    #[test]
+    fn terminal_output_recovery_protected_serialization_and_conflicting_chunks() {
+        use codux_protocol::{RemoteTerminalBufferWindow, protect_terminal_history, terminal_buffer_payloads};
+        let proof: codux_protocol::TerminalHistoryProof = serde_json::from_value(proven_history(json!({
+            "buffer":true,"tail":true,"requestId":"req","data":"history","bufferEnd":7,"outputSeq":1
+        }))["historyProof"].clone()).unwrap();
+        let window = || RemoteTerminalBufferWindow {
+            history_proof: Some(proof.clone()),
+            data: "history".into(), screen_data: Some("key".into()), screen_wrapped_rows: Some(vec![false; 4]),
+            offset: 0, total_characters: 7, buffer_end: Some(7), truncated: false, output_seq: Some(1),
+            request_id: Some("req".into()), tail: true, has_previous: false, baseline_failed: false,
+        };
+        let mut unnegotiated = window();
+        protect_terminal_history(&mut unnegotiated, None);
+        assert!(unnegotiated.baseline_failed && unnegotiated.data.is_empty());
+        let mut valid = window();
+        protect_terminal_history(&mut valid, Some(1));
+        assert!(!valid.baseline_failed);
+        let payloads = terminal_buffer_payloads(&valid, 1, Some(3));
+        let (tx, rx) = mpsc::channel();
+        let forward: RuntimeTerminalFrameForwarder = Box::new(move |frame| tx.send(frame).unwrap());
+        let mut recovery = TerminalRecovery::new("req");
+        for payload in payloads.iter().rev() { recovery.accept("session-1", payload.clone(), &forward); }
+        let frame = rx.try_recv().unwrap();
+        assert_eq!(frame.bytes, b"history");
+        assert_eq!(frame.baseline.unwrap().unwrap().history_proof.unwrap(), proof);
+        assert!(frame.recovery_ack.is_some());
+        let mut recovery = TerminalRecovery::new("req");
+        recovery.accept("session-1", payloads[0].clone(), &forward);
+        let mut mixed = payloads[1].clone();
+        mixed["historyProof"]["baselineId"] = json!("wrong");
+        recovery.accept("session-1", mixed, &forward);
+        let frame = rx.try_recv().unwrap();
+        assert!(frame.baseline.unwrap().is_err());
+        assert!(frame.recovery_ack.is_none());
+        assert!(frame.bytes.is_empty());
+    }
+
+    #[test]
+    fn terminal_output_recovery_transaction() {
+        let inner = Arc::new(ControllerInner::default());
+        let controller = RemoteController {
+            transport: Arc::new(NoopTransport),
+            device_id: "device-1".into(),
+            inner: Arc::clone(&inner),
+            next_id: AtomicU64::new(1),
+        };
+        let (tx, rx) = mpsc::channel();
+        controller.register_terminal_frames("session-1", Box::new(move |frame| {
+            tx.send(frame).unwrap();
+        }));
+        inner.begin_terminal_recovery("session-1", "req");
+        let route = |payload: Value| inner.route(&serde_json::to_vec(&json!({
+            "type": "terminal.output", "sessionId": "session-1", "payload": proven_history(payload)
+        })).unwrap());
+        route(json!({"buffer":true,"tail":true,"requestId":"old","data":"stale"}));
+        route(json!({"data":"重重界","bufferEnd":12,"outputSeq":8}));
+        route(json!({"buffer":true,"tail":true,"requestId":"req","chunked":true,"snapshotId":"s","chunkIndex":1,"chunkCount":2,"data":"界","bufferEnd":11,"outputSeq":7}));
+        route(json!({"buffer":true,"tail":true,"requestId":"req","chunked":true,"snapshotId":"s","chunkIndex":1,"chunkCount":2,"data":"界","bufferEnd":11,"outputSeq":7}));
+        assert!(rx.try_recv().is_err());
+        route(json!({"buffer":true,"tail":true,"requestId":"req","chunked":true,"snapshotId":"s","chunkIndex":0,"chunkCount":2,"data":"重重","screenData":"key","bufferEnd":11,"outputSeq":7}));
+        let baseline = rx.try_recv().unwrap();
+        assert_eq!(baseline.bytes, "重重界".as_bytes());
+        assert_eq!(baseline.baseline.unwrap().unwrap().screen_data, "key");
+        assert!(rx.try_recv().is_err(), "held live must wait for model acceptance");
+        baseline.recovery_ack.unwrap().apply(|| Ok(())).unwrap().unwrap();
+        inner.terminal_recoveries.lock().unwrap().get_mut("session-1").unwrap()
+            .poll_ack(inner.terminal_outputs.lock().unwrap().get("session-1").unwrap());
+        assert_eq!(rx.try_recv().unwrap().bytes, "界".as_bytes());
+        route(json!({"data":"重重界","bufferEnd":12,"outputSeq":8}));
+        route(json!({"buffer":true,"tail":true,"requestId":"req","data":"duplicate"}));
+        route(json!({"data":"","screenData":"resize","bufferEnd":12,"outputSeq":9}));
+        assert!(rx.try_recv().is_err());
+        route(json!({"data":"界","bufferEnd":13,"outputSeq":10}));
+        assert_eq!(rx.try_recv().unwrap().bytes, "界".as_bytes());
+        route(json!({"data":"x","bufferEnd":14,"outputSeq":9}));
+        let error = rx.try_recv().unwrap();
+        assert!(matches!(error.baseline, Some(Err(_))));
+    }
+
+    #[test]
+    fn terminal_output_recovery_retries_rejected_application_in_same_session() {
+        let inner = Arc::new(ControllerInner::default());
+        let transport = Arc::new(CapturingReplyTransport::new(Arc::clone(&inner)));
+        let controller = RemoteController {
+            transport: transport.clone(), device_id: "device-1".into(),
+            inner: inner.clone(), next_id: AtomicU64::new(1),
+        };
+        let (tx, rx) = mpsc::channel();
+        controller.register_terminal_recovery("session-1", Box::new(move |frame| {
+            tx.send(frame).unwrap();
+        }));
+        let wait_request = |count: usize| {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            loop {
+                let sent = transport.sent();
+                if sent.len() >= count {
+                    assert_eq!(sent[count - 1]["sessionId"], "session-1");
+                    return sent[count - 1]["payload"]["requestId"].as_str().unwrap().to_owned();
+                }
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        let route = |payload: Value| inner.route(&serde_json::to_vec(&json!({
+            "type": "terminal.output", "sessionId": "session-1", "payload": proven_history(payload)
+        })).unwrap());
+        let baseline = |id: &str, end: u64, seq: u64| json!({
+            "buffer":true, "tail":true, "requestId":id, "data":"history",
+            "screenData":"key", "bufferEnd":end, "outputSeq":seq
+        });
+        let first = wait_request(1);
+        route(baseline(&first, 10, 1));
+        route(json!({"data":"old","bufferEnd":13,"outputSeq":2}));
+        let first_frame = rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        let first_ack = first_frame.recovery_ack.unwrap();
+        assert!(rx.try_recv().is_err());
+        assert!(first_ack.apply(|| Err("candidate rejected".into())).unwrap().is_err());
+        assert!(rx.recv_timeout(Duration::from_secs(1)).unwrap().baseline.unwrap().is_err());
+        route(json!({"data":"late","bufferEnd":17,"outputSeq":3}));
+        let second = wait_request(2);
+        assert_ne!(first, second);
+        route(baseline(&first, 17, 3));
+        route(json!({"data":"old","bufferEnd":13,"outputSeq":2}));
+        route(baseline(&second, 17, 3));
+        route(json!({"data":"new","bufferEnd":20,"outputSeq":4}));
+        let frame = rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert_eq!(frame.baseline.unwrap().unwrap().buffer_end, 17);
+        assert!(rx.try_recv().is_err());
+        assert!(first_ack.apply(|| panic!("expired acceptance")).is_none());
+        frame.recovery_ack.unwrap().apply(|| Ok(())).unwrap().unwrap();
+        assert_eq!(rx.recv_timeout(Duration::from_secs(1)).unwrap().bytes, b"new");
+        assert!(rx.try_recv().is_err());
+        assert_eq!(transport.sent().len(), 2);
+        controller.unregister_terminal_output("session-1");
+    }
+
+    #[test]
+    fn terminal_output_recovery_rejects_known_live_gap_before_candidate() {
+        let mut recovery = TerminalRecovery::new("req");
+        let (tx, rx) = mpsc::channel();
+        let forward: RuntimeTerminalFrameForwarder = Box::new(move |frame| tx.send(frame).unwrap());
+        recovery.accept("session-1", json!({"data":"gap","bufferEnd":20,"outputSeq":2}), &forward);
+        recovery.accept("session-1", proven_history(json!({
+            "buffer":true,"tail":true,"requestId":"req","data":"history",
+            "screenData":"key","bufferEnd":7,"outputSeq":1
+        })), &forward);
+        let frame = rx.try_recv().unwrap();
+        assert!(frame.baseline.unwrap().is_err());
+        assert!(frame.recovery_ack.is_none());
+    }
+
+    #[test]
+    fn t41_live_gap_after_accepted_baseline_requests_resync() {
+        let inner = Arc::new(ControllerInner::default());
+        let transport = Arc::new(CapturingReplyTransport::new(inner.clone()));
+        let controller = RemoteController {
+            transport: transport.clone(), device_id: "device-1".into(),
+            inner: inner.clone(), next_id: AtomicU64::new(1),
+        };
+        let (tx, rx) = mpsc::channel();
+        controller.register_terminal_recovery("session-1", Box::new(move |frame| tx.send(frame).unwrap()));
+        let request = |index: usize| {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            loop {
+                if let Some(sent) = transport.sent().get(index) {
+                    return sent["payload"]["requestId"].as_str().unwrap().to_owned();
+                }
+                assert!(Instant::now() < deadline, "missing recovery request {index}");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        let route = |payload: Value| inner.route(&serde_json::to_vec(&json!({
+            "type":"terminal.output", "sessionId":"session-1", "payload":proven_history(payload)
+        })).unwrap());
+        let first = request(0);
+        route(json!({"buffer":true,"tail":true,"requestId":first,"data":"initial","screenData":"key","bufferEnd":7,"outputSeq":1}));
+        rx.recv_timeout(Duration::from_secs(1)).unwrap().recovery_ack.unwrap().apply(|| Ok(())).unwrap().unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        route(json!({"data":"live","bufferEnd":11,"outputSeq":2}));
+        assert_eq!(rx.recv_timeout(Duration::from_secs(1)).unwrap().bytes, b"live");
+        route(json!({"data":"after","bufferEnd":23,"outputSeq":4}));
+        let failed = rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert!(failed.baseline.unwrap().is_err());
+        assert!(failed.bytes.is_empty());
+        let second = request(1);
+        assert_ne!(first, second);
+        route(json!({"buffer":true,"tail":true,"requestId":second,"data":"initiallivemissingafter","screenData":"key","bufferEnd":23,"outputSeq":4}));
+        let recovered = rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert_eq!(recovered.bytes, b"initiallivemissingafter");
+        recovered.recovery_ack.unwrap().apply(|| Ok(())).unwrap().unwrap();
+        route(json!({"data":"after","bufferEnd":23,"outputSeq":4}));
+        route(json!({"data":"new","bufferEnd":26,"outputSeq":5}));
+        assert_eq!(rx.recv_timeout(Duration::from_secs(1)).unwrap().bytes, b"new");
+        assert!(rx.try_recv().is_err());
+        std::thread::sleep(Duration::from_millis(100));
+        route(json!({"data":"end","bufferEnd":35,"outputSeq":7}));
+        assert!(rx.recv_timeout(Duration::from_secs(1)).unwrap().baseline.unwrap().is_err());
+        let third = request(2);
+        assert_ne!(second, third);
+        route(json!({"buffer":true,"tail":true,"requestId":third,"baselineFailed":true}));
+        assert!(rx.recv_timeout(Duration::from_secs(1)).unwrap().baseline.unwrap().is_err());
+        let fourth = request(3);
+        assert_ne!(third, fourth);
+        route(json!({"buffer":true,"tail":true,"requestId":fourth,"data":"initiallivemissingafternewmissedend","screenData":"key","bufferEnd":35,"outputSeq":7}));
+        rx.recv_timeout(Duration::from_secs(1)).unwrap().recovery_ack.unwrap().apply(|| Ok(())).unwrap().unwrap();
+        // A gap can arrive before the background task observes the accepted retry.
+        route(json!({"data":"x","bufferEnd":40,"outputSeq":9}));
+        assert!(rx.recv_timeout(Duration::from_secs(1)).unwrap().baseline.unwrap().is_err());
+        let fifth = request(4);
+        route(json!({"buffer":true,"tail":true,"requestId":fifth,"data":"initiallivemissingafternewmissedendmissx","screenData":"key","bufferEnd":40,"outputSeq":9}));
+        rx.recv_timeout(Duration::from_secs(1)).unwrap().recovery_ack.unwrap().apply(|| Ok(())).unwrap().unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        controller.unregister_terminal_output("session-1");
+        std::thread::sleep(Duration::from_millis(350));
+        assert_eq!(transport.sent().len(), 5, "unregister must cancel idle recovery");
+    }
+
+    #[test]
+    fn terminal_output_recovery_rejects_entire_inconsistent_held_batch() {
+        let mut recovery = TerminalRecovery::new("req");
+        let (tx, rx) = mpsc::channel();
+        let forward: RuntimeTerminalFrameForwarder = Box::new(move |frame| tx.send(frame).unwrap());
+        recovery.accept("session-1", proven_history(json!({
+            "buffer":true,"tail":true,"requestId":"req","data":"history",
+            "screenData":"key","bufferEnd":7,"outputSeq":1
+        })), &forward);
+        recovery.accept("session-1", json!({"data":"ok","bufferEnd":9,"outputSeq":2}), &forward);
+        recovery.accept("session-1", json!({"data":"gap","bufferEnd":20,"outputSeq":3}), &forward);
+        rx.try_recv().unwrap().recovery_ack.unwrap().apply(|| Ok(())).unwrap().unwrap();
+        recovery.poll_ack(&forward);
+        assert!(rx.try_recv().unwrap().baseline.unwrap().is_err());
+        assert!(rx.try_recv().is_err(), "no prefix of an inconsistent held batch may escape");
+    }
+
+    #[test]
+    fn terminal_output_recovery_superseded_timer_and_queued_candidate_are_inert() {
+        let inner = Arc::new(ControllerInner::default());
+        let transport = Arc::new(CapturingReplyTransport::new(inner.clone()));
+        let controller = RemoteController {
+            transport: transport.clone(), device_id: "device-1".into(),
+            inner: inner.clone(), next_id: AtomicU64::new(1),
+        };
+        let (tx, rx) = mpsc::channel();
+        let forward = tx.clone();
+        controller.register_terminal_recovery("session-1", Box::new(move |frame| forward.send(frame).unwrap()));
+        let request_id = |n: usize| {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            loop {
+                let sent = transport.sent();
+                if sent.len() > n {
+                    return sent[n]["payload"]["requestId"].as_str().unwrap().to_owned();
+                }
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        let route = |id: &str| inner.route(&serde_json::to_vec(&json!({
+            "type":"terminal.output","sessionId":"session-1","payload":proven_history(json!({
+                "buffer":true,"tail":true,"requestId":id,"data":"history",
+                "screenData":"key","bufferEnd":7,"outputSeq":1
+            }))
+        })).unwrap());
+        let first = request_id(0);
+        route(&first);
+        let expired = rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        controller.register_terminal_recovery("session-1", Box::new(move |frame| tx.send(frame).unwrap()));
+        let second = request_id(1);
+        assert!(expired.recovery_ack.unwrap().apply(|| panic!("superseded baseline applied")).is_none());
+        route(&first);
+        assert!(rx.try_recv().is_err());
+        route(&second);
+        rx.recv_timeout(Duration::from_secs(1)).unwrap().recovery_ack.unwrap()
+            .apply(|| Ok(())).unwrap().unwrap();
+        // The original ten-second deadline must not fail or retry the second generation.
+        assert!(rx.recv_timeout(Duration::from_millis(10_300)).is_err());
+        assert_eq!(transport.sent().len(), 2);
+        assert!(!inner.terminal_recoveries.lock().unwrap()["session-1"].failed);
+        controller.unregister_terminal_output("session-1");
+    }
+
+    #[test]
+    fn terminal_output_recovery_retry_budget_is_bounded() {
+        let controller = RemoteController {
+            transport: Arc::new(NoopTransport), device_id: "device-1".into(),
+            inner: Arc::new(ControllerInner::default()), next_id: AtomicU64::new(1),
+        };
+        let (tx, rx) = mpsc::channel();
+        controller.register_terminal_recovery("session-1", Box::new(move |frame| tx.send(frame).unwrap()));
+        for _ in 0..2 {
+            assert!(rx.recv_timeout(Duration::from_secs(2)).unwrap().baseline.unwrap().is_err());
+        }
+        assert!(rx.recv_timeout(Duration::from_millis(500)).is_err());
+        assert!(controller.inner.terminal_recoveries.lock().unwrap()["session-1"].failed);
+        controller.unregister_terminal_output("session-1");
+    }
+
+    #[test]
+    fn terminal_output_recovery_replacement_cancels_queued_baseline() {
+        let mut first = TerminalRecovery::new("first");
+        let (tx, rx) = mpsc::channel();
+        let forward: RuntimeTerminalFrameForwarder = Box::new(move |frame| tx.send(frame).unwrap());
+        first.accept("session-1", proven_history(json!({
+            "buffer":true,"tail":true,"requestId":"first","data":"history",
+            "screenData":"key","bufferEnd":7,"outputSeq":1
+        })), &forward);
+        let frame = rx.try_recv().unwrap();
+        drop(first);
+        assert!(frame.recovery_ack.unwrap().apply(|| panic!("cancelled transaction applied")).is_none());
+    }
+
+    #[test]
     fn terminal_output_ignores_screen_data_when_live_data_is_empty() {
         let inner = Arc::new(ControllerInner::default());
         let controller = RemoteController {
@@ -2062,6 +2802,7 @@ mod tests {
 
         let session_id = controller
             .open_terminal(&crate::terminal_pty::TerminalPtyConfig {
+                vt_backend: codux_terminal_core::VtBackendKind::Ghostty,
                 cwd: Some("/repo/worktree".to_string()),
                 cols: Some(120),
                 rows: Some(32),
@@ -2080,6 +2821,9 @@ mod tests {
         assert_eq!(session_id, "session-1");
         let sent = transport.sent();
         let payload = sent[0].get("payload").expect("payload");
+        assert!(payload.get("vtBackend").is_none());
+        assert!(payload.get("vt_backend").is_none());
+        assert!(!payload.to_string().contains("ghostty"));
         assert_eq!(
             sent[0].get("type").and_then(Value::as_str),
             Some(REMOTE_TERMINAL_CREATE)

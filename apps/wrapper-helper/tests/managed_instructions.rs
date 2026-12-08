@@ -707,15 +707,15 @@ fn full_powershell_wrapper_delivers_rules_and_keeps_actual_launch_arguments() {
     .unwrap();
     let fake = r#"[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
 $managed=if($env:DEEPSEEK_MANAGED_CONFIG_PATH){[IO.File]::ReadAllText($env:DEEPSEEK_MANAGED_CONFIG_PATH)}else{''}
-@{args=@($args);model=$env:DMUX_ACTIVE_AI_MODEL;managed=$managed;marker='fake-launcher'} | ConvertTo-Json -Depth 5 -Compress
+@{args=@($args);model=$env:DMUX_ACTIVE_AI_MODEL;managed=$managed;termProgram=$env:TERM_PROGRAM;marker='fake-launcher'} | ConvertTo-Json -Depth 5 -Compress
 exit 0
 "#;
-    for tool in ["claude", "codewhale"] {
+    for tool in ["claude", "codewhale", "kimi"] {
         std::fs::write(fake_bin.join(format!("{tool}.ps1")), fake).unwrap();
     }
     let entry = root.join("entry.ps1");
     std::fs::write(&entry,r#"[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
-if($env:TEST_TOOL -eq 'claude'){$launch=@('claude','--append-system-prompt','User-owned prompt','--model','mine','Initial task')}else{$launch=@('codewhale','--model','mine','Initial task')}
+if($env:TEST_TOOL -eq 'claude'){$launch=@('claude','--append-system-prompt','User-owned prompt','--model','mine','Initial task')}else{$launch=@($env:TEST_TOOL,'--model','mine','Initial task')}
 & (Join-Path $env:TEST_ROOT 'wrappers/tool-wrapper.ps1') @launch
 "#).unwrap();
     let system_root = std::env::var("SystemRoot").unwrap();
@@ -725,7 +725,7 @@ if($env:TEST_TOOL -eq 'claude'){$launch=@('claude','--append-system-prompt','Use
         std::path::PathBuf::from(format!("{system_root}\\System32")),
     ])
     .unwrap();
-    for tool in ["claude", "codewhale"] {
+    for tool in ["claude", "codewhale", "kimi"] {
         let output = Command::new("powershell.exe")
             .args([
                 "-NoLogo",
@@ -747,6 +747,7 @@ if($env:TEST_TOOL -eq 'claude'){$launch=@('claude','--append-system-prompt','Use
             .env("TMP", &root)
             .env("TEST_ROOT", &root)
             .env("TEST_TOOL", tool)
+            .env("TERM_PROGRAM", "codux-t42-original")
             .env("DMUX_AI_MEMORY_PROMPT_FILE", root.join("context.md"))
             .env(
                 "DMUX_TOOL_PERMISSION_SETTINGS_FILE",
@@ -777,7 +778,7 @@ if($env:TEST_TOOL -eq 'claude'){$launch=@('claude','--append-system-prompt','Use
                 &args[2..],
                 &[json!("--model"), json!("mine"), json!("Initial task")]
             );
-        } else {
+        } else if tool == "codewhale" {
             assert_eq!(result["args"], json!(["--model", "mine", "Initial task"]));
             assert!(result["managed"].as_str().unwrap().contains("context.md"));
             assert!(
@@ -786,6 +787,12 @@ if($env:TEST_TOOL -eq 'claude'){$launch=@('claude','--append-system-prompt','Use
                     .unwrap()
                     .contains("enabled = true")
             );
+        } else {
+            assert_eq!(result["args"], json!(["--model", "mine", "Initial task"]));
+            assert_eq!(result["termProgram"], "ghostty");
+        }
+        if tool != "kimi" {
+            assert_eq!(result["termProgram"], "codux-t42-original");
         }
     }
     std::fs::remove_dir_all(root).unwrap();

@@ -34,3 +34,9 @@ cargo test -p codux-runtime
 ```
 
 Release packaging scripts live in `scripts/release/`.
+
+On Windows x64, run `tools/package-windows.ps1` from the repository root to
+build the Release installer. The local and CI release builds include the
+experimental Ghostty VT backend and its pinned DLL and licenses automatically.
+Alacritty remains the default terminal backend; users can opt into Ghostty in
+Settings → General for new terminals. No packaging option is required.

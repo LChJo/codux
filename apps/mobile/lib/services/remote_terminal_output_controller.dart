@@ -12,6 +12,7 @@ enum RemoteTerminalOutputEffectKind {
   markBufferReceived,
   sessionUpdated,
   requestBaselineResync,
+  historyRecoveryFailed,
 }
 
 class RemoteTerminalOutputEffect {
@@ -24,6 +25,7 @@ class RemoteTerminalOutputEffect {
     this.phase,
     this.loading = false,
     this.baselineScreenKeyframe,
+    this.error,
   });
 
   factory RemoteTerminalOutputEffect.fromJson(Map<String, dynamic> json) {
@@ -36,6 +38,7 @@ class RemoteTerminalOutputEffect {
       phase: _phaseFromName(json['phase'] as String?),
       loading: json['loading'] == true,
       baselineScreenKeyframe: json['baselineScreenKeyframe'] as bool?,
+      error: json['error'] as String?,
     );
   }
 
@@ -47,6 +50,7 @@ class RemoteTerminalOutputEffect {
   final RemoteTerminalBufferPhase? phase;
   final bool loading;
   final bool? baselineScreenKeyframe;
+  final String? error;
 }
 
 /// Consumer-side terminal output controller. The orchestration state machine
@@ -198,6 +202,8 @@ RemoteTerminalOutputEffectKind _kindFromName(String name) {
       return RemoteTerminalOutputEffectKind.markBufferReceived;
     case 'sessionUpdated':
       return RemoteTerminalOutputEffectKind.sessionUpdated;
+    case 'historyRecoveryFailed':
+      return RemoteTerminalOutputEffectKind.historyRecoveryFailed;
     case 'requestBaselineResync':
       return RemoteTerminalOutputEffectKind.requestBaselineResync;
     default:

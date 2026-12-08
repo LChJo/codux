@@ -392,6 +392,8 @@ fn settings_pane_body(
             app.pending_restart_language.as_deref(),
             &app.terminal_font_families,
             &app.state.update,
+            &app.runtime_service.terminal_manager().vt_backend_reports(),
+            &app.status_message,
             window,
             cx,
         ),

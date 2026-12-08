@@ -15,6 +15,11 @@ pub struct RemotePtySession<T> {
     sequence: TerminalSequence,
     history_screen: HeadlessTerminalScreen,
     awaiting_baseline: bool,
+    verified_history_instance: Option<String>,
+    // Map the rebuilt engine's row coordinates back to the previous identity
+    // only after the retained primary prefix has passed the recovery proof.
+    proven_selection_epoch: Option<(u64, u64)>,
+    selection_rebuild: u64,
     held_sequenced_live: BTreeMap<TerminalSequence, T>,
     held_unsequenced_live: Vec<T>,
 }
@@ -29,6 +34,9 @@ impl<T> RemotePtySession<T> {
             sequence: 0,
             history_screen: HeadlessTerminalScreen::new(80, 24, 2_000),
             awaiting_baseline: false,
+            verified_history_instance: None,
+            proven_selection_epoch: None,
+            selection_rebuild: 0,
             held_sequenced_live: BTreeMap::new(),
             held_unsequenced_live: Vec::new(),
         }
@@ -60,6 +68,15 @@ impl<T> RemotePtySession<T> {
         // keyframes, so live output, scrolling, and baseline restores cannot
         // diverge into separate render states.
         self.history_screen.snapshot()
+    }
+
+    pub(crate) fn selection_identity(&self) -> (u64, u64) {
+        let epoch = self.history_screen.selection_epoch();
+        let identity = match self.proven_selection_epoch {
+            Some((engine_epoch, identity)) if engine_epoch == epoch => identity,
+            _ => epoch,
+        };
+        (identity, self.selection_rebuild)
     }
 
     pub fn resize_screen(&mut self, cols: usize, rows: usize) {
@@ -117,6 +134,59 @@ impl<T> RemotePtySession<T> {
             }
         }
         true
+    }
+
+    pub(crate) fn install_proven_history(
+        &mut self, content: &str, keyframe: &str, wraps: &[bool],
+        end: usize, sequence: TerminalSequence, cols: usize, rows: usize, instance: &str,
+    ) -> Result<(), &'static str> {
+        let before = self.history_screen.snapshot();
+        if self.verified_history_instance.as_deref().is_some_and(|old| old != instance)
+            || self.buffer_end.is_some_and(|old| old > end)
+            || before.cols != cols || before.rows != rows
+        {
+            return Err("Terminal history instance, watermark or geometry mismatch");
+        }
+        // Reject malformed or locally saturated candidates before mutating the
+        // screen, including on first attach.
+        let mut candidate = HeadlessTerminalScreen::new(cols, rows, 2000);
+        candidate.rebuild_from_baseline(content.as_bytes(), keyframe.as_bytes(), wraps);
+        let after = candidate.snapshot();
+        let (old_offset, old_rows) = self.history_screen.primary_history().ok_or("Unknown primary history")?;
+        let (_, new_rows) = candidate.primary_history().ok_or("Unknown candidate primary history")?;
+        if after.input_mode.alternate_screen || new_rows.len() >= 2000 || !new_rows.starts_with(&old_rows) {
+            return Err("Terminal history candidate does not preserve the retained primary prefix");
+        }
+        if !before.input_mode.alternate_screen {
+            for top in (0..old_rows.len()).step_by(before.rows.max(1)) {
+                let old = self.history_screen.snapshot_at_offset_request(old_rows.len() - top).snapshot();
+                let new = candidate.snapshot_at_offset_request(new_rows.len() - top).snapshot();
+                let count = before.rows.min(old_rows.len() - top);
+                if !old.cells.iter().filter(|cell| cell.row < count as i32)
+                    .eq(new.cells.iter().filter(|cell| cell.row < count as i32))
+                    || old.wrapped_rows.get(..count) != new.wrapped_rows.get(..count)
+                { return Err("Terminal history candidate changes primary cells"); }
+            }
+        }
+        let offset = if old_offset == 0 { 0 } else { old_offset + new_rows.len() - old_rows.len() };
+        let (selection_identity, _) = self.selection_identity();
+        self.history_screen.rebuild_from_baseline(content.as_bytes(), keyframe.as_bytes(), wraps);
+        self.history_screen.scroll_to_offset(offset);
+        self.selection_rebuild += 1;
+        self.proven_selection_epoch = if before.input_mode.alternate_screen {
+            None
+        } else {
+            Some((self.history_screen.selection_epoch(), selection_identity))
+        };
+        self.content.clear();
+        self.content.push_str(content);
+        trim_cache_buffer(&mut self.content, self.max_cached_chars);
+        self.buffer_length = content.chars().count();
+        self.buffer_end = Some(end);
+        self.sequence = sequence;
+        self.verified_history_instance = Some(instance.to_owned());
+        self.reset_transient(false);
+        Ok(())
     }
 
     pub fn replace_from_baseline(

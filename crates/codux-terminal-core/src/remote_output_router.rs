@@ -168,6 +168,7 @@ pub struct RemoteTerminalOutputRouter {
     /// The UI caches the decoded screen snapshot keyed by this so it only
     /// re-decodes after a real mutation.
     render_gen: HashMap<String, u64>,
+    next_render_gen: u64,
 }
 
 impl RemoteTerminalOutputRouter {
@@ -182,11 +183,13 @@ impl RemoteTerminalOutputRouter {
             restore_buffer_request_ids: HashSet::new(),
             gap_sessions: HashSet::new(),
             render_gen: HashMap::new(),
+            next_render_gen: 0,
         }
     }
 
     fn bump_render(&mut self, session_id: &str) {
-        *self.render_gen.entry(session_id.to_string()).or_insert(0) += 1;
+        self.next_render_gen += 1;
+        self.render_gen.insert(session_id.to_string(), self.next_render_gen);
     }
 
     pub fn render_generation(&self, session_id: &str) -> u64 {
@@ -197,7 +200,23 @@ impl RemoteTerminalOutputRouter {
 
     pub fn screen_snapshot_json(&self, session_id: &str) -> Option<String> {
         let session = self.sessions.get(session_id)?;
-        serde_json::to_string(&session.screen_snapshot()).ok()
+        // The render snapshot is local to the Dart FFI, not a wire keyframe.
+        #[derive(serde::Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct RenderSnapshot {
+            #[serde(flatten)]
+            screen: crate::TerminalScreenSnapshot,
+            selection_epoch: u64,
+            selection_rebuild: u64,
+        }
+        let screen = session.screen_snapshot();
+        let (selection_epoch, selection_rebuild) = session.selection_identity();
+        serde_json::to_string(&RenderSnapshot {
+            screen,
+            selection_epoch,
+            selection_rebuild,
+        })
+        .ok()
     }
 
     pub fn resize_screen(&mut self, session_id: &str, cols: usize, rows: usize) {
@@ -230,6 +249,7 @@ impl RemoteTerminalOutputRouter {
                 RemotePtySession::new(self.max_cached_chars),
             );
             self.order.push(session_id.to_string());
+            self.bump_render(session_id);
         }
         self.sessions.get_mut(session_id).expect("session exists")
     }
@@ -418,6 +438,40 @@ impl RemoteTerminalOutputRouter {
     pub fn has_active_buffer_request(&self, session_id: &str) -> bool {
         self.active_buffer_request_by_session
             .contains_key(session_id)
+    }
+
+    /// Install only after the wire adapter has validated negotiation and all chunks.
+    /// The retained primary prefix and local screen geometry are checked here.
+    pub fn install_proven_history(
+        &mut self, session_id: &str, active_session_id: Option<&str>,
+        data: &str, keyframe: &str, wraps: &[bool], end: usize, sequence: TerminalSequence,
+        cols: usize, rows: usize, instance: &str,
+    ) -> Result<Vec<RemoteTerminalOutputEffect>, &'static str> {
+        self.session(session_id).install_proven_history(data, keyframe, wraps, end, sequence, cols, rows, instance)?;
+        self.active_buffer_request_by_session.remove(session_id);
+        self.remove_restore_request(session_id);
+        self.gap_sessions.remove(session_id);
+        self.assembler.remove(session_id);
+        self.sequencer.observe(session_id, true, Some(sequence), Some(0), true);
+        self.bump_render(session_id);
+        let mut effects = Vec::new();
+        if active_session_id == Some(session_id) {
+            effects.push(RemoteTerminalOutputEffect::loading(false, RemoteTerminalBufferPhase::Requesting, None));
+            effects.push(RemoteTerminalOutputEffect::simple(RemoteTerminalOutputEffectKind::SessionUpdated, session_id));
+            effects.push(RemoteTerminalOutputEffect::mark_buffer_received(session_id, true));
+        }
+        effects.push(RemoteTerminalOutputEffect::ack(session_id, Some(sequence), Some(data.chars().count() as i64)));
+        Ok(effects)
+    }
+
+    pub fn reject_proven_history(&mut self, session_id: &str) {
+        self.active_buffer_request_by_session.remove(session_id);
+        self.remove_restore_request(session_id);
+        self.assembler.remove(session_id);
+        self.gap_sessions.insert(session_id.to_owned());
+        if let Some(session) = self.sessions.get_mut(session_id) {
+            session.reset_transient(false);
+        }
     }
 
     // ---- accept ---------------------------------------------------------

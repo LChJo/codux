@@ -9,8 +9,10 @@ mod environment;
 mod manager;
 mod osc;
 mod viewport;
+#[cfg(windows)]
+mod t42_workload;
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn recv_until_contains(rx: &flume::Receiver<Vec<u8>>, needle: &str, timeout: Duration) -> String {
     let deadline = Instant::now() + timeout;
     let mut text = String::new();

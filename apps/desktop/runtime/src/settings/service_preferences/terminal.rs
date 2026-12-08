@@ -31,6 +31,21 @@ impl SettingsService {
         self.update_string("terminalShell", shell.trim().to_string())
     }
 
+    pub fn set_terminal_vt_backend(&self, value: &str) -> Result<SettingsSummary, String> {
+        // Report success only after the preference is persisted; a failed write
+        // must leave the cached settings summary unchanged.
+        ConfigStore::for_file(self.settings_path.clone()).update_sync(|raw| {
+            raw.insert(
+                "terminalVtBackend".to_string(),
+                Value::String(sanitize_terminal_vt_backend(value)),
+            );
+            if let Some(ai) = raw.get_mut("ai").and_then(Value::as_object_mut) {
+                ai.remove("runtimeTools");
+            }
+            Ok(summary_from_raw(raw))
+        })
+    }
+
     pub fn toggle_terminal_paste_images_as_paths(&self) -> Result<SettingsSummary, String> {
         let mut raw = self.raw_settings();
         let current = raw

@@ -342,6 +342,25 @@ impl CoduxApp {
         let app_for_search = app.clone();
         let app_for_favorites = app.clone();
         let terminal_id = terminal_id.to_string();
+        // Re-registering an existing view must not announce its old fallback again.
+        let new_view = self
+            .terminal_pane_registry
+            .get(&terminal_id)
+            .is_none_or(|registered| registered.view.entity_id() != pane.view.entity_id());
+        if new_view {
+            let (actual, reason) = pane.view.read(cx).vt_backend_report(cx);
+            if let Some(reason) = reason {
+                let message = self
+                    .text(
+                        "settings.terminal_vt_backend.creation_fallback",
+                        "New terminal uses {backend} ({reason})",
+                    )
+                    .replace("{backend}", &format!("{actual:?}"))
+                    .replace("{reason}", &reason);
+                self.status_message = message.clone();
+                self.show_toast(message, cx);
+            }
+        }
         let observer_terminal_id = terminal_id.clone();
         let title_terminal_id = terminal_id.clone();
         let search_terminal_id = terminal_id.clone();

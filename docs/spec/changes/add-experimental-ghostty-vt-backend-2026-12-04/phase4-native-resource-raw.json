@@ -1,0 +1,130 @@
+﻿{
+  "dll_sha256": "ac07aa2bb9185b9e0c00e5ee02abfa37a9b50eeb2a74002d764c157b1b6664a6",
+  "baseline": {
+    "rss_bytes": 23617536,
+    "private_bytes": 14888960,
+    "peak_rss_bytes": 25944064
+  },
+  "pages": [
+    {
+      "terminals": 1,
+      "memory": {
+        "rss_bytes": 23621632,
+        "private_bytes": 16482304,
+        "peak_rss_bytes": 25944064
+      },
+      "new_committed_rw_private_regions_by_bytes": {
+        "397312": 4
+      }
+    },
+    {
+      "terminals": 10,
+      "memory": {
+        "rss_bytes": 23687168,
+        "private_bytes": 30818304,
+        "peak_rss_bytes": 25944064
+      },
+      "new_committed_rw_private_regions_by_bytes": {
+        "397312": 40
+      }
+    },
+    {
+      "terminals": 100,
+      "memory": {
+        "rss_bytes": 24698880,
+        "private_bytes": 174452736,
+        "peak_rss_bytes": 25944064
+      },
+      "new_committed_rw_private_regions_by_bytes": {
+        "1904640": 1,
+        "397312": 400
+      }
+    }
+  ],
+  "released": {
+    "memory": {
+      "rss_bytes": 23953408,
+      "private_bytes": 15097856,
+      "peak_rss_bytes": 25944064
+    },
+    "new_regions": {
+      "1835008": 1
+    }
+  },
+  "image_limit_primary_bytes": 10000000,
+  "image_limit_alt_bytes": 10000000,
+  "image_samples": [
+    {
+      "submitted_id": 1,
+      "submitted_bytes": 3000000,
+      "stored_expected_pixel_bytes": {
+        "1": 3000000
+      },
+      "total": 3000000,
+      "memory": {
+        "rss_bytes": 27058176,
+        "private_bytes": 19591168,
+        "peak_rss_bytes": 28401664
+      }
+    },
+    {
+      "submitted_id": 2,
+      "submitted_bytes": 3000000,
+      "stored_expected_pixel_bytes": {
+        "1": 3000000,
+        "2": 3000000
+      },
+      "total": 6000000,
+      "memory": {
+        "rss_bytes": 30097408,
+        "private_bytes": 22867968,
+        "peak_rss_bytes": 31424512
+      }
+    },
+    {
+      "submitted_id": 3,
+      "submitted_bytes": 3000000,
+      "stored_expected_pixel_bytes": {
+        "1": 3000000,
+        "2": 3000000,
+        "3": 3000000
+      },
+      "total": 9000000,
+      "memory": {
+        "rss_bytes": 33198080,
+        "private_bytes": 26255360,
+        "peak_rss_bytes": 34553856
+      }
+    },
+    {
+      "submitted_id": 4,
+      "submitted_bytes": 3000000,
+      "stored_expected_pixel_bytes": {
+        "2": 3000000,
+        "3": 3000000,
+        "4": 3000000
+      },
+      "total": 9000000,
+      "memory": {
+        "rss_bytes": 33202176,
+        "private_bytes": 26243072,
+        "peak_rss_bytes": 37597184
+      }
+    }
+  ],
+  "alt_images": {
+    "5": 3000000,
+    "6": 3000000,
+    "7": 3000000
+  },
+  "both_screens_memory": {
+    "rss_bytes": 42450944,
+    "private_bytes": 37797888,
+    "peak_rss_bytes": 43839488
+  },
+  "primary_after_alt": {
+    "2": 3000000,
+    "3": 3000000,
+    "4": 3000000
+  }
+}

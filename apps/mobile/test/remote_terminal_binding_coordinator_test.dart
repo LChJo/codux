@@ -6,6 +6,8 @@ import 'package:codux_flutter/services/remote_terminal_binding_coordinator.dart'
 import 'package:codux_flutter/services/remote_terminal_output_controller.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'remote_terminal_output_controller_test.dart' show provenHistory;
+
 void main() {
   test('session baseline subscription starts correlated buffer request', () {
     final sent = <RelayEnvelope>[];
@@ -23,11 +25,43 @@ void main() {
     expect(sent.single.type, RemoteMessageType.resourceSubscribe);
     expect(sent.single.sessionId, 'term-1');
     expect(sent.single.payload, containsPair('baseline', true));
+    expect(sent.single.payload, containsPair('historyProofVersion', 1));
     expect(
       sent.single.payload,
       containsPair('requestId', 'req-session-term-1-1'),
     );
     expect(output.activeBufferRequestId('term-1'), 'req-session-term-1-1');
+  });
+
+  test('explicit history rejection suppresses automatic recovery retries', () {
+    final sent = <RelayEnvelope>[];
+    final coordinator = _coordinator(sent: sent);
+    coordinator.markHistoryRecoveryFailed('term-1');
+    for (final reason in [
+      'baseline-retry',
+      'stale-output-state',
+      'viewport-owner-refresh',
+      'sequence-gap',
+    ]) {
+      expect(
+        coordinator.subscribeSession(
+          sessionId: 'term-1',
+          reason: reason,
+          capability: TerminalBufferCapability.fallback,
+        ),
+        isFalse,
+      );
+    }
+    expect(sent, isEmpty);
+    expect(
+      coordinator.subscribeSession(
+        sessionId: 'term-1',
+        reason: 'bind-manual',
+        capability: TerminalBufferCapability.fallback,
+      ),
+      isTrue,
+    );
+    expect(sent, hasLength(1));
   });
 
   test('session live subscription skips baseline request', () {
@@ -46,6 +80,7 @@ void main() {
     expect(sent.single.sessionId, 'term-1');
     expect(sent.single.payload, isNot(contains('baseline')));
     expect(sent.single.payload, isNot(contains('requestId')));
+    expect(sent.single.payload, isNot(contains('historyProofVersion')));
     expect(output.activeBufferRequestId('term-1'), isNull);
   });
 
@@ -300,19 +335,22 @@ RemoteTerminalBindingCoordinator _coordinator({
 }
 
 void _cache(RemoteTerminalOutputController output, String sessionId) {
-  output.accept(
-    RelayEnvelope(
-      type: RemoteMessageType.terminalBuffer,
-      sessionId: sessionId,
-      payload: const {
-        'buffer': true,
-        'data': 'cached',
-        'offset': 0,
-        'bufferLength': 6,
-        'truncated': false,
-        'outputSeq': 1,
-      },
-    ),
+  const request = 'cache-seed';
+  expect(
+    output.startBufferRequest(sessionId, request, requireBaseline: true),
+    isTrue,
+  );
+  final effects = output.accept(
+    provenHistory(sessionId, request, 'cached', seq: 1),
     activeSessionId: sessionId,
   );
+  expect(
+    effects.map((effect) => effect.kind),
+    containsAll([
+      RemoteTerminalOutputEffectKind.markBufferReceived,
+      RemoteTerminalOutputEffectKind.ack,
+    ]),
+  );
+  expect(output.cachedOutput(sessionId), 'cached');
+  expect(output.hasActiveBufferRequest(sessionId), isFalse);
 }

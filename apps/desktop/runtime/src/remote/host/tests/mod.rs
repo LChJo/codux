@@ -24,6 +24,7 @@ pub(super) fn buffer_options(
     tail: bool,
 ) -> TerminalBaselineOptions {
     TerminalBaselineOptions {
+        history_proof_version: Some(codux_protocol::TERMINAL_HISTORY_PROOF_VERSION),
         max_chars,
         chunk_chars: None,
         request_id: request_id.map(ToOwned::to_owned),
@@ -40,6 +41,7 @@ pub(super) fn viewport_buffer_options(
     rows: u16,
 ) -> TerminalBaselineOptions {
     TerminalBaselineOptions {
+        history_proof_version: Some(codux_protocol::TERMINAL_HISTORY_PROOF_VERSION),
         max_chars,
         chunk_chars: None,
         request_id: request_id.map(ToOwned::to_owned),

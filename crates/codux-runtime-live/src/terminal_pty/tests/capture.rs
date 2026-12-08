@@ -172,6 +172,19 @@ fn utf8_decoder_keeps_split_multibyte_characters() {
 }
 
 #[test]
+fn utf8_decoder_preserves_valid_suffix_after_invalid_byte_across_reads() {
+    let bytes = b"\xff\x1b[31m\xe7\x95\x8c\x1b[32m\xe8\xaa\x9e";
+    let expected = "\u{fffd}\x1b[31m界\x1b[32m語";
+    for split in 0..=bytes.len() {
+        let mut pending = Vec::new();
+        let mut text = decode_utf8_output(&bytes[..split], &mut pending);
+        text.push_str(&decode_utf8_output(&bytes[split..], &mut pending));
+        text.push_str(&flush_utf8_decoder(&mut pending));
+        assert_eq!(text, expected, "read boundary {split}");
+    }
+}
+
+#[test]
 fn utf8_decoder_flushes_incomplete_tail_on_eof() {
     let mut pending = Vec::new();
     assert_eq!(decode_utf8_output(&[0xe6, 0x8e], &mut pending), "");

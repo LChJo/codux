@@ -130,6 +130,12 @@ mod runtime_actions;
 mod scroll_compat;
 mod settings;
 mod settings_actions;
+#[cfg(test)]
+mod vt_backend_test_support;
+#[cfg(all(test, windows))]
+mod vt_lifecycle_native;
+#[cfg(all(test, windows, feature = "smoke-loopback"))]
+mod vt_hosted_loopback;
 mod shell_utils;
 mod shortcuts;
 mod sidebars;

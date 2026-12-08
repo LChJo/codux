@@ -8,22 +8,31 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 
 if (process.platform === "win32") {
-  const localGuardResult = spawnSync("node", ["apps/desktop/scripts/release/package-gpui.mjs"], {
-    cwd: process.cwd(),
-    env: {
-      ...process.env,
-      CODUX_PACKAGE_GPUI_TEST_MODE: "false",
-      CODUX_PACKAGE_VERSION_PREPARED: "",
-      GITHUB_ACTIONS: "",
-      RELEASE_STAGE_DIR: path.join(os.tmpdir(), "codux-unprepared-package-test"),
-    },
-    encoding: "utf8",
-  });
-  assert.notEqual(localGuardResult.status, 0);
-  assert.match(
-    localGuardResult.stderr,
-    /Local packaging must increment and build the version first\. Run tools\/package-windows\.ps1/,
-  );
+  const guardDir = fs.mkdtempSync(path.join(os.tmpdir(), "codux-package-guard-"));
+  const errorPath = path.join(guardDir, "stderr");
+  const errorFd = fs.openSync(errorPath, "w");
+  try {
+    const localGuardResult = spawnSync(process.execPath, ["apps/desktop/scripts/release/package-gpui.mjs"], {
+      cwd: process.cwd(),
+      env: {
+        ...process.env,
+        CODUX_PACKAGE_GPUI_TEST_MODE: "false",
+        CODUX_PACKAGE_VERSION_PREPARED: "",
+        GITHUB_ACTIONS: "",
+        RELEASE_STAGE_DIR: path.join(guardDir, "stage"),
+      },
+      stdio: ["ignore", "ignore", errorFd],
+    });
+    assert.ifError(localGuardResult.error);
+    assert.notEqual(localGuardResult.status, 0);
+    assert.match(
+      fs.readFileSync(errorPath, "utf8"),
+      /Local packaging must increment and build the version first\. Run tools\/package-windows\.ps1/,
+    );
+  } finally {
+    fs.closeSync(errorFd);
+    fs.rmSync(guardDir, { recursive: true, force: true });
+  }
 }
 
 process.env.CODUX_PACKAGE_GPUI_TEST_MODE = "true";
@@ -57,7 +66,12 @@ assert.match(script, /CreateShortcut "\$SMPROGRAMS\\Codux\\Codux\.lnk"/);
 assert.match(script, /Uninstall\\Codux"$/m);
 assert.match(script, /"UninstallString"/);
 assert.match(script, /Exec '"\$INSTDIR\\Codux\.exe"'/);
+for (const file of ["ghostty-vt.dll", "ghostty-LICENSE", "THIRD-PARTY-NOTICES.txt", "SBOM.json"]) {
+  assert.ok(script.includes('Delete "$INSTDIR\\' + file + '"'), `uninstall should remove ${file}`);
+}
 assert.match(script, /RMDir \/r "\$INSTDIR\\Data"/);
+assert.ok(script.split('Section "Uninstall"')[0].includes('Delete "$INSTDIR\\ghostty-vt.dll"'));
+assert.ok(script.includes('RMDir /r "$INSTDIR\\ghostty-third-party"'));
 assert.match(script, /\/SD IDNO/);
 
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "codux-package-runtime-"));
@@ -101,7 +115,40 @@ if (process.platform === "win32") {
     process.env.CODUX_RELEASE_BINARY_DIR = binaryDir;
     process.env.CODUX_TEST_PACKAGE_DIR = packageDir;
     process.env.CODUX_TEST_SKIP_MAKENSIS = "true";
-    __testPackageWindows();
+    const metadata = {
+      packages: [
+        { name: "sample", version: "1.2.3", source: "registry+fixture", license: "MIT OR Apache-2.0", license_file: null },
+        { name: "unlisted", version: "1.0.0", source: "git+fixture", license: null, license_file: null },
+      ],
+    };
+    const ghosttyDir = path.join("apps", "desktop", "resources", "ghostty", "x64");
+    assert.throws(() => __testPackageWindows(metadata), /Ghostty/);
+    fs.copyFileSync(path.join(ghosttyDir, "ghostty-vt.dll"), path.join(binaryDir, "ghostty-vt.dll"));
+    __testPackageWindows(metadata);
+    const sbom = JSON.parse(fs.readFileSync(path.join(packageDir, "SBOM.json"), "utf8"));
+    assert.ok(sbom.components.some((c) => c.name === "sample" && c.license === "MIT OR Apache-2.0"));
+    assert.ok(sbom.components.some((c) => c.name === "unlisted" && c.license === null));
+    assert.ok(sbom.components.some((c) => c.name === "ConPTY"));
+    assert.equal(sbom.ghostty, true);
+    const notices = fs.readFileSync(path.join(packageDir, "THIRD-PARTY-NOTICES.txt"), "utf8");
+    assert.match(notices, /sample.*MIT OR Apache-2.0/);
+    assert.match(notices, /unlisted.*NOT DECLARED/);
+    const firstSbom = fs.readFileSync(path.join(packageDir, "SBOM.json"), "utf8");
+    __testPackageWindows({ packages: [...metadata.packages].reverse() });
+    assert.equal(fs.readFileSync(path.join(packageDir, "SBOM.json"), "utf8"), firstSbom);
+    assert.equal(fs.readFileSync(path.join(packageDir, "THIRD-PARTY-NOTICES.txt"), "utf8"), notices);
+    for (const [source, dest] of [["ghostty-vt.dll", "ghostty-vt.dll"], ["LICENSE", "ghostty-LICENSE"]]) {
+      assert.deepEqual(fs.readFileSync(path.join(packageDir, dest)), fs.readFileSync(path.join(ghosttyDir, source)));
+    }
+    const onScript = __testWindowsNsisScript(packageDir, path.join(packageDir, "setup.exe"));
+    assert.ok(!onScript.split('Section "Uninstall"')[0].includes('Delete "$INSTDIR\\ghostty-vt.dll"'));
+    const onSbom = JSON.parse(fs.readFileSync(path.join(packageDir, "SBOM.json"), "utf8"));
+    assert.ok(onSbom.components.some((c) => c.name === "Ghostty" && c.version === "1.0.2" && c.license === "MIT"));
+    assert.equal(fs.existsSync(path.join(packageDir, "ghostty-vt.lib")), false);
+    assert.ok(onSbom.components.some((c) => c.name === "uucode" && c.license === "MIT AND Unicode-3.0"));
+    assert.ok(fs.existsSync(path.join(packageDir, "ghostty-third-party", "uucode", "LICENSE.md")));
+    fs.writeFileSync(path.join(binaryDir, "ghostty-vt.dll"), "not the pin");
+    assert.throws(() => __testPackageWindows(metadata), /pin mismatch/);
     process.env.CODUX_RELEASE_BINARY_DIR = oldBinaryDir;
     process.env.CODUX_TEST_PACKAGE_DIR = oldTestPackageDir;
     process.env.CODUX_TEST_SKIP_MAKENSIS = oldSkipMakensis;

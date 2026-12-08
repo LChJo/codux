@@ -1,7 +1,10 @@
 [package]
 name = "codux-runtime"
-version = "2.1.5"
+version = "2.1.6"
 edition = "2024"
+
+[features]
+smoke-loopback = ["codux-remote-transport/smoke-loopback"]
 
 [dependencies]
 aes-gcm = "0.10"

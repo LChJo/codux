@@ -623,7 +623,7 @@ fn send_terminal_baseline(
     let viewport = baseline_viewport(payload);
     let use_viewport = apply_baseline_viewport(driver, session_id, device_id, viewport);
     let output_seq = fanout_state.current_seq(session_id);
-    let viewport_max_lines = use_viewport.then(|| {
+    let viewport_max_lines = (use_viewport && payload["historyProofVersion"].as_u64() != Some(codux_protocol::TERMINAL_HISTORY_PROOF_VERSION)).then(|| {
         viewport
             .map(|viewport| viewport.rows.max(8) as usize)
             .unwrap_or(8)
@@ -631,41 +631,16 @@ fn send_terminal_baseline(
     let baseline = driver
         .baseline_snapshot(session_id, max_chars, viewport_max_lines)
         .ok();
-    let baseline_failed = baseline.is_none();
-    let (data, offset, buffer_length, buffer_end, screen_data, screen_wrapped_rows) = baseline
-        .map(|baseline| {
-            let (screen_data, screen_wrapped_rows) = (!baseline.screen.data.is_empty())
-                .then(|| {
-                    (
-                        Some(baseline.screen.data),
-                        Some(baseline.screen.wrapped_rows),
-                    )
-                })
-                .unwrap_or_default();
-            (
-                baseline.data,
-                baseline.offset,
-                baseline.buffer_length,
-                baseline.buffer_end,
-                screen_data,
-                screen_wrapped_rows,
-            )
-        })
-        .unwrap_or_default();
-    let window = RemoteTerminalBufferWindow {
-        data,
-        screen_data,
-        screen_wrapped_rows,
-        offset,
-        total_characters: buffer_length,
-        buffer_end: Some(buffer_end),
-        truncated: false,
-        output_seq: Some(output_seq),
-        request_id,
-        tail: true,
-        has_previous: offset > 0,
-        baseline_failed,
+    let mut window = match baseline {
+        Some(baseline) => baseline.into_history_window(session_id, request_id, output_seq),
+        None => RemoteTerminalBufferWindow {
+            data: String::new(), screen_data: None, screen_wrapped_rows: None,
+            offset: 0, total_characters: 0, buffer_end: Some(0),
+            truncated: false, output_seq: Some(output_seq), request_id,
+            tail: true, has_previous: false, baseline_failed: true, history_proof: None,
+        },
     };
+    codux_protocol::protect_terminal_history(&mut window, payload["historyProofVersion"].as_u64());
     for payload in terminal_buffer_payloads(&window, output_seq, chunk_chars) {
         let mut envelope =
             json!({ "type": REMOTE_TERMINAL_OUTPUT, "sessionId": session_id, "payload": payload });

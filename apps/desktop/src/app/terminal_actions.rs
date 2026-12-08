@@ -423,6 +423,7 @@ impl CoduxApp {
             pty_config.clone(),
             self.terminal_config_from_settings(),
         );
+        self.status_message = "terminal split added".to_string();
         self.register_terminal_pane(pane_terminal_id.as_deref(), &terminal, cx);
         let active_runtime_id = pane_terminal_id.clone();
         terminal.view.read(cx).focus_handle().focus(window, cx);
@@ -442,7 +443,6 @@ impl CoduxApp {
         self.set_terminal_split_tree(Some(split_tree));
         self.select_active_terminal_runtime_id(active_runtime_id.as_deref());
         self.focus_active_terminal(window, cx);
-        self.status_message = "terminal split added".to_string();
         self.sync_terminal_state_after_layout_change(cx);
         self.spawn_attach_pending_terminals(None, vec![(pty_config, attach)], cx);
         self.invalidate_terminal_workspace(cx);

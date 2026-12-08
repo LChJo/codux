@@ -1041,6 +1041,7 @@ fn is_forbidden_ip(ip: IpAddr) -> bool {
 /// handle and the slot it has been stored in (for replies).
 async fn connect_serving_host(
     cfg: &AgentHostConfig,
+    smoke: bool,
 ) -> Result<(Arc<dyn RemoteTransport>, TransportSlot, AgentPairingState), String> {
     let slot: TransportSlot = Arc::new(Mutex::new(None));
     let candidate: CandidateSlot = Arc::new(Mutex::new(None));
@@ -1085,68 +1086,67 @@ async fn connect_serving_host(
         host_id: cfg.host_id.clone(),
         host_token: cfg.host_token.clone(),
     };
-    let host = RemoteTransportFactory::connect_host(
-        &config,
-        RemoteHostTransportHandlers {
-            on_message: make_handler(AgentMessageHandlerContext {
-                slot: Arc::clone(&slot),
-                runtime: tokio::runtime::Handle::current(),
-                driver: Arc::clone(&driver),
-                fanout: fanout.clone(),
-                indexer: indexer.clone(),
-                ai_current_sessions: Arc::clone(&ai_current_sessions),
-                ai_stats_watchers: Arc::clone(&ai_stats_watchers),
-                host_id: cfg.host_id.clone(),
-                name: cfg.name.clone(),
-            }),
-            on_upload: Arc::new(|_| Ok(())),
-            on_state: {
-                let driver = Arc::clone(&driver);
-                let fanout = fanout.clone();
-                let ai_stats_watchers = Arc::clone(&ai_stats_watchers);
-                Arc::new(move |device_id, state| {
-                    if matches!(state.as_str(), "closed" | "failed" | "disconnected") {
-                        remove_device_state(&device_id, &driver, &fanout, &ai_stats_watchers);
-                    }
-                })
-            },
-            on_pairing: {
-                let pairing = pairing.clone();
-                let candidate = Arc::clone(&candidate);
-                let host_id = cfg.host_id.clone();
-                let name = cfg.name.clone();
-                let relay_authentication = cfg.relay_authentication.clone();
-                Arc::new(move |handshake| {
-                    pairing
-                        .confirm(
-                            handshake,
-                            &candidate,
-                            &host_id,
-                            &name,
-                            &relay_authentication,
-                        )
-                        .map_err(|error| {
-                            eprintln!("Agent pairing rejected: {error}");
-                        })
-                        .ok()
-                })
-            },
-            on_authorize: {
-                let pairing = pairing.clone();
-                Arc::new(move |device_id, device_token| {
-                    pairing.is_authorized(device_id, device_token)
-                })
-            },
-            on_web_tunnel_tcp_connect: {
-                let pairing = pairing.clone();
-                Some(Arc::new(move |request| {
-                    authorize_web_tunnel_tcp_connect(&pairing, request)
-                }))
-            },
-            on_log: None,
+    let handlers = RemoteHostTransportHandlers {
+        on_message: make_handler(AgentMessageHandlerContext {
+            slot: Arc::clone(&slot),
+            runtime: tokio::runtime::Handle::current(),
+            driver: Arc::clone(&driver),
+            fanout: fanout.clone(),
+            indexer: indexer.clone(),
+            ai_current_sessions: Arc::clone(&ai_current_sessions),
+            ai_stats_watchers: Arc::clone(&ai_stats_watchers),
+            host_id: cfg.host_id.clone(),
+            name: cfg.name.clone(),
+        }),
+        on_upload: Arc::new(|_| Ok(())),
+        on_state: {
+            let driver = Arc::clone(&driver);
+            let fanout = fanout.clone();
+            let ai_stats_watchers = Arc::clone(&ai_stats_watchers);
+            Arc::new(move |device_id, state| {
+                if matches!(state.as_str(), "closed" | "failed" | "disconnected") {
+                    remove_device_state(&device_id, &driver, &fanout, &ai_stats_watchers);
+                }
+            })
         },
-    )
-    .await?;
+        on_pairing: {
+            let pairing = pairing.clone();
+            let candidate = Arc::clone(&candidate);
+            let host_id = cfg.host_id.clone();
+            let name = cfg.name.clone();
+            let relay_authentication = cfg.relay_authentication.clone();
+            Arc::new(move |handshake| {
+                pairing
+                    .confirm(
+                        handshake,
+                        &candidate,
+                        &host_id,
+                        &name,
+                        &relay_authentication,
+                    )
+                    .map_err(|error| {
+                        eprintln!("Agent pairing rejected: {error}");
+                    })
+                    .ok()
+            })
+        },
+        on_authorize: {
+            let pairing = pairing.clone();
+            Arc::new(move |device_id, device_token| pairing.is_authorized(device_id, device_token))
+        },
+        on_web_tunnel_tcp_connect: {
+            let pairing = pairing.clone();
+            Some(Arc::new(move |request| {
+                authorize_web_tunnel_tcp_connect(&pairing, request)
+            }))
+        },
+        on_log: None,
+    };
+    let host = if smoke {
+        crate::smoke::connect_host(&config, handlers).await?
+    } else {
+        RemoteTransportFactory::connect_host(&config, handlers).await?
+    };
     if let Ok(mut guard) = slot.lock() {
         *guard = Some(Arc::clone(&host));
     }
@@ -1284,7 +1284,7 @@ impl codux_runtime_core::ai_stats::RemoteAICurrentSessionProvider
 /// Run the headless host until the process is stopped, printing the pairing
 /// candidate so a controller can connect.
 pub async fn run_host(cfg: AgentHostConfig) -> Result<(), String> {
-    let (host, _slot, pairing) = connect_serving_host(&cfg).await?;
+    let (host, _slot, pairing) = connect_serving_host(&cfg, false).await?;
     let web_test = match crate::web_test::start_background() {
         Ok(server) => Some(server),
         Err(error) => {
@@ -1387,6 +1387,14 @@ fn new_agent_pairing_credential() -> Result<AgentPairingCredential, String> {
     })
 }
 
+fn serve_terminal_fixture() -> (&'static str, &'static str) {
+    if cfg!(windows) {
+        ("cmd.exe /D /Q", "echo codux-terminal-^ok\r")
+    } else {
+        ("sh", "printf '%s%s' codux-terminal- ok\n")
+    }
+}
+
 /// In-process round trip: stand up the serving host, connect a controller, and
 /// exercise the full file domain (list, mkdir, write, read, delete) end to end.
 /// Proves the headless host actually serves real domains over the transport.
@@ -1399,22 +1407,27 @@ pub async fn run_serve_smoke_async() -> Result<String, String> {
         host_token: "token-serve-smoke".to_string(),
         name: "codux-agent-smoke".to_string(),
         relay_preset: "global".to_string(),
-        relay_url: "https://relay.example".to_string(),
+        relay_url: if cfg!(feature = "smoke-loopback") {
+            String::new()
+        } else {
+            "https://relay.example".to_string()
+        },
         relay_authentication: String::new(),
     };
     // Keep the smoke's project store out of the real ~/.codux-agent.
     let data_dir = std::env::temp_dir().join(format!("codux-agent-data-{}", std::process::id()));
+    std::fs::create_dir_all(&data_dir).map_err(|error| error.to_string())?;
     // Safe: the smoke sets this before any host/controller task is spawned.
     unsafe {
         std::env::set_var("CODUX_AGENT_DATA_DIR", &data_dir);
     }
-    let (host, _slot, pairing) = connect_serving_host(&cfg).await?;
+    let (host, _slot, pairing) = connect_serving_host(&cfg, true).await?;
     let (node_id, relay_url) = host
         .iroh_candidate()
         .ok_or_else(|| "iroh host candidate missing".to_string())?;
 
-    // Every reply from the host is forwarded as (type, payload).
-    let (reply_tx, mut reply_rx) = mpsc::unbounded_channel::<(String, Value)>();
+    // Preserve envelope session identity for terminal replies.
+    let (reply_tx, mut reply_rx) = mpsc::unbounded_channel::<Value>();
     let device_id = "device-serve-smoke".to_string();
     let controller_config = RemoteControllerTransportConfig {
         relay_url: cfg.relay_url.clone(),
@@ -1423,21 +1436,22 @@ pub async fn run_serve_smoke_async() -> Result<String, String> {
         device_token: "token-serve-smoke".to_string(),
         transports: vec![RemoteTransportCandidate {
             kind: REMOTE_TRANSPORT_IROH.to_string(),
-            url: "https://relay.example/v3".to_string(),
+            url: if cfg!(feature = "smoke-loopback") {
+                String::new()
+            } else {
+                "https://relay.example/v3".to_string()
+            },
             node_id,
             relay_url,
             ticket: host.iroh_endpoint_ticket().unwrap_or_default(),
             relay_authentication: String::new(),
         }],
     };
-    let controller = RemoteTransportFactory::connect_controller(
+    let controller = crate::smoke::connect_controller(
         &controller_config,
         Arc::new(move |_source: String, data: Vec<u8>| {
-            if let Ok(envelope) = serde_json::from_slice::<Value>(&data)
-                && let Some(kind) = envelope.get("type").and_then(Value::as_str)
-            {
-                let payload = envelope.get("payload").cloned().unwrap_or(Value::Null);
-                let _ = reply_tx.send((kind.to_string(), payload));
+            if let Ok(envelope) = serde_json::from_slice::<Value>(&data) {
+                let _ = reply_tx.send(envelope);
             }
         }),
         Arc::new(|_, _| {}),
@@ -1455,26 +1469,31 @@ pub async fn run_serve_smoke_async() -> Result<String, String> {
         }
         Ok(())
     };
-    async fn expect(
-        rx: &mut mpsc::UnboundedReceiver<(String, Value)>,
+    async fn expect_envelope(
+        rx: &mut mpsc::UnboundedReceiver<Value>,
         want: &str,
     ) -> Result<Value, String> {
         loop {
-            let (kind, payload) =
-                tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
-                    .await
-                    .map_err(|_| format!("timeout waiting for {want}"))?
-                    .ok_or_else(|| format!("channel closed waiting for {want}"))?;
+            let envelope = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+                .await
+                .map_err(|_| format!("timeout waiting for {want}"))?
+                .ok_or_else(|| format!("channel closed waiting for {want}"))?;
+            let kind = envelope.get("type").and_then(Value::as_str).unwrap_or("");
             if kind == want {
-                return Ok(payload);
+                return Ok(envelope);
             }
             if kind == REMOTE_ERROR {
+                let payload = &envelope["payload"];
                 return Err(format!(
                     "host error while waiting for {want}: {}",
                     payload.get("message").and_then(Value::as_str).unwrap_or("")
                 ));
             }
         }
+    }
+
+    async fn expect(rx: &mut mpsc::UnboundedReceiver<Value>, want: &str) -> Result<Value, String> {
+        Ok(expect_envelope(rx, want).await?["payload"].clone())
     }
 
     let run = async {
@@ -1519,6 +1538,7 @@ pub async fn run_serve_smoke_async() -> Result<String, String> {
             ));
         }
 
+        eprintln!("serve pairing and host.metrics verified");
         // 1. list
         request(REMOTE_FILE_LIST, json!({ "purpose": "projectFiles" }))?;
         let listed = expect(&mut reply_rx, REMOTE_FILE_LIST).await?;
@@ -1590,8 +1610,12 @@ pub async fn run_serve_smoke_async() -> Result<String, String> {
             return Err("delete did not remove the directory".to_string());
         }
 
+        eprintln!("serve file list/mkdir/write/read/delete + blob read/write verified");
         // 3. project domain (add / remove)
-        let project_path = format!("/tmp/codux-agent-project-{}", std::process::id());
+        let project_path =
+            std::env::temp_dir().join(format!("codux-agent-project-{}", std::process::id()));
+        std::fs::create_dir_all(&project_path).map_err(|error| error.to_string())?;
+        let project_path = project_path.to_string_lossy().into_owned();
         request(
             REMOTE_PROJECT_ADD,
             json!({ "path": project_path, "name": "Smoke" }),
@@ -1624,42 +1648,67 @@ pub async fn run_serve_smoke_async() -> Result<String, String> {
             return Err("project.remove did not remove the project".to_string());
         }
 
+        eprintln!("serve project add/remove verified");
         // 4. terminal domain (create -> input -> streamed output -> close)
+        let (command, input) = serve_terminal_fixture();
         request(
             REMOTE_TERMINAL_CREATE,
-            json!({ "command": "sh", "cwd": "/tmp" }),
+            json!({ "command": command, "cwd": project_path }),
         )?;
-        let created = expect(&mut reply_rx, REMOTE_TERMINAL_CREATED).await?;
+        let created = expect_envelope(&mut reply_rx, REMOTE_TERMINAL_CREATED).await?;
         let terminal_id = created
             .get("sessionId")
             .and_then(Value::as_str)
-            .ok_or_else(|| "terminal.create returned no sessionId".to_string())?
+            .filter(|id| !id.is_empty() && created["payload"]["id"].as_str() == Some(*id))
+            .ok_or_else(|| {
+                format!("terminal.create missing matching envelope sessionId/payload id: {created}")
+            })?
             .to_string();
         request(
             REMOTE_TERMINAL_INPUT,
-            json!({ "sessionId": terminal_id, "data": "printf codux-terminal-ok\n" }),
+            json!({ "sessionId": terminal_id, "data": input }),
         )?;
         let marker = "codux-terminal-ok";
+        let mut observed = String::new();
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(8);
         loop {
-            let (kind, payload) =
-                tokio::time::timeout(std::time::Duration::from_secs(8), reply_rx.recv())
-                    .await
-                    .map_err(|_| "timeout waiting for terminal output".to_string())?
-                    .ok_or_else(|| "channel closed waiting for terminal output".to_string())?;
-            if kind == REMOTE_TERMINAL_OUTPUT {
-                let data = payload.get("data").and_then(Value::as_str).unwrap_or("");
-                if data.contains(marker) {
+            let envelope = tokio::time::timeout_at(deadline, reply_rx.recv())
+                .await
+                .map_err(|_| "timeout waiting for terminal output".to_string())?
+                .ok_or_else(|| "channel closed waiting for terminal output".to_string())?;
+            if envelope["type"].as_str() == Some(REMOTE_TERMINAL_OUTPUT)
+                && envelope["sessionId"].as_str() == Some(terminal_id.as_str())
+            {
+                let data = envelope["payload"]["data"].as_str().unwrap_or("");
+                observed.push_str(data);
+                if observed.contains(marker) {
+                    eprintln!("serve terminal output marker={marker}");
                     break;
                 }
             }
         }
         request(REMOTE_TERMINAL_CLOSE, json!({ "sessionId": terminal_id }))?;
-        expect(&mut reply_rx, REMOTE_TERMINAL_CLOSED).await?;
+        let closed = expect_envelope(&mut reply_rx, REMOTE_TERMINAL_CLOSED).await?;
+        if closed["sessionId"].as_str() != Some(terminal_id.as_str()) {
+            return Err(format!(
+                "terminal.close returned mismatched session: {closed}"
+            ));
+        }
 
+        eprintln!("serve terminal create/input/output/close verified");
         // 5. git domain (status against a fresh temp repo)
         let repo_dir = std::env::temp_dir().join(format!("codux-agent-git-{}", std::process::id()));
         let repo_dir = repo_dir.to_string_lossy().to_string();
-        git2::Repository::init(&repo_dir).map_err(|error| error.to_string())?;
+        let repo = git2::Repository::init(&repo_dir).map_err(|error| error.to_string())?;
+        let mut config = repo.config().map_err(|error| error.to_string())?;
+        config
+            .set_str("user.name", "Codux Smoke")
+            .map_err(|error| error.to_string())?;
+        config
+            .set_str("user.email", "smoke@example.invalid")
+            .map_err(|error| error.to_string())?;
+        drop(config);
+        drop(repo);
         std::fs::write(format!("{repo_dir}/probe.txt"), "x").map_err(|error| error.to_string())?;
         request(
             REMOTE_GIT_STATUS,
@@ -1744,8 +1793,12 @@ pub async fn run_serve_smoke_async() -> Result<String, String> {
         }
         let _ = std::fs::remove_dir_all(&repo_dir);
 
+        eprintln!("serve git status/stage/commit/branch/diff + worktree list/create verified");
         // 6. ai stats domain (single-reply usage snapshot for a project)
-        let stats_project = format!("/tmp/codux-agent-ai-{}", std::process::id());
+        let stats_project =
+            std::env::temp_dir().join(format!("codux-agent-ai-{}", std::process::id()));
+        std::fs::create_dir_all(&stats_project).map_err(|error| error.to_string())?;
+        let stats_project = stats_project.to_string_lossy().into_owned();
         request(
             REMOTE_PROJECT_ADD,
             json!({ "path": stats_project, "name": "AI" }),
@@ -1773,6 +1826,7 @@ pub async fn run_serve_smoke_async() -> Result<String, String> {
             return Err("ai.stats reply missing sessions array".to_string());
         }
 
+        eprintln!("serve ai.stats verified");
         // ai.state: full AIHistoryProjectState for a desktop controller
         request(
             REMOTE_AI_STATE,
@@ -1785,6 +1839,7 @@ pub async fn run_serve_smoke_async() -> Result<String, String> {
             ));
         }
 
+        eprintln!("serve ai.state verified");
         // memory.read: the host runs the codux-memory engine against its store.
         request(
             REMOTE_MEMORY_READ,
@@ -1810,6 +1865,7 @@ pub async fn run_serve_smoke_async() -> Result<String, String> {
             return Err(format!("memory.extract reply missing op: {extract}"));
         }
 
+        eprintln!("serve memory.read/extract verified");
         // ai.session: the host runs the codux-ai-sessions engine. An unknown
         // detail request must return a correlated protocol error.
         request(
@@ -1821,6 +1877,7 @@ pub async fn run_serve_smoke_async() -> Result<String, String> {
             return Err(format!("ai.session reply missing error: {session}"));
         }
 
+        eprintln!("serve ai.session verified");
         Ok::<(), String>(())
     };
     let result = run.await;
@@ -1835,6 +1892,14 @@ pub async fn run_serve_smoke_async() -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn smoke_serve_terminal_fixture_cannot_match_echo() {
+        let (command, input) = serve_terminal_fixture();
+        assert!(!command.contains("codux-terminal-ok"));
+        assert!(!input.contains("codux-terminal-ok"));
+        assert!(input.ends_with(if cfg!(windows) { "\r" } else { "\n" }));
+    }
 
     #[test]
     fn remove_ai_stats_watcher_device_clears_every_project() {

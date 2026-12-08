@@ -370,12 +370,23 @@ pub(super) fn settings_select_state(
     cx: &mut Context<CoduxApp>,
     action: impl Fn(&mut CoduxApp, String, &mut Window, &mut Context<CoduxApp>) + 'static,
 ) -> AnyElement {
-    let (disabled, language) = state;
-    let select_id = format!("settings-select-{}", id.into());
     let options = options
         .into_iter()
         .map(|(value, label)| CoduxSelectOption::new(value, label))
         .collect();
+    settings_select_options(id, value, options, state, cx, action)
+}
+
+pub(super) fn settings_select_options(
+    id: impl Into<String>,
+    value: &str,
+    options: Vec<CoduxSelectOption>,
+    state: (bool, &str),
+    cx: &mut Context<CoduxApp>,
+    action: impl Fn(&mut CoduxApp, String, &mut Window, &mut Context<CoduxApp>) + 'static,
+) -> AnyElement {
+    let (disabled, language) = state;
+    let select_id = format!("settings-select-{}", id.into());
     codux_select(
         CoduxSelectConfig {
             id: select_id,

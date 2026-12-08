@@ -31,6 +31,8 @@ impl RemoteTransportFactory {
 
     pub(crate) async fn connect_host(
         settings: &RemoteSettings,
+        #[cfg(feature = "smoke-loopback")]
+        smoke_loopback: bool,
         on_message: RemoteTransportMessageHandler,
         on_upload: RemoteTransportUploadHandler,
         on_state: RemoteTransportStateHandler,
@@ -38,9 +40,7 @@ impl RemoteTransportFactory {
         on_authorize: RemoteTransportAuthorizationHandler,
         on_web_tunnel_tcp_connect: Option<WebTunnelTcpConnectHandler>,
     ) -> Result<Arc<dyn RemoteTransport>, String> {
-        SharedTransportFactory::connect_host(
-            &host_transport_config(settings),
-            RemoteHostTransportHandlers {
+        let handlers = RemoteHostTransportHandlers {
                 on_message,
                 on_upload,
                 on_state,
@@ -50,9 +50,16 @@ impl RemoteTransportFactory {
                 on_log: Some(Arc::new(|message| {
                     crate::runtime_trace::runtime_trace("remote", &message);
                 })),
-            },
-        )
-        .await
+            };
+        #[cfg(feature = "smoke-loopback")]
+        if smoke_loopback {
+            let mut handlers = handlers;
+            handlers.on_log = Some(Arc::new(|message| eprintln!("{message}")));
+            return SharedTransportFactory::connect_host_smoke_loopback(
+                &host_transport_config(settings), handlers,
+            ).await;
+        }
+        SharedTransportFactory::connect_host(&host_transport_config(settings), handlers).await
     }
 }
 

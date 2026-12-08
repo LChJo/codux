@@ -35,6 +35,7 @@ class TerminalBufferCapability {
     this.requestId = false,
     this.screenData = false,
     this.baselineFailed = false,
+    this.historyProofVersion,
     this.staleOutput = false,
     this.viewportKeyframe = false,
   });
@@ -47,6 +48,7 @@ class TerminalBufferCapability {
   final bool requestId;
   final bool screenData;
   final bool baselineFailed;
+  final int? historyProofVersion;
   final bool staleOutput;
   final bool viewportKeyframe;
 
@@ -81,6 +83,7 @@ class TerminalBufferCapability {
       requestId: terminalBuffer['requestId'] == true,
       screenData: terminalBuffer['screenData'] == true,
       baselineFailed: terminalBuffer['baselineFailed'] == true,
+      historyProofVersion: terminalBuffer['historyProofVersion'] == 1 ? 1 : null,
       staleOutput:
           terminalOutput is Map && terminalOutput['staleOutput'] == true,
       viewportKeyframe:

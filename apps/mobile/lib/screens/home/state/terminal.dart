@@ -198,6 +198,16 @@ extension _HomePageTerminal on HomeController {
           // the shared notifier so it repaints only that subtree (no full-page
           // setState / keyboard-inset / layout recompute per live frame).
           _terminalRepaint.tick();
+        case RemoteTerminalOutputEffectKind.historyRecoveryFailed:
+          final sessionId = effect.sessionId;
+          if (sessionId == null) break;
+          _terminalBindingCoordinator.markHistoryRecoveryFailed(sessionId);
+          _terminalBufferRetry.resetSession(sessionId);
+          _viewportOwnerRefreshAfterBaseline.remove(sessionId);
+          if (sessionId == _sessionId && mounted) {
+            _applyState(() => _setTerminalBufferLoading(false));
+            _showSnack(effect.error ?? 'Terminal history recovery failed');
+          }
         case RemoteTerminalOutputEffectKind.requestBaselineResync:
           final sessionId = effect.sessionId;
           if (sessionId != null) {
@@ -243,9 +253,6 @@ extension _HomePageTerminal on HomeController {
   void _removeTerminalSessionState(String sessionId) {
     final id = sessionId.trim();
     if (id.isEmpty) return;
-    if (_sessionId == id) {
-      _cancelTerminalBaselineRearm();
-    }
     _terminalOutputController.removeSession(id);
     _terminalBufferRetry.resetSession(id);
     _terminalInputSender.clear(sessionId: id);
@@ -335,36 +342,6 @@ extension _HomePageTerminal on HomeController {
     );
   }
 
-  /// Slow heartbeat after the fast retry burst gave up. Re-requests the baseline
-  /// for the still-visible session; if it lands the retry coordinator stops, if
-  /// it gives up again this re-arms, so a merely-slow (still connected) link
-  /// heals on its own without a manual project switch / reconnect.
-  void _scheduleTerminalBaselineRearm(String sessionId) {
-    _terminalBaselineRearmTimer?.cancel();
-    _terminalBaselineRearmTimer = Timer(const Duration(seconds: 10), () {
-      _terminalBaselineRearmTimer = null;
-      if (!mounted || _disposing) return;
-      if (_sessionId != sessionId || !_transportConnected) return;
-      final requested = _terminalBindingCoordinator.subscribeSession(
-        sessionId: sessionId,
-        reason: 'baseline-rearm',
-        capability: _terminalBufferCapability,
-        replaceActive: true,
-      );
-      if (requested) {
-        _trackTerminalBaselineRequest(sessionId);
-      } else {
-        // Transport busy right now -- check back on the next heartbeat.
-        _scheduleTerminalBaselineRearm(sessionId);
-      }
-    });
-  }
-
-  void _cancelTerminalBaselineRearm() {
-    _terminalBaselineRearmTimer?.cancel();
-    _terminalBaselineRearmTimer = null;
-  }
-
   String _nextTerminalBufferRequestId(String sessionId) {
     _terminalBufferRequestCounter += 1;
     return '${DateTime.now().microsecondsSinceEpoch}-$_terminalBufferRequestCounter-$sessionId';
@@ -375,10 +352,6 @@ extension _HomePageTerminal on HomeController {
       sessionId: sessionId,
       activeSessionId: _sessionId,
     );
-    // A complete baseline landed: stop the slow heal heartbeat for it.
-    if (sessionId == null || sessionId == _sessionId) {
-      _cancelTerminalBaselineRearm();
-    }
     if (_terminalBufferLoading && mounted) {
       _applyState(() => _setTerminalBufferLoading(false));
     }

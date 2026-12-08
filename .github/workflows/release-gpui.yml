@@ -99,7 +99,11 @@ jobs:
         shell: bash
         run: |
           node apps/desktop/scripts/release/prepare-release.mjs "$SOURCE_TAG" "$RELEASE_CHANNEL"
-          cargo build --locked --release -p codux -p codux-wrapper-helper --target "$CARGO_BUILD_TARGET"
+          if [[ "$CARGO_BUILD_TARGET" == "x86_64-pc-windows-msvc" ]]; then
+            cargo build --locked --release -p codux -p codux-wrapper-helper --target "$CARGO_BUILD_TARGET" --features codux/ghostty-vt
+          else
+            cargo build --locked --release -p codux -p codux-wrapper-helper --target "$CARGO_BUILD_TARGET"
+          fi
       - name: Package desktop
         shell: bash
         env:

@@ -15,7 +15,7 @@ All notable changes to this project will be documented in this file.
 
 - The task column's Session History section is now the **Handoffs** section. Session token statistics remain available in the AI stats sidebar.
 - Removed the session **fork** action and its one-shot temp prompt file. Handing work to another session now goes through a persisted handoff artifact; the `fork` operation was dropped from the shared `ai.session` dispatch table on both the desktop and headless hosts.
-- Transcript tail reading and cleaning moved into the shared `codux-handoff` crate so there is one cleaner rather than two that could drift on what is safe to carry forward.
+- Transcript tail reading and cleaning moved into the shared `codux-memory::transcript` module so there is one cleaner rather than two that could drift on what is safe to carry forward.
 
 ### Fixed
 

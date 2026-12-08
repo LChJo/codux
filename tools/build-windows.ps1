@@ -15,7 +15,11 @@ Write-Host "Repository: $RepoRoot"
 Write-Host "Target: $Target"
 cargo --version
 
-cargo build --locked -p codux -p codux-wrapper-helper --release --target $Target
+$buildArgs = @("build", "--locked", "-p", "codux", "-p", "codux-wrapper-helper", "--release", "--target", $Target)
+if ($Target -eq "x86_64-pc-windows-msvc") {
+    $buildArgs += @("--features", "codux/ghostty-vt")
+}
+cargo @buildArgs
 if ($LASTEXITCODE -ne 0) {
     throw "Windows cargo build failed with exit code $LASTEXITCODE"
 }

@@ -63,6 +63,27 @@ impl TerminalJob {
         }
         Ok(())
     }
+
+    #[cfg(test)]
+    fn active_processes(&self) -> io::Result<u32> {
+        use windows_sys::Win32::System::JobObjects::{
+            JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JobObjectBasicAccountingInformation,
+            QueryInformationJobObject,
+        };
+        let mut accounting = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
+        if unsafe {
+            QueryInformationJobObject(
+                self.0.as_raw_handle(),
+                JobObjectBasicAccountingInformation,
+                ptr::from_mut(&mut accounting).cast(),
+                size_of_val(&accounting) as u32,
+                ptr::null_mut(),
+            )
+        } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(accounting.ActiveProcesses)
+    }
 }
 
 #[cfg(test)]
@@ -243,3 +264,5 @@ mod tests {
         fs::remove_dir_all(directory).unwrap();
     }
 }
+#[cfg(all(test, target_arch = "x86_64"))]
+mod resize_tests;

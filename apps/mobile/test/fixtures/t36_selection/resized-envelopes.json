@@ -1,0 +1,40 @@
+[
+  {
+    "deviceId": "device-1",
+    "payload": {
+      "baselineError": "Terminal history recovery unavailable: baseline missing, unsupported or incomplete",
+      "baselineFailed": true,
+      "buffer": true,
+      "bufferEnd": 871,
+      "bufferLength": 853,
+      "data": "",
+      "hasPrevious": false,
+      "historyProof": {
+        "baselineId": "a079b5d3-7fd1-475d-adb7-ebd81316570f",
+        "bufferEnd": 871,
+        "bufferLength": 853,
+        "charLimitTruncated": false,
+        "cols": 100,
+        "lineLimitTruncated": false,
+        "marginRows": 0,
+        "marginRowsBelow": 0,
+        "outputSeq": 1,
+        "primaryOriginComplete": false,
+        "requestId": "t36-request-resized",
+        "rows": 28,
+        "sessionId": "t36-real-host-63d47",
+        "sessionInstanceId": "3e9666cc-b0c4-44ab-9514-170360f18de8",
+        "version": 1
+      },
+      "offset": 0,
+      "outputSeq": 1,
+      "requestId": "t36-request-resized",
+      "startOffset": 0,
+      "tail": true,
+      "truncated": false
+    },
+    "seq": 44,
+    "sessionId": "t36-real-host-63d47",
+    "type": "terminal.output"
+  }
+]

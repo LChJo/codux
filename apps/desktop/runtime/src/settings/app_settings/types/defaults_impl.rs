@@ -106,6 +106,7 @@ impl Default for AppSettings {
             terminal_font_size: default_terminal_font_size(),
             terminal_scrollback_lines: default_terminal_scrollback_lines(),
             terminal_paste_images_as_paths: default_terminal_paste_images_as_paths(),
+            terminal_vt_backend: default_terminal_vt_backend(),
             icon_style: default_icon_style(),
             window_style: default_window_style(),
             window_opacity: default_window_opacity(),

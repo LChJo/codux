@@ -149,6 +149,8 @@ fn terminal_input_capabilities_only_advertised_by_supporting_desktop_host() {
             "idempotent": true, "ordered": true, "ackAfterWrite": true,
         })
     );
+    assert_eq!(reply.payload["capabilities"]["terminalBuffer"]["historyProofVersion"], 1);
+    assert_eq!(codux_protocol::host_capabilities()["terminalBuffer"]["historyProofVersion"], 1);
     assert!(
         codux_protocol::host_capabilities()
             .get("terminalInput")

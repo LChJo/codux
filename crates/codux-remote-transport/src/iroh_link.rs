@@ -136,6 +136,14 @@ impl RemoteIrohHostTransport {
         config: &RemoteHostTransportConfig,
         handlers: RemoteHostTransportHandlers,
     ) -> Result<Arc<Self>, String> {
+        Self::connect_with_mode(config, handlers, false).await
+    }
+
+    pub(crate) async fn connect_with_mode(
+        config: &RemoteHostTransportConfig,
+        handlers: RemoteHostTransportHandlers,
+        smoke_loopback: bool,
+    ) -> Result<Arc<Self>, String> {
         let RemoteHostTransportHandlers {
             on_message,
             on_upload,
@@ -145,43 +153,59 @@ impl RemoteIrohHostTransport {
             on_web_tunnel_tcp_connect,
             on_log,
         } = handlers;
-        let configured_relay_url = iroh_relay_url(config)?;
+        let configured_relay_url = if smoke_loopback {
+            None
+        } else {
+            iroh_relay_url(config)?
+        };
         let relay_authentication = config.iroh_relay_authentication.trim().to_string();
-        let endpoint = endpoint_builder(
-            configured_relay_url.as_ref(),
-            &relay_authentication,
-            host_secret_key(config).as_ref(),
-        )
-        .alpns(vec![
-            CODUX_REMOTE_ALPN.to_vec(),
-            CODUX_WEB_TUNNEL_ALPN.to_vec(),
-            iroh_blobs::ALPN.to_vec(),
-        ])
-        .bind()
-        .await
-        .map_err(|error| format!("iroh host bind failed: {error}"))?;
-        // Advertise on the LAN so co-located controllers reach us directly.
-        enable_local_discovery(&endpoint, &on_log);
-        if tokio::time::timeout(IROH_ONLINE_TIMEOUT, endpoint.online())
+        let secret_key = host_secret_key(config);
+        let builder = if smoke_loopback {
+            smoke_endpoint_builder(secret_key.as_ref())?
+        } else {
+            endpoint_builder(
+                configured_relay_url.as_ref(),
+                &relay_authentication,
+                secret_key.as_ref(),
+            )
+        };
+        let endpoint = builder
+            .alpns(vec![
+                CODUX_REMOTE_ALPN.to_vec(),
+                CODUX_WEB_TUNNEL_ALPN.to_vec(),
+                iroh_blobs::ALPN.to_vec(),
+            ])
+            .bind()
             .await
-            .is_err()
-        {
-            endpoint.close().await;
-            return Err("iroh host relay online timeout".to_string());
-        }
-        let relay_url = endpoint
-            .addr()
-            .relay_urls()
-            .next()
-            .cloned()
-            .or(configured_relay_url)
-            .ok_or_else(|| "iroh host has no relay url".to_string())?;
+            .map_err(|error| format!("iroh host bind failed: {error}"))?;
+        let relay_url = if smoke_loopback {
+            verify_smoke_endpoint(&endpoint)?;
+            String::new()
+        } else {
+            // Advertise on the LAN so co-located controllers reach us directly.
+            enable_local_discovery(&endpoint, &on_log);
+            if tokio::time::timeout(IROH_ONLINE_TIMEOUT, endpoint.online())
+                .await
+                .is_err()
+            {
+                endpoint.close().await;
+                return Err("iroh host relay online timeout".to_string());
+            }
+            endpoint
+                .addr()
+                .relay_urls()
+                .next()
+                .cloned()
+                .or(configured_relay_url)
+                .ok_or_else(|| "iroh host has no relay url".to_string())?
+                .to_string()
+        };
         let blob_store = new_blob_store();
         let transport = Arc::new(Self {
             node_id: endpoint.id().to_string(),
             endpoint,
             blob_store: blob_store.clone(),
-            relay_url: relay_url.to_string(),
+            relay_url,
             peers: Mutex::new(HashMap::new()),
             on_message,
             on_upload,
@@ -739,6 +763,19 @@ struct SharedControllerEndpoint {
 
 static SHARED_CONTROLLER_ENDPOINT: OnceLock<AsyncMutex<Option<SharedControllerEndpoint>>> =
     OnceLock::new();
+static SMOKE_CONTROLLER_ENDPOINT: OnceLock<AsyncMutex<Option<SharedControllerEndpoint>>> =
+    OnceLock::new();
+
+fn controller_pool(
+    smoke_loopback: bool,
+) -> &'static OnceLock<AsyncMutex<Option<SharedControllerEndpoint>>> {
+    if smoke_loopback {
+        &SMOKE_CONTROLLER_ENDPOINT
+    } else {
+        &SHARED_CONTROLLER_ENDPOINT
+    }
+}
+
 static SHARED_CONTROLLER_ENDPOINT_GENERATION: AtomicU64 = AtomicU64::new(0);
 
 fn controller_endpoint_key(relay_url: Option<&RelayUrl>, relay_authentication: &str) -> String {
@@ -753,9 +790,10 @@ async fn acquire_controller_endpoint(
     relay_url: Option<&RelayUrl>,
     relay_authentication: &str,
     on_log: &Option<RemoteTransportLogHandler>,
+    smoke_loopback: bool,
 ) -> Result<(Endpoint, MemStore, u64), String> {
     let key = controller_endpoint_key(relay_url, relay_authentication);
-    let mut guard = SHARED_CONTROLLER_ENDPOINT
+    let mut guard = controller_pool(smoke_loopback)
         .get_or_init(|| AsyncMutex::new(None))
         .lock()
         .await;
@@ -775,7 +813,12 @@ async fn acquire_controller_endpoint(
         *guard = None;
     }
     let online_started = std::time::Instant::now();
-    let endpoint = endpoint_builder(relay_url, relay_authentication, None)
+    let builder = if smoke_loopback {
+        smoke_endpoint_builder(None)?
+    } else {
+        endpoint_builder(relay_url, relay_authentication, None)
+    };
+    let endpoint = builder
         .alpns(vec![
             CODUX_WEB_TUNNEL_ALPN.to_vec(),
             iroh_blobs::ALPN.to_vec(),
@@ -783,24 +826,28 @@ async fn acquire_controller_endpoint(
         .bind()
         .await
         .map_err(|error| format!("iroh controller bind failed: {error}"))?;
-    // Discover co-located hosts directly on the LAN, not just via the relay.
-    enable_local_discovery(&endpoint, on_log);
-    // Wait for our endpoint to register with its relay before we hand it out: a
-    // relay-routed dial cannot complete without a relay home.
-    if tokio::time::timeout(IROH_ONLINE_TIMEOUT, endpoint.online())
-        .await
-        .is_err()
-    {
-        endpoint.close().await;
-        return Err("iroh controller relay online timeout".to_string());
+    if smoke_loopback {
+        verify_smoke_endpoint(&endpoint)?;
+    } else {
+        // Discover co-located hosts directly on the LAN, not just via the relay.
+        enable_local_discovery(&endpoint, on_log);
+        // Wait for our endpoint to register with its relay before we hand it out: a
+        // relay-routed dial cannot complete without a relay home.
+        if tokio::time::timeout(IROH_ONLINE_TIMEOUT, endpoint.online())
+            .await
+            .is_err()
+        {
+            endpoint.close().await;
+            return Err("iroh controller relay online timeout".to_string());
+        }
+        log_transport(
+            on_log,
+            format!(
+                "iroh_controller online elapsed_ms={}",
+                online_started.elapsed().as_millis()
+            ),
+        );
     }
-    log_transport(
-        on_log,
-        format!(
-            "iroh_controller online elapsed_ms={}",
-            online_started.elapsed().as_millis()
-        ),
-    );
     // One blob store + Router for every transport that shares this endpoint, so
     // iroh-blobs is served by a single accept loop instead of per-transport
     // loops racing on the shared endpoint.
@@ -838,8 +885,8 @@ async fn acquire_controller_endpoint(
 ///   the OS resources are reclaimed once the last clone drops. The per-connection
 ///   blob-accept loops watch their own close notifier, so this doesn't strand
 ///   them either.
-async fn evict_controller_endpoint(generation: u64) {
-    if let Some(cell) = SHARED_CONTROLLER_ENDPOINT.get() {
+async fn evict_controller_endpoint(generation: u64, smoke_loopback: bool) {
+    if let Some(cell) = controller_pool(smoke_loopback).get() {
         let mut guard = cell.lock().await;
         if let Some(shared) = guard.as_ref()
             && shared.generation == generation
@@ -873,6 +920,16 @@ impl RemoteIrohControllerTransport {
         on_state: RemoteTransportStateHandler,
         on_log: Option<RemoteTransportLogHandler>,
     ) -> Result<Arc<Self>, String> {
+        Self::connect_with_mode(config, on_message, on_state, on_log, false).await
+    }
+
+    pub(crate) async fn connect_with_mode(
+        config: &RemoteControllerTransportConfig,
+        on_message: RemoteTransportMessageHandler,
+        on_state: RemoteTransportStateHandler,
+        on_log: Option<RemoteTransportLogHandler>,
+        smoke_loopback: bool,
+    ) -> Result<Arc<Self>, String> {
         let candidate = config
             .transports
             .iter()
@@ -884,6 +941,13 @@ impl RemoteIrohControllerTransport {
             })
             .ok_or_else(|| "missing iroh transport candidate".to_string())?;
         let endpoint_addr = candidate_endpoint_addr(candidate)?;
+        if smoke_loopback {
+            validate_smoke_address(&endpoint_addr)?;
+            if !candidate.relay_url.is_empty() {
+                return Err("smoke candidate contains a relay URL".to_string());
+            }
+            eprintln!("smoke candidate addresses={:?}", endpoint_addr.addrs);
+        }
         let relay_url = endpoint_addr
             .relay_urls()
             .next()
@@ -895,8 +959,13 @@ impl RemoteIrohControllerTransport {
         // connection warms it (relay registration + route priming), every later
         // one — the control link after pairing, reconnects — skips straight to the
         // dial on the warmed path.
-        let (endpoint, blob_store, endpoint_generation) =
-            acquire_controller_endpoint(relay_url.as_ref(), &relay_authentication, &on_log).await?;
+        let (endpoint, blob_store, endpoint_generation) = acquire_controller_endpoint(
+            relay_url.as_ref(),
+            &relay_authentication,
+            &on_log,
+            smoke_loopback,
+        )
+        .await?;
         // Dial with a short timeout and retry on the SAME, already-online
         // endpoint. The first relay-routed dial routinely stalls while the relay
         // primes the cross-path (the next dial then connects in ~milliseconds);
@@ -949,7 +1018,7 @@ impl RemoteIrohControllerTransport {
             // attempt rebuilds a fresh one rather than re-dialling a wedged path.
             // Generation-guarded + no-close so this late evict can't pull the rug
             // out from a newer reconnect that already reused this endpoint.
-            evict_controller_endpoint(endpoint_generation).await;
+            evict_controller_endpoint(endpoint_generation, smoke_loopback).await;
             return Err(last_dial_error);
         };
         let (send, recv) = connection
@@ -1709,6 +1778,120 @@ fn enable_local_discovery(endpoint: &Endpoint, on_log: &Option<RemoteTransportLo
     }
 }
 
+fn is_smoke_ip(addr: &TransportAddr) -> bool {
+    matches!(addr, TransportAddr::Ip(socket) if socket.ip() == std::net::Ipv4Addr::LOCALHOST && socket.port() != 0)
+}
+
+fn validate_smoke_address(addr: &EndpointAddr) -> Result<(), String> {
+    if addr.addrs.is_empty() || !addr.addrs.iter().all(is_smoke_ip) {
+        return Err(format!(
+            "smoke ticket must contain only IPv4 loopback addresses: {:?}",
+            addr.addrs
+        ));
+    }
+    Ok(())
+}
+
+#[derive(Debug)]
+struct SmokeLoopbackHooks;
+
+impl iroh::endpoint::EndpointHooks for SmokeLoopbackHooks {
+    async fn before_connect(
+        &self,
+        addr: &EndpointAddr,
+        alpn: &[u8],
+    ) -> iroh::endpoint::BeforeConnectOutcome {
+        // The blob downloader reuses a previously resolved endpoint ID. No lookup
+        // service is installed, so an ID-only dial cannot resolve externally.
+        if addr.addrs.iter().all(is_smoke_ip) {
+            eprintln!(
+                "smoke dial alpn={:?} addresses={:?}",
+                String::from_utf8_lossy(alpn),
+                addr.addrs
+            );
+            iroh::endpoint::BeforeConnectOutcome::Accept
+        } else {
+            eprintln!(
+                "smoke isolation violation: non-loopback dial {:?}",
+                addr.addrs
+            );
+            iroh::endpoint::BeforeConnectOutcome::Reject
+        }
+    }
+
+    async fn after_handshake(&self, conn: &Connection) -> iroh::endpoint::AfterHandshakeOutcome {
+        let paths = conn.paths();
+        let remote: Vec<_> = paths
+            .iter()
+            .map(|path| path.remote_addr().clone())
+            .collect();
+        if !remote.is_empty() && remote.iter().all(is_smoke_ip) {
+            eprintln!("smoke handshake remote={remote:?}");
+            iroh::endpoint::AfterHandshakeOutcome::Accept
+        } else {
+            eprintln!("smoke isolation violation: non-loopback or missing path {remote:?}");
+            iroh::endpoint::AfterHandshakeOutcome::Reject {
+                error_code: 1u32.into(),
+                reason: b"smoke requires loopback".to_vec(),
+            }
+        }
+    }
+}
+
+fn smoke_endpoint_builder(
+    secret_key: Option<&SecretKey>,
+) -> Result<iroh::endpoint::Builder, String> {
+    let mut builder = Endpoint::builder(presets::Minimal)
+        .relay_mode(RelayMode::Disabled)
+        .portmapper_config(iroh::endpoint::PortmapperConfig::Disabled)
+        .net_report_config(iroh::endpoint::NetReportConfig::minimal())
+        .clear_address_lookup()
+        .clear_ip_transports()
+        .bind_addr((std::net::Ipv4Addr::LOCALHOST, 0))
+        .map_err(|error| error.to_string())?
+        .hooks(SmokeLoopbackHooks);
+    if let Some(secret_key) = secret_key {
+        builder = builder.secret_key(secret_key.clone());
+    }
+    Ok(builder)
+}
+
+fn verify_smoke_endpoint(endpoint: &Endpoint) -> Result<(), String> {
+    let sockets = endpoint.bound_sockets();
+    if sockets.len() != 1
+        || sockets[0].ip() != std::net::Ipv4Addr::LOCALHOST
+        || sockets[0].port() == 0
+    {
+        return Err(format!(
+            "smoke endpoint bound unexpected sockets: {sockets:?}"
+        ));
+    }
+    let lookup = endpoint
+        .address_lookup()
+        .map_err(|error| error.to_string())?;
+    if !lookup.is_empty() {
+        return Err("smoke endpoint has address discovery services".to_string());
+    }
+    let relays = iroh::Watcher::get(&mut endpoint.home_relay_status());
+    if !relays.is_empty() {
+        return Err("smoke endpoint has active relay status".to_string());
+    }
+    let addr = endpoint.addr();
+    validate_smoke_address(&addr)?;
+    if addr.ip_addrs().copied().collect::<Vec<_>>() != sockets {
+        return Err(format!(
+            "smoke advertised addresses do not match bound socket: {:?}",
+            addr.addrs
+        ));
+    }
+    eprintln!(
+        "smoke endpoint bound={sockets:?} advertised={:?} discovery={} relay=disabled",
+        addr.addrs,
+        lookup.len()
+    );
+    Ok(())
+}
+
 fn endpoint_builder(
     relay_url: Option<&RelayUrl>,
     relay_authentication: &str,
@@ -1790,6 +1973,28 @@ fn parse_relay_url(value: &str) -> Result<RelayUrl, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn smoke_loopback_rejects_non_local_and_empty_tickets() {
+        let id = SecretKey::from_bytes(&[7; 32]).public();
+        let addr =
+            |ip: &str| EndpointAddr::from_parts(id, [TransportAddr::Ip(ip.parse().unwrap())]);
+        assert!(validate_smoke_address(&addr("127.0.0.1:1234")).is_ok());
+        assert!(validate_smoke_address(&addr("192.0.2.1:1234")).is_err());
+        assert!(validate_smoke_address(&addr("0.0.0.0:1234")).is_err());
+        assert!(validate_smoke_address(&EndpointAddr::new(id)).is_err());
+        let relay = TransportAddr::Relay("https://relay.example.invalid".parse().unwrap());
+        assert!(validate_smoke_address(&EndpointAddr::from_parts(id, [relay.clone()])).is_err());
+        assert!(validate_smoke_address(&addr("127.0.0.1:1234").with_addrs([relay])).is_err());
+    }
+
+    #[tokio::test]
+    async fn smoke_loopback_effective_endpoint() {
+        let endpoint = smoke_endpoint_builder(None).unwrap().bind().await.unwrap();
+        verify_smoke_endpoint(&endpoint).unwrap();
+        assert_eq!(endpoint.bound_sockets().len(), 1);
+        endpoint.close().await;
+    }
 
     fn peer(id: u64) -> PeerSenders {
         let (control, _control_rx) = mpsc::channel::<Vec<u8>>(CONTROL_QUEUE_CAPACITY);

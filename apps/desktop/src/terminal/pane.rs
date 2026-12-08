@@ -91,7 +91,7 @@ impl TerminalPane {
             TerminalView::new(
                 TerminalViewInput {
                     stdin_writer: writer,
-                    bytes_rx: output_rx,
+                    bytes_rx: TerminalOutputReceiver::Local(output_rx),
                     session_event_rx,
                     session_event_wake_rx,
                     session: session.clone(),
@@ -153,7 +153,7 @@ impl TerminalPane {
             TerminalView::new(
                 TerminalViewInput {
                     stdin_writer: writer,
-                    bytes_rx: output_rx,
+                    bytes_rx: TerminalOutputReceiver::Framed(output_rx),
                     session_event_rx,
                     session_event_wake_rx,
                     session: session.clone(),
@@ -254,7 +254,7 @@ impl TerminalPane {
                         ),
                     );
                 }
-                if output_tx.send_async(bytes).await.is_err() {
+                if output_tx.send_async(RuntimeTerminalOutput { bytes, replay: false, baseline: None, recovery_ack: None }).await.is_err() {
                     break;
                 }
             }
@@ -278,20 +278,14 @@ impl TerminalPane {
             remote_config.cols = Some(cols);
             remote_config.rows = Some(rows);
         }
-        // Wire the output forwarder under our stable terminal id (== the host's
-        // session id) BEFORE creating. The host sends the seed buffer (history +
-        // current screen, so a re-attached terminal repaints its last content)
-        // immediately after `terminal.created`; registering only after the reply
-        // races that send on another thread and drops the seed.
+        // Reserve the stable session route before create. The uncorrelated
+        // create seed is compact history, not a live cursor/mode transaction;
+        // the post-create authority snapshot covers all output up to its watermark.
         let pre_registered_terminal_id = config.terminal_id.clone();
         if let Some(terminal_id) = pre_registered_terminal_id.as_deref() {
-            register_hosted_terminal(
-                controller.as_ref(),
-                terminal_id,
-                &pending.output_tx,
-                &pending.session_event_tx,
-                &pending.session_event_wake_tx,
-            );
+            controller.register_terminal_frames(terminal_id, Box::new(|_| {}));
+            let emit = terminal_ui_event_sink(pending.session_event_tx.clone(), pending.session_event_wake_tx.clone());
+            controller.register_terminal_events(terminal_id, Box::new(move |event| { emit(event); }));
         }
         let session_id = match controller.open_terminal(&remote_config) {
             Ok(session_id) => session_id,
@@ -302,11 +296,8 @@ impl TerminalPane {
                 return Err(anyhow::Error::msg(error));
             }
         };
-        // Register the live-session forwarder BEFORE dropping the stale
-        // pre-registration. If the host assigned a different id than we proposed,
-        // unregistering first would leave a window with NO forwarder for the live
-        // session, and the host's baseline (sent right after `terminal.created`,
-        // keyed by session_id) would be dropped — the "sometimes blank" outcome.
+        // Start a correlated baseline transaction for the actual session before
+        // releasing queued writes and dropping any stale pre-registration.
         pending.session.attach_hosted(
             controller.clone(),
             session_id.clone(),
@@ -332,13 +323,6 @@ impl TerminalPane {
                 },
             ),
         );
-        // The host is the single seed authority: on reattach it pushes the
-        // baseline right after `terminal.created` (caught by the forwarder we
-        // registered above); on a fresh create it sends nothing and the shell's
-        // live prompt is the content. We must NOT also request `terminal_buffer_tail`
-        // here — that raced the host baseline (both replay the same snapshot tail
-        // into our emulator's live stream, which has no seq-dedup), so a switch
-        // showed the prompt twice, once, or not at all depending on timing.
         Ok(session_id)
     }
 
@@ -348,6 +332,14 @@ impl TerminalPane {
 
     pub fn input_snapshot(&self) -> TerminalInputSnapshot {
         self.session.input_snapshot()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn assert_pending_no_input_for_test(&self) {
+        let inner = self.session.inner.lock();
+        assert!(inner.session.is_none() && inner.hosted.is_none());
+        assert_eq!(inner.pending_write_bytes, 0);
+        assert!(inner.pending_writes.is_empty());
     }
 
     pub fn output_snapshot(&self) -> TerminalOutputSnapshot {
@@ -384,7 +376,7 @@ impl TerminalPane {
 
 pub struct PendingTerminalAttach {
     session: TerminalSessionBinding,
-    output_tx: flume::Sender<Vec<u8>>,
+    output_tx: flume::Sender<RuntimeTerminalOutput>,
     session_event_tx: flume::Sender<TerminalUiEvent>,
     session_event_wake_tx: flume::Sender<()>,
     terminal_id: Option<String>,
@@ -410,6 +402,7 @@ pub fn terminal_pty_config_with_view(
     config.cols = Some(terminal_config.cols as u16);
     config.rows = Some(terminal_config.rows as u16);
     config.scrollback_lines = Some(terminal_config.scrollback);
+    config.vt_backend = terminal_config.vt_backend;
     // Preferred shell applies to local spawns only; a hosted runtime resolves its own default.
     if config.shell.is_none() && config.runtime_target.is_local() {
         config.shell = terminal_config.shell.clone();
@@ -464,7 +457,7 @@ struct TerminalSessionBinding {
 struct HostedTerminalBackend {
     controller: Arc<dyn RuntimeTerminalController>,
     session_id: String,
-    output_tx: flume::Sender<Vec<u8>>,
+    output_tx: flume::Sender<RuntimeTerminalOutput>,
     session_event_tx: flume::Sender<TerminalUiEvent>,
     session_event_wake_tx: flume::Sender<()>,
     config: TerminalPtyConfig,
@@ -475,17 +468,17 @@ struct HostedTerminalBackend {
 fn register_hosted_terminal(
     controller: &dyn RuntimeTerminalController,
     session_id: &str,
-    output_tx: &flume::Sender<Vec<u8>>,
+    output_tx: &flume::Sender<RuntimeTerminalOutput>,
     session_event_tx: &flume::Sender<TerminalUiEvent>,
     session_event_wake_tx: &flume::Sender<()>,
 ) {
     let output_tx = output_tx.clone();
-    controller.register_terminal_output(
+    controller.register_terminal_frames(
         session_id,
-        Box::new(move |bytes| {
+        Box::new(move |frame| {
             // A send error means the pane's model channel is closed (stale/dead
             // model); just drop the bytes — the forwarder will be unregistered.
-            let _ = output_tx.send(bytes);
+            let _ = output_tx.send(frame);
         }),
     );
     let emit = terminal_ui_event_sink(session_event_tx.clone(), session_event_wake_tx.clone());
@@ -506,7 +499,7 @@ fn restore_hosted_session(
     controller: &dyn RuntimeTerminalController,
     current_session_id: &str,
     config: &TerminalPtyConfig,
-    output_tx: &flume::Sender<Vec<u8>>,
+    output_tx: &flume::Sender<RuntimeTerminalOutput>,
     session_event_tx: &flume::Sender<TerminalUiEvent>,
     session_event_wake_tx: &flume::Sender<()>,
 ) -> Result<String, String> {
@@ -644,7 +637,7 @@ impl TerminalSessionBinding {
         &self,
         controller: Arc<dyn RuntimeTerminalController>,
         session_id: String,
-        output_tx: flume::Sender<Vec<u8>>,
+        output_tx: flume::Sender<RuntimeTerminalOutput>,
         session_event_tx: flume::Sender<TerminalUiEvent>,
         session_event_wake_tx: flume::Sender<()>,
         config: TerminalPtyConfig,
@@ -664,13 +657,12 @@ impl TerminalSessionBinding {
                     );
                 }
             } else {
-                register_hosted_terminal(
-                    controller.as_ref(),
-                    &session_id,
-                    &output_tx,
-                    &session_event_tx,
-                    &session_event_wake_tx,
-                );
+                let tx = output_tx.clone();
+                controller.register_terminal_recovery(&session_id, Box::new(move |frame| {
+                    let _ = tx.send(frame);
+                }));
+                let emit = terminal_ui_event_sink(session_event_tx.clone(), session_event_wake_tx.clone());
+                controller.register_terminal_events(&session_id, Box::new(move |event| { emit(event); }));
             }
             inner.hosted = Some(HostedTerminalBackend {
                 controller: controller.clone(),
@@ -741,6 +733,8 @@ impl TerminalSessionBinding {
                 binding.finish_hosted_rebind(&old_session_id, None, None, None, None, None);
                 return;
             };
+            // Stop the previous producer before installing the new recovery forwarder.
+            unregister_hosted_terminal(old_controller.as_ref(), &old_session_id);
             binding.finish_hosted_rebind(
                 &old_session_id,
                 Some(controller.clone()),
@@ -749,7 +743,6 @@ impl TerminalSessionBinding {
                 Some(session_event_tx),
                 Some(session_event_wake_tx),
             );
-            unregister_hosted_terminal(old_controller.as_ref(), &old_session_id);
             if old_session_id != session_id {
                 unregister_hosted_terminal(controller.as_ref(), &old_session_id);
             }
@@ -765,7 +758,7 @@ impl TerminalSessionBinding {
         expected_session_id: &str,
         controller: Option<Arc<dyn RuntimeTerminalController>>,
         session_id: Option<String>,
-        output_tx: Option<flume::Sender<Vec<u8>>>,
+        output_tx: Option<flume::Sender<RuntimeTerminalOutput>>,
         session_event_tx: Option<flume::Sender<TerminalUiEvent>>,
         session_event_wake_tx: Option<flume::Sender<()>>,
     ) {
@@ -791,13 +784,17 @@ impl TerminalSessionBinding {
             session_event_tx,
             session_event_wake_tx,
         ) {
-            register_hosted_terminal(
-                controller.as_ref(),
-                &session_id,
-                &output_tx,
-                &session_event_tx,
-                &session_event_wake_tx,
-            );
+            if session_id == expected_session_id {
+                let tx = output_tx.clone();
+                controller.register_terminal_recovery(&session_id, Box::new(move |frame| {
+                    let _ = tx.send(frame);
+                }));
+                let emit = terminal_ui_event_sink(session_event_tx.clone(), session_event_wake_tx.clone());
+                controller.register_terminal_events(&session_id, Box::new(move |event| { emit(event); }));
+            } else {
+                register_hosted_terminal(controller.as_ref(), &session_id, &output_tx,
+                    &session_event_tx, &session_event_wake_tx);
+            }
             hosted.controller = controller;
             hosted.session_id = session_id;
             hosted.output_tx = output_tx;

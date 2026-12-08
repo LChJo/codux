@@ -12,9 +12,9 @@
     },
     {
       "id": "f01500b8-70ac-404d-879d-535593dcff91",
-      "observedAt": "2026-11-08T07:39:19.4671481Z",
-      "hash": "89e55f29c17bc8706ed85f88ba1f2fc6c57851ab7fc95916a6dd3d6434c5f7d1",
-      "claim": "Rust and GPUI workspace UI, terminal rendering, project/worktree orchestration and native desktop integration.",
+      "observedAt": "2026-12-08T06:19:01.157Z",
+      "hash": "2d06da620969108cc83d899aa3696aa187a3a578c767d8a57a111b56b229905e",
+      "claim": "Rust and GPUI workspace UI, terminal rendering, project/worktree orchestration and native desktop integration. Windows x64 local and CI release builds include Ghostty and its pinned DLL and licenses by default, while runtime defaults to Alacritty.",
       "kind": "document",
       "location": {
         "path": "apps/desktop/README.md"
@@ -42,8 +42,8 @@
     },
     {
       "id": "6a03da36-d2a9-4075-a57b-db9d9b0ab68a",
-      "observedAt": "2026-11-08T07:39:19.4671481Z",
-      "hash": "fb0d5628ab523cc76eba045a4d6b2efa9d4a3be7d1ca0826a7a7ceee00a89a24",
+      "observedAt": "2026-12-07T11:16:03.535042Z",
+      "hash": "14646da9db7d4ce6222a84f698e9b365f074cf92d09496eb7cb3c04b60b7f991",
       "claim": "Flutter controller renders host-owned workspace and terminal state and sends user intent through the Rust FFI bridge.",
       "kind": "document",
       "location": {
@@ -112,9 +112,9 @@
     },
     {
       "id": "30ed9f76-3fd0-4d25-832e-26ec27981f36",
-      "observedAt": "2026-11-08T07:39:19.4671481Z",
-      "hash": "496c1eba45f95d286e0963bda730d055440e2d3c6ab6b128738a4c62d64c2eef",
-      "claim": "Platform-neutral terminal model uses alacritty_terminal for headless screen cells, OSC 8 target URIs, snapshots and keyframe replay. No process spawning.",
+      "observedAt": "2026-12-06T19:07:28.8130145Z",
+      "hash": "f509d673045becc7d89102bec81623b2954bccd1edbb0a2f4644a991eb56e22c",
+      "claim": "Alacritty is the default platform-neutral headless terminal engine; Ghostty is optional and created on the same worker before any output. No process spawning.",
       "kind": "source-code",
       "location": {
         "path": "crates/codux-terminal-core/src/headless_screen.rs"
@@ -232,8 +232,8 @@
     },
     {
       "id": "7cd638d9-f35c-44f7-9652-61e8333f0702",
-      "observedAt": "2026-11-29T14:30:55Z",
-      "hash": "1998abeb72fc7c6b6c51e917ce7b32729d5083b89810d82a4ceec5d8b806d494",
+      "observedAt": "2026-12-08T06:20:10.076Z",
+      "hash": "c5736d541da10d14618300977fcfa7c7b986a009146e53b9f0887749ab7363f7",
       "claim": "Declared dependencies or calls: Uses workspace services",
       "kind": "source-code",
       "location": {
@@ -242,8 +242,8 @@
     },
     {
       "id": "9d28ab23-9257-45a6-bfbb-b4756c01533c",
-      "observedAt": "2026-11-29T14:30:55Z",
-      "hash": "0f55fec69624f6102f5466aaa4a2214cd51de17fa1f3dd24bbabf0e28cf85898",
+      "observedAt": "2026-12-08T06:20:10.077Z",
+      "hash": "272f2ae98f72718acc5fe63d6b97638d4b76fa43187635a97f5fbc14d6125884",
       "claim": "Declared dependencies or calls: Uses runtime domain rules",
       "kind": "source-code",
       "location": {
@@ -252,8 +252,8 @@
     },
     {
       "id": "32503d30-a00d-4574-b21c-78eea1a34d4a",
-      "observedAt": "2026-11-29T14:30:55Z",
-      "hash": "d816c0ad36abc96b3a4c03ccb05788f3546ad339709f0208f80ab3cb70df114d",
+      "observedAt": "2026-12-08T06:20:10.078Z",
+      "hash": "e5968f3c419cccab012f0cd0bad56d924f45120a23a09c0ee47531511dff50c5",
       "claim": "Declared dependencies or calls: Uses shared memory engine",
       "kind": "source-code",
       "location": {
@@ -282,8 +282,8 @@
     },
     {
       "id": "646980a8-12db-45c3-9f88-afaf82f30c3b",
-      "observedAt": "2026-11-14T12:53:09.1694662Z",
-      "hash": "d41dc54d9aa2cbba51a0c5f125b68b1709cf95b0893a7089dc0e610cd93dd4c1",
+      "observedAt": "2026-12-05T18:50:05.965071Z",
+      "hash": "2c63f5ae77aa8b38eea5277659524e2aac945f8d0c3e3f372862b2aa0abf74ea",
       "claim": "Declared dependencies or calls: Forwards clicked link URI via app_open_url",
       "kind": "source-code",
       "location": {
@@ -333,7 +333,7 @@
     {
       "id": "9fb13b3b-cb43-4e11-8413-e2c78f180996",
       "observedAt": "2026-11-18T05:47:29Z",
-      "hash": "c9d86870cb6c0df295b009a432b4d4bafe7969454e8372796f82a8ce88f502ed",
+      "hash": "cd70515c69012afcf39e0e6f03fe3e6f33d6c2aa16c00143cd8fa28ab9808ac3",
       "claim": "A dedicated Windows Job Object terminates each PTY shell and its tracked descendants on close.",
       "kind": "source-code",
       "location": {
@@ -342,8 +342,8 @@
     },
     {
       "id": "bb227975-e5d0-4a9e-8255-90c1c285e0bf",
-      "observedAt": "2026-11-14T12:53:09.1694662Z",
-      "hash": "71c23d9fe46dcafc48e751885f2d6bb2e1f588bb7785dcdc908f09a7781c2254",
+      "observedAt": "2026-12-05T18:50:05.965731Z",
+      "hash": "76096c37feb44b5e53c1df00b9f64c5b7908ee39e4e339676336af95a84844ea",
       "claim": "Selection text is captured on explicit user selection changes and retained across TUI erase, repaint and relocation; empty selections and explicit clear discard it.",
       "kind": "source-code",
       "location": {
@@ -532,9 +532,9 @@
     },
     {
       "id": "e60ad127-b851-40aa-90dd-a5896abd923c",
-      "observedAt": "2026-11-20T11:18:28Z",
-      "hash": "d4084ec9966f068042d8a550930e1c99c6d95c5aa241816857aaead531dce5cd",
-      "claim": "The fork release workflow builds and checks the complete desktop installer and Agent asset set from a version tag before publishing the GitHub release and channel manifests.",
+      "observedAt": "2026-12-08T06:19:01.157Z",
+      "hash": "01a0825de22b23301697bf851ac07b6d514ec958655af61a82913cb405613d12",
+      "claim": "The fork release workflow builds and checks the complete desktop installer and Agent asset set from a version tag before publishing the GitHub release and channel manifests. Windows x64 release builds enable codux/ghostty-vt automatically.",
       "kind": "source-code",
       "location": {
         "path": ".github/workflows/release-gpui.yml"
@@ -638,6 +638,326 @@
       "kind": "source-code",
       "location": {
         "path": "apps/desktop/runtime/src/terminal_layout.rs"
+      }
+    },
+    {
+      "id": "ed77827c-bf50-4164-a738-91bdde97310b",
+      "observedAt": "2026-12-05T19:36:35.826148Z",
+      "hash": "76096c37feb44b5e53c1df00b9f64c5b7908ee39e4e339676336af95a84844ea",
+      "claim": "Hosted pane rebind reconstructs the existing screen from a validated authority baseline, retaining history and the reader anchor; an unprovable baseline leaves the old screen and reports recovery failure.",
+      "kind": "source-code",
+      "location": {
+        "path": "apps/desktop/src/terminal/model.rs"
+      }
+    },
+    {
+      "id": "6cfc084c-5ecf-4fb7-83aa-a1879ab67aa4",
+      "observedAt": "2026-12-05T22:40:47.521524Z",
+      "hash": "44786440083718508e2ee2f15eb867a6909c65488011b0e0ed88af268573e3a7",
+      "claim": "The desktop hosted controller assembles request-scoped tail baseline chunks and reconciles held live frames against the atomic raw character watermark before forwarding a replacement frame.",
+      "kind": "source-code",
+      "location": {
+        "path": "apps/desktop/runtime/src/remote/controller.rs"
+      }
+    },
+    {
+      "id": "60502e12-0124-4da2-ad44-fe69b3eaf757",
+      "observedAt": "2026-12-06T16:27:50.497545Z",
+      "hash": "4ff69e802ab1271d0a2f03e0a9bc8d2dbee1df6b4e256b27778156f2e06bc031",
+      "claim": "Alacritty baseline rebuild replays history without live side effects and reconciles the visible keyframe and wrapped rows.",
+      "kind": "source-code",
+      "location": {
+        "path": "crates/codux-terminal-core/src/headless_screen.rs"
+      }
+    },
+    {
+      "id": "e1a7b608-be36-4db5-b999-faec4a43d5ed",
+      "observedAt": "2026-12-05T22:40:27.426511Z",
+      "hash": "e62cd01159bf1a934b0d2dc433d33144a3d7269bb647db22d3df6b282e9cde45",
+      "claim": "New hosted pane attachment uses the request-scoped authority baseline before releasing live output, not the uncorrelated compact create seed.",
+      "kind": "source-code",
+      "location": {
+        "path": "apps/desktop/src/terminal/pane.rs"
+      }
+    },
+    {
+      "id": "6216281d-81c6-44f9-9486-f87cad537018",
+      "observedAt": "2026-12-05T22:40:27.427060Z",
+      "hash": "a69779c27a724ce9d37dfd0c1b3ef4c223166e5b6eaa4717a4b5bc87c71184b4",
+      "claim": "The PTY UTF-8 stream decoder retains incomplete suffix bytes even after invalid input earlier in the same read.",
+      "kind": "source-code",
+      "location": {
+        "path": "crates/codux-runtime-live/src/terminal_pty/capture.rs"
+      }
+    },
+    {
+      "id": "fa3de319-0229-4666-a6ee-6c561304100b",
+      "observedAt": "2026-12-06T16:27:50.497545Z",
+      "hash": "4ff69e802ab1271d0a2f03e0a9bc8d2dbee1df6b4e256b27778156f2e06bc031",
+      "claim": "Keyframes restore an in-viewport cursor position independently of its visibility.",
+      "kind": "source-code",
+      "location": {
+        "path": "crates/codux-terminal-core/src/headless_screen.rs"
+      }
+    },
+    {
+      "id": "a8acc4c5-699e-4caf-a49e-edc23908da3f",
+      "observedAt": "2026-12-06T09:05:05.478777Z",
+      "hash": "96ff62fc97d14854fda8a55a283700e0cb355e88906ee5e1decd11b288f6e032",
+      "claim": "Selection endpoints and captured cells follow continuous retained-row growth using the local render identity; an unproven row mapping clears the selection and copy callback.",
+      "kind": "source-code",
+      "location": {
+        "path": "apps/mobile/lib/widgets/components/self_drawn_terminal_view.dart"
+      }
+    },
+    {
+      "id": "e2e4980d-c285-4d2f-9723-ec88bb71e249",
+      "observedAt": "2026-12-06T09:05:05.478777Z",
+      "hash": "d754fffcc7aac9a35ee555f98d4355f9a7265e66a6f3c7319864b1143c2154bb",
+      "claim": "The real mobile FFI and widget regressions use captured host envelopes to verify preserved history selection, scroll, live growth, rejection, cancellation, and safe invalidation.",
+      "kind": "source-code",
+      "location": {
+        "path": "apps/mobile/test/widgets/t36_history_selection_test.dart"
+      }
+    },
+    {
+      "id": "8e6bb2f0-3d47-4ed8-9471-6eb47bab0f03",
+      "observedAt": "2026-12-06T09:05:05.478777Z",
+      "hash": "1c2a9961c6124fd9244b821ac1951c97b7d83de9bddebf6708cc66b6c9bb9538",
+      "claim": "The local FFI render snapshot supplies a row-coordinate epoch and proven-rebuild revision without changing the wire keyframe.",
+      "kind": "source-code",
+      "location": {
+        "path": "crates/codux-terminal-core/src/remote_output_router.rs"
+      }
+    },
+    {
+      "id": "239ea190-259f-425a-b924-f509056d468a",
+      "observedAt": "2026-12-06T09:05:05.478777Z",
+      "hash": "4fad74d398743d42306f47a5a749bfac25e5b57fc18f4edd979328090fc05b12",
+      "claim": "Only a verified retained primary history prefix preserves the previous row-coordinate epoch across a baseline rebuild.",
+      "kind": "source-code",
+      "location": {
+        "path": "crates/codux-terminal-core/src/remote_pty.rs"
+      }
+    },
+    {
+      "id": "4e3a0172-bd9a-456a-b534-aed144ab91e4",
+      "observedAt": "2026-12-06T09:40:47.383668Z",
+      "hash": "222428d93924060cf9ceea8858af01e9e7f2dd51b2bef4d91e6ab4fe89b23f76",
+      "claim": "Explicit localhost smoke-loopback probes exercised formal serve pairing, authorization, host.info V1 and a real short PTY atomic history response through the dispatcher; the headless core installed the proof. Desktop controller same-run held-live remains unverified.",
+      "kind": "document",
+      "location": {
+        "path": "docs/spec/changes/add-experimental-ghostty-vt-backend-2026-12-04/phase3-history-proof-loopback.md"
+      }
+    },
+    {
+      "id": "3ee3ee5e-f11c-4fab-9f9f-fc055c746d6a",
+      "observedAt": "2026-12-06T10:04:05.099481Z",
+      "hash": "f971d11495d19bc56d867ebd30ff1b842fc80e82faa4931abb5ac950fd2da92b",
+      "claim": "Current smoke-loopback desktop controller received actual host atomic V1, held wire live until actual headless installation committed, then polled success and forwarded live once. Ten controlled headless refusals preserved old/blank new screens and bounded retry. Not real mixed-version devices or GUI acceptance.",
+      "kind": "document",
+      "location": {
+        "path": "docs/spec/changes/add-experimental-ghostty-vt-backend-2026-12-04/phase3-history-proof-loopback.md"
+      }
+    },
+    {
+      "id": "054001eb-c89f-423c-bb96-f408dce59b10",
+      "observedAt": "2026-12-06T14:22:31.800035Z",
+      "hash": "eeace442948e22b70ff21f65d8d4e02e7700e2bc1047c00f69a0cc3a373d10ff",
+      "claim": "Ghostty FFI is default-off; checks the pinned 1.0.2 header and configures the optional macOS static archive.",
+      "kind": "source-code",
+      "location": {
+        "path": "crates/codux-terminal-core/build.rs"
+      }
+    },
+    {
+      "id": "9a04c2e3-5e2e-4fc7-b888-fbe59b750006",
+      "observedAt": "2026-12-06T15:51:11.970089Z",
+      "hash": "e2092ec3535cc0f165db98db91658df4f53c31c80e201517e0a19628d8c9b5d3",
+      "claim": "The thread-bound API checks the native version string and numeric build_info before terminal creation; callback bytes are copied, Rust unwind is contained and terminal destruction precedes userdata release.",
+      "kind": "source-code",
+      "location": {
+        "path": "crates/codux-terminal-core/src/ghostty_ffi.rs"
+      }
+    },
+    {
+      "id": "2e91fe53-387b-4ea2-b161-d1619835f0c2",
+      "observedAt": "2026-12-06T15:24:09.448502Z",
+      "hash": "2aac358d12b31ed2cd5617eeb4d8f8ae097b9707d57248e7dce942316b7a809f",
+      "claim": "Native loading is explicit and optional; Windows and Linux use exe-adjacent shared libraries, macOS has a static archive branch.",
+      "kind": "source-code",
+      "location": {
+        "path": "crates/codux-terminal-core/src/ghostty_ffi/native.rs"
+      }
+    },
+    {
+      "id": "321a44ca-aec1-4244-9c6b-69bc3355b8db",
+      "observedAt": "2026-12-06T14:22:31.800035Z",
+      "hash": "3d75401e7a4595af289d4d75c32cd95397bfac5dd2981eb1ad114d851efd4369",
+      "claim": "Windows T2.1 feature-off and feature-on checks pass, 152 and 157 lib tests pass respectively, including the five native FFI tests and isolated DLL deployment fallback. Linux/macOS are pending, no Ghostty engine is implemented.",
+      "kind": "document",
+      "location": {
+        "path": "docs/spec/changes/add-experimental-ghostty-vt-backend-2026-12-04/phase2-ffi-layer.md"
+      }
+    },
+    {
+      "id": "4d06dbf8-a25a-4843-a3cb-e10d6b1d18e4",
+      "observedAt": "2026-12-06T14:59:19.529012Z",
+      "hash": "fae3a279473bbe102dfc4b238b371782aabfbf2a3a426134c4c83067592b3cd9",
+      "claim": "T3.5 Windows feature-off fallback logs and UI report actual Alacritty and the reason; persisted Ghostty preference is unchanged. Native RED 101 and GREEN 0; 340 live, 152 core and 339 desktop tests passed. Other environments and T3.6/G9 remain open.",
+      "kind": "document",
+      "location": {
+        "path": "docs/spec/changes/add-experimental-ghostty-vt-backend-2026-12-04/phase3-fallback-reporting.md"
+      }
+    },
+    {
+      "id": "b8d19571-ac72-45cb-9ba3-d28fe2f6abf6",
+      "observedAt": "2026-12-06T15:23:46.188939Z",
+      "hash": "7a06a05ff4c3d14969f905eee131bb95c41049896e8918245c35171cd17bf593",
+      "claim": "T2.2 Windows feature-off/on checks and 152/188 core tests pass; 31 focused tests include 24 reused fixtures. A worker-owned Ghostty engine reads native VT snapshots, resizes and scrolls. Isolated DLL absence falls back and presence activates Ghostty. Native page-granular retention differs from the exact Alacritty ring; T2.3 onward and Linux/macOS remain pending.",
+      "kind": "document",
+      "location": {
+        "path": "docs/spec/changes/add-experimental-ghostty-vt-backend-2026-12-04/phase2-engine-core.md"
+      }
+    },
+    {
+      "id": "b0200eae-6a8b-413b-8708-8f03f9dfc877",
+      "observedAt": "2026-12-06T15:51:11.970089Z",
+      "hash": "91f4d6d718917f64fadc6c63fa2a1ba80b41d555a8216346ff689848fcdf22a9",
+      "claim": "T2.3 Windows feature-off/on checks and 152/203 core tests pass; 15 focused tests include seven reused fixtures. Native WRITE_PTY, bell and clipboard effects are copied and drained outside C callbacks; replay and internal feeds discard effects. Query metadata preserves Alacritty reply bytes, configured colors and OSC 52 authorization. Linux/macOS and T2.4 onward remain pending.",
+      "kind": "document",
+      "location": {
+        "path": "docs/spec/changes/add-experimental-ghostty-vt-backend-2026-12-04/phase2-responder-events.md"
+      }
+    },
+    {
+      "id": "76d0b25d-6ae9-40e2-a66e-66e61a520dcf",
+      "observedAt": "2026-12-06T16:15:10.616980Z",
+      "hash": "0961e2f02c4d1eff42fdb1d171e87106ead2c3db1bd7086c8c71c93efb0a19bf",
+      "claim": "T2.4 Windows feature-off/on checks and 152/216 core tests pass; 13 recovery tests include eight reused fixtures. Ghostty reads the retained native grid using full-screen coordinates, exports Codux ANSI history and restores visible wraps with ANSI repaint. Both cross-engine directions compare complete snapshots for keyframe and baseline fixtures. Retained origin remains unproved; hidden primary history is unavailable, so unsafe recovery stays rejected. Interceptor, corpus, ConPTY and Linux/macOS verification remain pending.",
+      "kind": "document",
+      "location": {
+        "path": "docs/spec/changes/add-experimental-ghostty-vt-backend-2026-12-04/phase2-keyframe-recovery.md"
+      }
+    },
+    {
+      "id": "f0a0603e-ec1a-4e5c-8b0c-ee419ad77178",
+      "observedAt": "2026-12-06T16:28:13.067326Z",
+      "hash": "df4ae8df4f94f0f7a8e4ee3b44697c5d9c5852b25f410d255d81f7dacce075bf",
+      "claim": "T2.5 Windows feature-off/on checks and 152/223 core tests pass, with seven focused interception fixtures. Ghostty cursor coordinates include retained history. OSC 133/1337 share the engine-neutral interceptor; native primary prompt rows number 505 versus the shared 500-mark cap. Image anchors, carry, budgets and disabled external image media are verified. Corpus, ConPTY and other-platform verification remain pending.",
+      "kind": "document",
+      "location": {
+        "path": "docs/spec/changes/add-experimental-ghostty-vt-backend-2026-12-04/phase2-interception.md"
+      }
+    },
+    {
+      "id": "7824c78e-d7fb-40d4-bca4-86209d9fcfab",
+      "observedAt": "2026-12-06T16:42:57.2278418Z",
+      "hash": "896c86af139040ac5c762cdc67ddd1f5141aea37ace4da9258867446f1f0039d",
+      "claim": "T2.7 Windows x64 vendored ConPTY PowerShell resize regression passes: 37 resize calls per engine; forty ordered history tokens, soft reflow and final eight rows; Ghostty does not pull history on growth; natural job active=0 and exit=0. PTY feature off/on five tests each, core 152/223, all passed. Vim/tmux, old Windows in-box ConPTY and Linux/macOS pending.",
+      "kind": "document",
+      "location": {
+        "path": "docs/spec/changes/add-experimental-ghostty-vt-backend-2026-12-04/phase2-conpty-resize.md"
+      }
+    },
+    {
+      "id": "a2f80360-94bd-43df-b885-3c913a667f67",
+      "observedAt": "2026-12-06T17:04:31.4157656Z",
+      "hash": "15df286bfed7df52a188b2f16fc20049d8ea71b2a7b589f65ef9c079eb8b768c",
+      "claim": "T2.6 Windows corpus diff preserves original measurements and review history. Independent review rejected A1 and leaves A3 open; A2 accepted, V1 verified, V2 remains RED. Follow-up retention report records current effective caps and safe client rejection. A3 follow-up records new text/restore violations and open geometry without accepting new differences.",
+      "kind": "document",
+      "location": {
+        "path": "docs/spec/changes/add-experimental-ghostty-vt-backend-2026-12-04/phase2-corpus-diff.md"
+      }
+    },
+    {
+      "id": "a5b82b1a-4fff-4a1a-9b49-ae0a68137410",
+      "observedAt": "2026-12-06T17:52:15.1699042Z",
+      "hash": "9dd3001c90838da3f07aa2de87d8fd17c548be2b745cf97d223be24e08a19227",
+      "claim": "Windows T2.6 retention follow-up reads native limits at construction and resize; 80-column page span 573, cap 500 retains 24, cap 2000 retains 1451. Core default 152 passed, native 231 passed and 5 strict failures. Long Ghostty-client baseline mismatch safely rejects before installation; short baseline exact. Desktop default 341, native output protocol 23 and real vendored ConPTY resize 1 passed. A1/V2 and emoji geometry remain open.",
+      "kind": "document",
+      "location": {
+        "path": "docs/spec/changes/add-experimental-ghostty-vt-backend-2026-12-04/phase2-retention-fix.md"
+      }
+    },
+    {
+      "id": "490a1f9f-4ade-4e27-af87-82ae3bc802ee",
+      "observedAt": "2026-12-06T18:28:31.760820Z",
+      "hash": "7fe6537ab3a76a3512c2c9451a237f7d3471cee44ac3cbb1329dd905fd653cc8",
+      "claim": "Windows A3 evidence only: seven added corpus tests; 1 passed and 6 strict RED. Default core 152 passed; native core 232 passed and 11 failed, including all previous five RED. Keycap VS16 loss, tight cross-engine keyframe and baseline text loss/duplication, and same-engine wrappedRows loss remain violations; geometry remains open. No new accepted difference.",
+      "kind": "document",
+      "location": {
+        "path": "docs/spec/changes/add-experimental-ghostty-vt-backend-2026-12-04/phase2-emoji-a3-evidence.md"
+      }
+    },
+    {
+      "id": "951fc96d-dabe-453b-8f2d-c707ed60cf68",
+      "observedAt": "2026-12-06T19:07:28.8130145Z",
+      "hash": "ac5d73db43b22d645c1fe5e8a5d61a08ec64846ab1fd96de6b57c5cc0c2beacd",
+      "claim": "Windows A3.9 tight keyframe text restoration passes with native trial placement and bounded row anchor relocation; existing ANSI wire bytes remain unchanged. Direct native C ABI omits keycap VS16. A3.10 identical keyframe bytes encode distinct wrap states and A3.12 physical history boundary mismatch remain strict RED. Core 234/13 native, 152/0 default; runtime-live 340/0/1, desktop 341/0 default and 337/4 native, existing four failures unchanged. Original five A1/V2 RED remain and no new accepted difference.",
+      "kind": "document",
+      "location": {
+        "path": "docs/spec/changes/add-experimental-ghostty-vt-backend-2026-12-04/phase2-emoji-a3-fix.md"
+      }
+    },
+    {
+      "id": "6e5f50de-3325-4d61-8d55-313a977ef2ee",
+      "observedAt": "2026-12-07T02:20:52.148262Z",
+      "hash": "4a3bd445b1a7b774185e937c92cc983db4905fe79662146c96d081d78ea75b6f",
+      "claim": "Windows A3 geometry responsibility probe: A3.2/A3.4/A3.5/A3.6/A3.11 native width/reflow, A3.8 native width and absolute CUP with shared spacer cursor projection. DEC mode 2027 changes other grapheme cells, so no compliant minimal production fix. Six strict geometry RED remain; six decision records, zero new exceptions. Core native 257/0/0 (256 existing names), off 152/0/0, runtime-live 340/0/1, desktop default 341/0/0. Desktop on actual runner 341/0/0; four fixtures are separately owned and not counted in this work. T2.6/G8/Phase 2 remain open.",
+      "kind": "document",
+      "location": {
+        "path": "docs/spec/changes/add-experimental-ghostty-vt-backend-2026-12-04/phase2-emoji-a3-geometry-fix.md"
+      }
+    },
+    {
+      "id": "31bef3fd-7061-4403-8ee6-62e94b2bd836",
+      "observedAt": "2026-12-07T03:27:36.678975Z",
+      "hash": "9e42dff334709cf06a4d2279223e959551eddd2876ca200af3a5310b281c6ce3",
+      "claim": "Windows T4.1: post-commit live raw gap and immediate post-retry ACK race fixed with bounded V1 resync and idle cancellation; controller serial 4/0/0; actual Windows native desktop matrix 4/0/0 assertions, real host proof and live/viewport pass, Ghostty host origin false safely rejects recovery and remains an open gap. Literal controller filter also selects deferred WSL. No geometry or release acceptance.",
+      "kind": "document",
+      "location": {
+        "path": "docs/spec/changes/add-experimental-ghostty-vt-backend-2026-12-04/phase4-combination-matrix.md"
+      }
+    },
+    {
+      "id": "03fafa87-7ef2-4366-9441-0e8d0c732cf5",
+      "observedAt": "2026-12-07T10:14:22.088353Z",
+      "hash": "7b83258bacb6e53e3d4b28760f64ee76821bd13758e397d26e619bd836446430",
+      "claim": "T4.2 Windows offline: real Claude and Codex local help and forced lease expiry live handoff pass on actual Ghostty and Alacritty; feature-off comparison passes; six strict A3 geometry differences remain open, v19 exceptions unchanged. U14 Windows fixture passes, real sessions and remaining manual checks pending. No new contract violation observed in tested scope; T4.2 remains unchecked.",
+      "kind": "document",
+      "location": {
+        "path": "docs/spec/changes/add-experimental-ghostty-vt-backend-2026-12-04/phase4-realworkload-regression.md"
+      }
+    },
+    {
+      "id": "860f5ea5-f757-4fb4-9ac3-cd31046cbf38",
+      "observedAt": "2026-12-07T11:18:06.459363Z",
+      "hash": "9dfa7b76ae6e1e93d694df8e5a7cbd19ffeafa485e0efbb36a75c1d1711ceed2",
+      "claim": "T4.4 Windows: pinned 1.0.2 DLL deployment is explicitly desktop feature gated, mapped DLL replacement and cleanup validated; Windows package opt-in validates pin and includes native licenses and offline dependency inventory; default package omits Ghostty. Targeted tests pass; formal multi-platform package smoke and CI, U10 and release decision remain pending.",
+      "kind": "document",
+      "location": {
+        "path": "docs/spec/changes/add-experimental-ghostty-vt-backend-2026-12-04/phase4-packaging-windows.md"
+      }
+    },
+    {
+      "id": "6d1b9d2d-37de-422d-a0a7-2b2a74ca7d9d",
+      "observedAt": "2026-12-08T06:20:22.472Z",
+      "hash": "ccda723b25262466532ab94beb158bc1e4ec960a29f95a3c3747ddb4679c26d5",
+      "claim": "Windows x64 release builds enable codux/ghostty-vt automatically.",
+      "kind": "source-code",
+      "location": {
+        "path": "tools/build-windows.ps1"
+      }
+    },
+    {
+      "id": "896e762a-a3e2-44a5-ab8e-14deacd258ea",
+      "observedAt": "2026-12-08T06:20:22.474Z",
+      "hash": "cfc429cb772b8d507272f2a58aafe3d3e2706c429c5422314cda1fe131a0dc6e",
+      "claim": "Every Windows x64 installer requires the pinned Ghostty DLL and includes its licenses, notices and dependency inventory without a packaging environment parameter.",
+      "kind": "source-code",
+      "location": {
+        "path": "apps/desktop/scripts/release/package-gpui.mjs"
       }
     }
   ],

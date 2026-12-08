@@ -164,6 +164,30 @@ pub struct RemoteHostTransportConfig {
 pub struct RemoteTransportFactory;
 
 impl RemoteTransportFactory {
+    #[cfg(feature = "smoke-loopback")]
+    pub async fn connect_host_smoke_loopback(
+        config: &RemoteHostTransportConfig,
+        handlers: RemoteHostTransportHandlers,
+    ) -> Result<Arc<dyn RemoteTransport>, String> {
+        install_rustls_crypto_provider();
+        RemoteIrohHostTransport::connect_with_mode(config, handlers, true)
+            .await
+            .map(|transport| transport as Arc<dyn RemoteTransport>)
+    }
+
+    #[cfg(feature = "smoke-loopback")]
+    pub async fn connect_controller_smoke_loopback(
+        config: &RemoteControllerTransportConfig,
+        on_message: RemoteTransportMessageHandler,
+        on_state: RemoteTransportStateHandler,
+        on_log: Option<RemoteTransportLogHandler>,
+    ) -> Result<Arc<dyn RemoteTransport>, String> {
+        install_rustls_crypto_provider();
+        RemoteIrohControllerTransport::connect_with_mode(config, on_message, on_state, on_log, true)
+            .await
+            .map(|transport| transport as Arc<dyn RemoteTransport>)
+    }
+
     pub async fn connect_host(
         config: &RemoteHostTransportConfig,
         handlers: RemoteHostTransportHandlers,

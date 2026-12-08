@@ -1,0 +1,128 @@
+[
+  "\u001b[?1049l\u001b[0m\u001b[Hold\r\n\u001b[0;38;5;1;49mhi\u001b[0m\r\nok",
+  {
+    "data": "\u001b[?1049l\u001b[?1007h\u001b[?25l\u001b[0m\u001b[H\u001b[2J\u001b[1;1H\u001b[0;38;5;1;49mhi\u001b[2;1H\u001b[0;39;49mok\u001b[2;3H\u001b[?25h",
+    "cols": 5,
+    "rows": 2,
+    "totalLines": 3,
+    "displayOffset": 0,
+    "marginRows": 0,
+    "marginRowsBelow": 0,
+    "scrollPixelOffset": 0.0,
+    "applicationCursor": false,
+    "inputMode": {
+      "applicationCursor": false,
+      "alternateScreen": false,
+      "alternateScroll": true,
+      "bracketedPaste": false,
+      "focusInOut": false,
+      "mouseTracking": false,
+      "mouseMotion": false,
+      "mouseDrag": false,
+      "sgrMouse": false,
+      "utf8Mouse": false
+    },
+    "title": "demo",
+    "wrappedRows": [
+      false,
+      false
+    ],
+    "promptMarks": [
+      1
+    ],
+    "cells": [
+      {
+        "row": 0,
+        "col": 0,
+        "text": "h",
+        "width": 1,
+        "fg": {
+          "kind": "indexed",
+          "index": 1
+        },
+        "bg": {
+          "kind": "default"
+        },
+        "bold": false,
+        "dim": false,
+        "italic": false,
+        "underline": "none",
+        "inverse": false,
+        "hidden": false,
+        "strikeout": false
+      },
+      {
+        "row": 0,
+        "col": 1,
+        "text": "i",
+        "width": 1,
+        "fg": {
+          "kind": "indexed",
+          "index": 1
+        },
+        "bg": {
+          "kind": "default"
+        },
+        "bold": false,
+        "dim": false,
+        "italic": false,
+        "underline": "none",
+        "inverse": false,
+        "hidden": false,
+        "strikeout": false
+      },
+      {
+        "row": 1,
+        "col": 0,
+        "text": "o",
+        "width": 1,
+        "fg": {
+          "kind": "default"
+        },
+        "bg": {
+          "kind": "default"
+        },
+        "bold": false,
+        "dim": false,
+        "italic": false,
+        "underline": "none",
+        "inverse": false,
+        "hidden": false,
+        "strikeout": false
+      },
+      {
+        "row": 1,
+        "col": 1,
+        "text": "k",
+        "width": 1,
+        "fg": {
+          "kind": "default"
+        },
+        "bg": {
+          "kind": "default"
+        },
+        "bold": false,
+        "dim": false,
+        "italic": false,
+        "underline": "none",
+        "inverse": false,
+        "hidden": false,
+        "strikeout": false
+      }
+    ],
+    "cursor": {
+      "row": 1,
+      "col": 2,
+      "visible": true,
+      "shape": "block"
+    }
+  },
+  [
+    27,
+    91,
+    50,
+    59,
+    51,
+    82
+  ]
+]

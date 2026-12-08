@@ -57,6 +57,19 @@ impl TerminalManager {
             .collect()
     }
 
+    /// Read-only VT reports from currently running local session screens.
+    pub fn vt_backend_reports(&self) -> Vec<(codux_terminal_core::VtBackendKind, Option<String>)> {
+        let sessions = self.sessions.lock().values().cloned().collect::<Vec<_>>();
+        sessions
+            .iter()
+            .filter(|session| !session.has_exited())
+            .map(|session| {
+                let screen = session.screen.lock();
+                (screen.backend_kind(), screen.backend_fallback_reason())
+            })
+            .collect()
+    }
+
     pub fn create<F>(&self, config: TerminalPtyConfig, emit: F) -> Result<String>
     where
         F: Fn(TerminalEvent) + Send + Sync + 'static,

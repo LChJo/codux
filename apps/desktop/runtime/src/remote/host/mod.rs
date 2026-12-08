@@ -128,6 +128,7 @@ struct BaselineViewport {
 
 #[derive(Clone, Debug)]
 struct TerminalBaselineOptions {
+    history_proof_version: Option<u64>,
     max_chars: usize,
     chunk_chars: Option<usize>,
     request_id: Option<String>,
@@ -136,6 +137,8 @@ struct TerminalBaselineOptions {
 }
 
 pub struct RemoteHostRuntime {
+    #[cfg(feature = "smoke-loopback")]
+    smoke_loopback: bool,
     pub(crate) runtime_instance_id: String,
     pub(crate) support_dir: PathBuf,
     pub(crate) ai_history: AIHistoryIndexer,
@@ -210,6 +213,20 @@ use terminal_dispatch::DesktopTerminalCtx;
 use worktrees::*;
 
 impl RemoteHostRuntime {
+    #[cfg(feature = "smoke-loopback")]
+    pub fn new_smoke_loopback(support_dir: PathBuf) -> Self {
+        let mut runtime = Self::new(support_dir);
+        // The mode remains immutable across automatic host transport restarts.
+        runtime.smoke_loopback = true;
+        runtime
+    }
+
+    #[cfg(feature = "smoke-loopback")]
+    pub fn smoke_loopback_ticket(&self) -> Option<String> {
+        assert!(self.smoke_loopback);
+        self.transport.lock().ok()?.as_ref()?.iroh_endpoint_ticket()
+    }
+
     pub fn new(support_dir: PathBuf) -> Self {
         codux_ai_history::trace::set_trace_sink(crate::runtime_trace::runtime_trace);
         let ai_history = AIHistoryIndexer::with_database_path(support_dir.join("ai-usage.sqlite3"));
@@ -279,6 +296,8 @@ impl RemoteHostRuntime {
             ));
         }
         Self {
+            #[cfg(feature = "smoke-loopback")]
+            smoke_loopback: false,
             runtime_instance_id: uuid::Uuid::new_v4().to_string(),
             support_dir,
             ai_history,

@@ -25,13 +25,18 @@ impl AppSettingsStore {
 
     pub fn from_settings_file(state_file: PathBuf) -> Self {
         let raw = ConfigStore::for_file(state_file.clone()).snapshot();
-        let is_empty = raw.is_empty();
+        // A valid empty settings object is an existing configuration, not a seed request.
+        let should_seed = raw.is_empty()
+            && !std::fs::read_to_string(&state_file)
+                .ok()
+                .and_then(|content| serde_json::from_str::<Value>(&content).ok())
+                .is_some_and(|value| value.is_object());
         let settings = settings_from_raw(raw).unwrap_or_default();
         let store = Self {
             settings: Mutex::new(sanitize_settings(settings)),
             state_file,
         };
-        if is_empty {
+        if should_seed {
             let _ = store.save();
         }
         store

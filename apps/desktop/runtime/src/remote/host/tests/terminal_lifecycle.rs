@@ -243,12 +243,16 @@ fn remote_terminal_create_plan_does_not_reuse_saved_layout_terminal() {
                 session_id: None,
                 request_id: None,
                 seq: None,
-                payload: json!({}),
+                payload: json!({"vtBackend": "ghostty", "vt_backend": "ghostty"}),
             },
             None,
             false,
         )
         .expect("create terminal plan");
+    assert_eq!(
+        create_plan.config.vt_backend,
+        codux_terminal_core::VtBackendKind::Alacritty
+    );
     let create_terminal_id = create_plan
         .config
         .terminal_id

@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 use super::defaults::*;
+use crate::settings::{default_terminal_vt_backend, sanitize_terminal_vt_backend};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -49,6 +50,11 @@ pub struct AppSettings {
     pub terminal_scrollback_lines: String,
     #[serde(default = "default_terminal_paste_images_as_paths")]
     pub terminal_paste_images_as_paths: bool,
+    #[serde(
+        default = "default_terminal_vt_backend",
+        deserialize_with = "deserialize_terminal_vt_backend"
+    )]
+    pub terminal_vt_backend: String,
     #[serde(default = "default_icon_style")]
     pub icon_style: String,
     #[serde(default = "default_window_style")]
@@ -69,6 +75,13 @@ pub struct AppSettings {
     pub developer_hud: bool,
     #[serde(default = "default_developer_refresh")]
     pub developer_refresh: String,
+}
+
+fn deserialize_terminal_vt_backend<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<String, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(sanitize_terminal_vt_backend(value.as_str().unwrap_or_default()))
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -3,6 +3,9 @@ name = "codux-remote-transport"
 version = "1.8.1"
 edition = "2024"
 
+[features]
+smoke-loopback = []
+
 [dependencies]
 async-trait = "0.1"
 codux-protocol = { path = "../codux-protocol" }

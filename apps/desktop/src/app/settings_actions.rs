@@ -1,5 +1,8 @@
 use super::*;
 
+#[cfg(all(test, windows))]
+mod tests;
+
 impl CoduxApp {
     pub(super) fn set_terminal_font_family(
         &mut self,
@@ -120,6 +123,29 @@ impl CoduxApp {
         self.invalidate_ui_region(cx, UiRegion::Root);
     }
 
+    pub(super) fn set_terminal_vt_backend(&mut self, value: String, cx: &mut Context<Self>) {
+        self.save_settings_async(
+            "set_terminal_vt_backend",
+            "saving terminal VT backend preference",
+            move |service| service.set_terminal_vt_backend(&value),
+            |app, settings, cx| {
+                app.apply_settings_summary_local(settings);
+                let revision = super::app_events::publish_terminal_vt_backend_update();
+                publish_child_window_update(ChildWindowUpdateKind::Settings);
+                if revision > 0 {
+                    app.settings_seen_revision = revision;
+                }
+                app.status_message = format!(
+                    "terminal VT backend preference saved: {}",
+                    app.state.settings.terminal_vt_backend
+                );
+                app.invalidate_ui_region(cx, UiRegion::Root);
+            },
+            cx,
+        );
+        self.invalidate_ui_region(cx, UiRegion::Root);
+    }
+
     pub(super) fn set_terminal_scrollback_lines(
         &mut self,
         lines: String,
@@ -191,8 +217,16 @@ impl CoduxApp {
             return false;
         }
 
+        let terminal_vt_backend_only = event.is_terminal_vt_backend_only_since(self.settings_seen_revision);
         self.settings_seen_revision = event.revision;
         let settings = self.runtime_service.reload_settings();
+        if terminal_vt_backend_only {
+            // A preference change must not reconfigure already-created terminal views.
+            self.apply_settings_summary_local(settings);
+            self.status_message = "terminal VT backend preference updated".to_string();
+            self.invalidate_ui_region(cx, UiRegion::Root);
+            return true;
+        }
         if event.statistics_revision == event.revision {
             self.apply_settings_summary_local(settings);
             self.status_message = "AI statistics mode updated".to_string();
@@ -291,7 +325,12 @@ impl CoduxApp {
             let _ = this.update(cx, |app, cx| match result {
                 Ok(settings) => apply(app, settings, cx),
                 Err(error) => {
-                    app.status_message = format!("failed to save settings: {error}");
+                    let context = if action == "set_terminal_vt_backend" {
+                        "terminal VT backend preference: "
+                    } else {
+                        ""
+                    };
+                    app.status_message = format!("failed to save settings: {context}{error}");
                     app.invalidate_ui_region(cx, UiRegion::Root);
                 }
             });

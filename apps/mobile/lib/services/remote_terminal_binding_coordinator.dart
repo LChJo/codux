@@ -42,10 +42,16 @@ class RemoteTerminalBindingCoordinator {
   final RemoteTerminalViewportSizeProvider? _viewportSize;
   final int _maxCharsLimit;
   final Set<String> _baselineStaleSessionIds = <String>{};
+  final Set<String> _historyRecoveryFailedSessions = <String>{};
 
   void reset() {
     _subscriptions.reset();
     _baselineStaleSessionIds.clear();
+    _historyRecoveryFailedSessions.clear();
+  }
+
+  void markHistoryRecoveryFailed(String sessionId) {
+    _historyRecoveryFailedSessions.add(sessionId);
   }
 
   void markSessionBaselineStale(String sessionId) {
@@ -104,6 +110,14 @@ class RemoteTerminalBindingCoordinator {
   }) {
     final cleanSessionId = sessionId.trim();
     if (cleanSessionId.isEmpty) return false;
+    if (baseline && _historyRecoveryFailedSessions.contains(cleanSessionId)) {
+      // A new explicit bind or connection can retry. Repeated viewport or
+      // gap notifications cannot turn a negative proof into an endless retry.
+      if (const {'baseline-retry', 'stale-output-state', 'viewport-owner-refresh', 'sequence-gap'}.contains(reason)) {
+        return false;
+      }
+      _historyRecoveryFailedSessions.remove(cleanSessionId);
+    }
     final requestId = baseline
         ? _nextRequestId('session-$cleanSessionId')
         : null;
@@ -118,6 +132,7 @@ class RemoteTerminalBindingCoordinator {
           ? capability.chunkChars
           : null,
       requestId: requestId,
+      historyProofVersion: baseline ? 1 : null,
       viewportCols: viewportSize?.cols,
       viewportRows: viewportSize?.rows,
     );
@@ -161,6 +176,7 @@ class RemoteTerminalBindingCoordinator {
     if (sent) {
       _subscriptions.removeSession(cleanSessionId);
       _baselineStaleSessionIds.remove(cleanSessionId);
+      _historyRecoveryFailedSessions.remove(cleanSessionId);
     }
   }
 

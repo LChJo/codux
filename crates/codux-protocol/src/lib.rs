@@ -816,6 +816,93 @@ impl RemoteResourceSubscriptionTarget {
     }
 }
 
+/// V1 attests compact primary history from one atomic baseline, not raw replay.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalHistoryProof {
+    pub version: u64,
+    pub session_id: String,
+    pub session_instance_id: String,
+    pub request_id: String,
+    pub baseline_id: String,
+    pub cols: usize,
+    pub rows: usize,
+    pub margin_rows: usize,
+    pub margin_rows_below: usize,
+    pub buffer_end: usize,
+    pub buffer_length: usize,
+    pub output_seq: i64,
+    pub primary_origin_complete: bool,
+    pub line_limit_truncated: Option<bool>,
+    pub char_limit_truncated: Option<bool>,
+}
+
+pub const TERMINAL_HISTORY_PROOF_VERSION: u64 = 1;
+
+pub fn validate_terminal_history_proof(
+    session_id: &str,
+    request_id: &str,
+    payload: &Value,
+) -> Result<TerminalHistoryProof, &'static str> {
+    let proof: TerminalHistoryProof = serde_json::from_value(payload["historyProof"].clone())
+        .map_err(|_| "Terminal history integrity proof is missing or unknown")?;
+    if proof.version != TERMINAL_HISTORY_PROOF_VERSION
+        || proof.session_id != session_id || proof.request_id != request_id
+        || request_id.is_empty() || proof.session_instance_id.is_empty() || proof.baseline_id.is_empty()
+        || payload["requestId"].as_str() != Some(request_id)
+        || payload["bufferEnd"].as_u64() != Some(proof.buffer_end as u64)
+        || payload["bufferLength"].as_u64() != Some(proof.buffer_length as u64)
+        || payload["outputSeq"].as_i64() != Some(proof.output_seq)
+        || payload["startOffset"].as_u64() != Some(0)
+        || payload["baselineFailed"] == true
+        || proof.output_seq < 0
+        || payload["tail"].as_bool() != Some(true)
+        || payload["buffer"].as_bool() != Some(true)
+        || payload["hasPrevious"].as_bool() != Some(false)
+        || payload["truncated"].as_bool() != Some(false)
+        || proof.cols == 0 || proof.rows <= proof.margin_rows.saturating_add(proof.margin_rows_below)
+        || proof.buffer_length > REMOTE_TERMINAL_BUFFER_MAX_CHARS
+    {
+        return Err("Terminal history integrity proof binding mismatch");
+    }
+    if !proof.primary_origin_complete || proof.line_limit_truncated != Some(false)
+        || proof.char_limit_truncated != Some(false)
+    {
+        return Err("Terminal history origin or compact export is not complete");
+    }
+    Ok(proof)
+}
+
+/// An unnegotiated or unproved tail must never carry renderable history.
+pub fn protect_terminal_history(window: &mut RemoteTerminalBufferWindow, peer_version: Option<u64>) {
+    let payload = terminal_buffer_payload(window, window.output_seq.unwrap_or_default(),
+        window.data.clone(), window.offset, None);
+    let valid = window.history_proof.as_ref().is_some_and(|proof| {
+        validate_terminal_history_proof(&proof.session_id, &proof.request_id, &payload).is_ok()
+            && window.data.chars().count() == proof.buffer_length
+            && window.screen_data.as_ref().is_some_and(|data| !data.is_empty())
+            && window.screen_wrapped_rows.as_ref().is_some_and(|rows| rows.len() == proof.rows)
+            && proof.margin_rows == 0 && proof.margin_rows_below == 0
+    });
+    if peer_version != Some(TERMINAL_HISTORY_PROOF_VERSION) || !valid || window.baseline_failed {
+        window.baseline_failed = true;
+        window.tail = true;
+        window.data.clear();
+        window.screen_data = None;
+        window.screen_wrapped_rows = None;
+        // A capable consumer can distinguish an explicit false/unknown proof
+        // from absence even in a non-renderable rejection.
+        if peer_version != Some(TERMINAL_HISTORY_PROOF_VERSION) || window.history_proof.is_none() {
+            window.history_proof = None;
+            window.offset = 0;
+            window.total_characters = 0;
+            window.buffer_end = Some(0);
+            window.has_previous = false;
+            window.truncated = false;
+        }
+    }
+}
+
 pub struct RemoteTerminalBufferWindow {
     pub data: String,
     pub screen_data: Option<String>,
@@ -829,6 +916,7 @@ pub struct RemoteTerminalBufferWindow {
     pub tail: bool,
     pub has_previous: bool,
     pub baseline_failed: bool,
+    pub history_proof: Option<TerminalHistoryProof>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1127,6 +1215,7 @@ pub fn host_capabilities() -> Value {
             "screenData": true,
             "screenWrappedRows": true,
             "baselineFailed": true,
+            "historyProofVersion": TERMINAL_HISTORY_PROOF_VERSION,
             "bufferEnd": true,
         },
         "terminalOutput": {
@@ -1208,8 +1297,12 @@ fn terminal_buffer_payload(
     if let Some(buffer_end) = window.buffer_end {
         payload["bufferEnd"] = json!(buffer_end);
     }
+    if let Some(proof) = &window.history_proof {
+        payload["historyProof"] = json!(proof);
+    }
     if window.baseline_failed {
         payload["baselineFailed"] = json!(true);
+        payload["baselineError"] = json!("Terminal history recovery unavailable: baseline missing, unsupported or incomplete");
     }
     if let Some(request_id) = window.request_id.as_deref() {
         payload["requestId"] = json!(request_id);
@@ -1271,6 +1364,51 @@ mod tests {
     use super::*;
 
     #[test]
+    fn history_proof_required_for_tail_recovery() {
+        let mut window = RemoteTerminalBufferWindow {
+            data: "history".into(), screen_data: Some("key".into()),
+            screen_wrapped_rows: Some(vec![false; 4]), offset: 0,
+            total_characters: 7, buffer_end: Some(10), truncated: false,
+            output_seq: Some(1), request_id: Some("req".into()),
+            tail: true, has_previous: false, baseline_failed: false,
+            history_proof: None,
+        };
+        protect_terminal_history(&mut window, Some(1));
+        assert!(window.baseline_failed);
+        assert!(window.data.is_empty() && window.screen_data.is_none());
+        assert_eq!(host_capabilities()["terminalBuffer"]["historyProofVersion"], 1);
+    }
+
+    #[test]
+    fn history_proof_wire_checks_binding_and_independent_flags() {
+        let proof = TerminalHistoryProof {
+            version: 1, session_id: "session".into(), session_instance_id: "instance".into(),
+            request_id: "req".into(), baseline_id: "unique".into(),
+            cols: 20, rows: 4, margin_rows: 0, margin_rows_below: 0,
+            buffer_end: 10, buffer_length: 7, output_seq: 1,
+            primary_origin_complete: true, line_limit_truncated: Some(false),
+            char_limit_truncated: Some(false),
+        };
+        let payload = json!({"historyProof":proof,"requestId":"req","bufferEnd":10,
+            "bufferLength":7,"outputSeq":1,"startOffset":0,"tail":true,
+            "hasPrevious":false,"truncated":false,"buffer":true,"data":"history"});
+        assert!(validate_terminal_history_proof("session", "req", &payload).is_ok());
+        for (key, value) in [
+            ("primaryOriginComplete", json!(false)), ("lineLimitTruncated", json!(true)),
+            ("charLimitTruncated", json!(true)), ("lineLimitTruncated", Value::Null),
+            ("sessionId", json!("other")), ("requestId", json!("old")),
+            ("bufferEnd", json!(11)), ("cols", json!(0)), ("version", json!(2)),
+        ] {
+            let mut bad = payload.clone();
+            bad["historyProof"][key] = value;
+            assert!(validate_terminal_history_proof("session", "req", &bad).is_err(), "{key}");
+        }
+        let mut missing = payload.clone();
+        missing.as_object_mut().unwrap().remove("historyProof");
+        assert!(validate_terminal_history_proof("session", "req", &missing).is_err());
+    }
+
+    #[test]
     fn terminal_buffer_payloads_are_chunked_on_character_boundaries() {
         let window = RemoteTerminalBufferWindow {
             data: "ab你好cd".to_string(),
@@ -1285,6 +1423,7 @@ mod tests {
             tail: true,
             has_previous: true,
             baseline_failed: false,
+            history_proof: None,
         };
 
         let payloads = terminal_buffer_payloads(&window, 7, Some(2));

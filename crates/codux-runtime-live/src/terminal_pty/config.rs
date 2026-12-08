@@ -6,6 +6,9 @@ use serde::Serialize;
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TerminalPtyConfig {
+    /// Host-local VT preference; never cross the runtime wire boundary.
+    #[serde(skip)]
+    pub vt_backend: codux_terminal_core::VtBackendKind,
     pub cwd: Option<String>,
     pub shell: Option<String>,
     pub command: Option<String>,
@@ -33,6 +36,60 @@ pub struct TerminalPtyConfig {
     pub memory_workspace_root: Option<PathBuf>,
     pub memory_prompt_file: Option<PathBuf>,
     pub memory_index_file: Option<PathBuf>,
+}
+
+#[cfg(test)]
+#[test]
+fn vt_backend_serde_is_local_only() {
+    use codux_terminal_core::VtBackendKind;
+    let config = TerminalPtyConfig {
+        vt_backend: VtBackendKind::Ghostty,
+        cols: Some(80),
+        ..Default::default()
+    };
+    let mut wire = serde_json::to_value(&config).unwrap();
+    assert_eq!(
+        wire,
+        serde_json::to_value(TerminalPtyConfig {
+            cols: Some(80),
+            ..Default::default()
+        })
+        .unwrap()
+    );
+    assert_eq!(
+        serde_json::from_value::<TerminalPtyConfig>(wire.clone())
+            .unwrap()
+            .vt_backend,
+        VtBackendKind::Alacritty
+    );
+    use codux_runtime_core::runtime_stdio::{
+        RuntimeStdioFrame, decode_runtime_stdio_frame, encode_runtime_stdio_frame,
+    };
+    let frame = RuntimeStdioFrame::Request {
+        id: 1,
+        method: "terminal.create".into(),
+        params: wire.clone(),
+    };
+    let encoded = encode_runtime_stdio_frame(&frame).unwrap();
+    assert!(!String::from_utf8_lossy(&encoded).contains("vtBackend"));
+    assert!(!String::from_utf8_lossy(&encoded).contains("ghostty"));
+    assert_eq!(decode_runtime_stdio_frame(&encoded).unwrap(), frame);
+
+    wire["vtBackend"] = serde_json::json!("ghostty");
+    wire["vt_backend"] = serde_json::json!("ghostty");
+    let frame = RuntimeStdioFrame::Request {
+        id: 1,
+        method: "terminal.create".into(),
+        params: wire,
+    };
+    let RuntimeStdioFrame::Request { params, .. } =
+        decode_runtime_stdio_frame(&encode_runtime_stdio_frame(&frame).unwrap()).unwrap()
+    else {
+        panic!("expected terminal.create request");
+    };
+    let decoded: TerminalPtyConfig = serde_json::from_value(params).unwrap();
+    assert_eq!(decoded.vt_backend, VtBackendKind::Alacritty);
+    assert_eq!(decoded.cols, Some(80));
 }
 
 impl From<TerminalLaunchConfig> for TerminalPtyConfig {
