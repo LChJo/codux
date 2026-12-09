@@ -432,9 +432,9 @@
     },
     {
       "id": "9df6de7c-41f6-4f20-95a0-2cd9339eff08",
-      "observedAt": "2026-12-08T08:50:01.056Z",
-      "hash": "b921eed009b0f159baf02d0a4eabe462af66726f05d6e3be40ec0abd92e7fdd5",
-      "claim": "Windows CLI wrappers forward native model, effort and permission options while retaining managed context, memory and runtime tracking; no settings-derived defaults are injected. Managed Kimi launches use the actual Codux VT identity instead of forcing Ghostty; unmanaged launches retain the legacy fallback.",
+      "observedAt": "2026-12-09T08:59:35.640Z",
+      "hash": "a0ce4ff030f90f81ec30b2edd59f1c45be13bd7c0f61fd47e6a57c98b6aa07bc",
+      "claim": "Windows CLI wrappers forward native model, effort and permission options while retaining managed context, memory and runtime tracking; no settings-derived defaults are injected. Managed Kimi launches use the actual Codux VT identity instead of forcing Ghostty; unmanaged launches retain the legacy fallback. Pi and Joi use the terminal blackboard context file as a separate repeatable native append prompt, preserve user arguments and bypass management commands.",
       "kind": "source-code",
       "location": {
         "path": "apps/desktop/runtime-assets/scripts/wrappers/tool-wrapper.ps1"
@@ -442,9 +442,9 @@
     },
     {
       "id": "b530ac47-6da3-485a-86f0-7f220c14a693",
-      "observedAt": "2026-12-08T08:50:01.056Z",
-      "hash": "164f8163ce0a8d5407d833d5f7a924ec837d762525f5da11d421a21b76b9b25d",
-      "claim": "Unix CLI wrappers forward native model, effort and permission options while retaining managed context, memory and runtime tracking; no settings-derived defaults are injected. Managed Kimi launches use the actual Codux VT identity instead of forcing Ghostty; unmanaged launches retain the legacy fallback.",
+      "observedAt": "2026-12-09T08:59:35.640Z",
+      "hash": "cf1f825a7732e469fd297296198a13c22264c59e61ffbb3fad7d63c4b712c673",
+      "claim": "Unix CLI wrappers forward native model, effort and permission options while retaining managed context, memory and runtime tracking; no settings-derived defaults are injected. Managed Kimi launches use the actual Codux VT identity instead of forcing Ghostty; unmanaged launches retain the legacy fallback. Pi and Joi use the terminal blackboard context file as a separate repeatable native append prompt, preserve user arguments and bypass management commands.",
       "kind": "source-code",
       "location": {
         "path": "apps/desktop/runtime-assets/scripts/wrappers/tool-wrapper.sh"
@@ -982,9 +982,9 @@
     },
     {
       "id": "5962a476-093a-49a0-9a03-047f8b020ec7",
-      "observedAt": "2026-12-08T08:50:01.056Z",
-      "hash": "0de5c0eb6742b814c0b877e33a339eaa42e138f5b823b217796aada020af8fa8",
-      "claim": "The Windows wrapper launches a fake Kimi executable with both actual backend names and the unmanaged fallback, checking the received TERM_PROGRAM.",
+      "observedAt": "2026-12-09T08:59:35.640Z",
+      "hash": "5a70566a5c4615e0e3f92f9a7f814cec0433f403297ff8f60f57c5177d85d7ad",
+      "claim": "The Windows wrapper launches a fake Kimi executable with both actual backend names and the unmanaged fallback, checking the received TERM_PROGRAM. Also exercises Pi and Joi file-valued context, preservation of user flags, large prompts, passthrough commands and missing context.",
       "kind": "source-code",
       "location": {
         "path": "apps/wrapper-helper/tests/managed_instructions.rs"
@@ -1148,6 +1148,36 @@
       "kind": "document",
       "location": {
         "path": "docs/spec/changes/add-kitty-graphics-rendering-2026-12-09/README.md"
+      }
+    },
+    {
+      "id": "aafb4df2-f8c2-442c-8dd6-7cffded16cc4",
+      "observedAt": "2026-12-09T08:59:35.640Z",
+      "hash": "c0e557c0578e2e2126ba58812af3b476f2b6e133f4bdf96c57f0102bb3206f4c",
+      "claim": "Separate native Pi and Joi launch drivers share file-valued append system prompt injection.",
+      "kind": "source-code",
+      "location": {
+        "path": "crates/codux-runtime-live/src/ai_runtime/tool_drivers/pi.rs"
+      }
+    },
+    {
+      "id": "979dbea3-9c54-41e9-a7b8-3c40e79a3592",
+      "observedAt": "2026-12-09T08:59:35.640Z",
+      "hash": "a7937f1ae32fc8021f2261675220fec1b5aa5e55bdc05e1bee8c01e372225cb1",
+      "claim": "Git Bash entry launches the Windows native helper with MSYS path conversion disabled, while Unix retains the extensionless helper.",
+      "kind": "source-code",
+      "location": {
+        "path": "apps/desktop/runtime-assets/scripts/wrappers/bin/codux-blackboard"
+      }
+    },
+    {
+      "id": "4e32680e-b277-46a1-b6fd-15923e95834f",
+      "observedAt": "2026-12-09T08:59:35.640Z",
+      "hash": "485137d1ba4c88a2cd92549fb7a3012030ec4904368b3a7f1b5ffc6a861f5e25",
+      "claim": "Windows Git Bash roundtrip in an isolated store verifies Unicode, newline and literal slash-prefixed note data.",
+      "kind": "source-code",
+      "location": {
+        "path": "apps/wrapper-helper/tests/blackboard_cli.rs"
       }
     }
   ],

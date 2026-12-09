@@ -108,6 +108,7 @@ fn tool_memory_injection_strategy(tool: &str) -> Option<&'static str> {
             Some("codexDeveloperInstructions")
         }
         AIRuntimeMemoryInjectionDriver::AppendSystemPrompt => Some("appendSystemPrompt"),
+        AIRuntimeMemoryInjectionDriver::AppendSystemPromptFile => Some("appendSystemPromptFile"),
         AIRuntimeMemoryInjectionDriver::CodeWhaleInstructions => Some("codeWhaleInstructions"),
         AIRuntimeMemoryInjectionDriver::KimiAgent => Some("kimiAgent"),
         AIRuntimeMemoryInjectionDriver::AgyHook => Some("agyHook"),
@@ -1331,6 +1332,12 @@ mod tests {
 
     #[test]
     fn tool_memory_injection_strategy_uses_runtime_driver_registry() {
+        for tool in ["pi", "joi"] {
+            assert_eq!(
+                tool_memory_injection_strategy(tool),
+                Some("appendSystemPromptFile")
+            );
+        }
         assert_eq!(
             tool_memory_injection_strategy("codex"),
             Some("codexDeveloperInstructions")

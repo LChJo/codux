@@ -884,3 +884,78 @@ fn codewhale_turn_end_hook_writes_interrupted_lifecycle_event() {
 // settings.json source of truth and log every resolution outcome instead of
 // silently dropping permission/model injection.
 // ---------------------------------------------------------------------------
+
+#[cfg(unix)]
+#[test]
+fn pi_and_joi_unix_wrappers_pass_context_file_and_preserve_native_commands() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Command;
+    let dir = std::env::temp_dir().join(format!("codux-pi-context-{}", Uuid::new_v4()));
+    let bridge = AIRuntimeBridge::with_paths(dir.join("root"), dir.join("temp"), dir.join("home"));
+    bridge.stage_assets().unwrap();
+    let real_bin = dir.join("real-bin");
+    fs::create_dir_all(&real_bin).unwrap();
+    let context = dir.join("board context.md");
+    fs::write(
+        &context,
+        "# Codux Blackboard\ncodux-blackboard list notes\n".repeat(20_000),
+    )
+    .unwrap();
+    let context_path = context.to_str().unwrap();
+    let search_path = format!("{}:/usr/bin:/bin:/usr/sbin:/sbin", real_bin.display());
+    for tool in ["pi", "joi"] {
+        let fake = real_bin.join(tool);
+        fs::write(&fake, "#!/bin/sh\nprintf '%s\\n' \"$@\"\n").unwrap();
+        fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+        let run = |args: &[&str], prompt: &std::path::Path| {
+            Command::new(bridge.wrapper_bin_dir().join(tool))
+                .args(args)
+                .current_dir(&dir)
+                .env("PATH", &search_path)
+                .env("DMUX_ORIGINAL_PATH", &search_path)
+                .env("DMUX_ACTIVE_AI_RESOLVED_PATH", &fake)
+                .env("CODUX_BLACKBOARD_CONTEXT_FILE", prompt)
+                .env_remove("DMUX_RUNTIME_EVENT_DIR")
+                .env_remove("DMUX_AI_RUNTIME_BINDING_DIR")
+                .output()
+                .unwrap()
+        };
+        let original = [
+            "--append-system-prompt",
+            "user instructions.md",
+            "--",
+            "install",
+        ];
+        let output = run(&original, &context);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let expected = ["--append-system-prompt", context_path]
+            .into_iter()
+            .chain(original)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .collect::<Vec<_>>(),
+            expected
+        );
+        let metadata = [
+            "--agent-dir",
+            "another directory",
+            if tool == "joi" { "web" } else { "install" },
+        ];
+        let output = run(&metadata, &dir.join("missing.md"));
+        assert!(output.status.success());
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .collect::<Vec<_>>(),
+            metadata
+        );
+        assert!(!run(&["task"], &dir.join("missing.md")).status.success());
+    }
+    fs::remove_dir_all(dir).unwrap();
+}

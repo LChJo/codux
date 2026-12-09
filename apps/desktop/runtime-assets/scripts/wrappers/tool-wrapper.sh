@@ -260,6 +260,26 @@ is_passthrough_invocation() {
     done
     return 1
   fi
+  if [[ "${tool_name}" == "pi" || "${tool_name}" == "joi" ]]; then
+    local command_position=true
+    while [[ $# -gt 0 ]]; do
+      case "$1" in
+        --) return 1 ;;
+        --help|-h|--version|-v|--list-models|--list-models=*|--export|--export=*) return 0 ;;
+        --agent-dir) [[ $# -ge 2 ]] || return 1; shift 2 ;;
+        --agent-dir=*) shift ;;
+        --provider|--model|--api-key|--system-prompt|--append-system-prompt|--mode|--session|--session-id|--fork|--session-dir|--name|-n|--models|--tools|-t|--exclude-tools|-xt|--thinking|--extension|-e|--skill|--prompt-template|--theme|--use-theme|--tui-mode)
+          [[ $# -ge 2 ]] || return 1
+          command_position=false
+          shift 2 ;;
+        -*) command_position=false; shift ;;
+        install|remove|uninstall|update|list|config|auth|mcp) [[ "$command_position" == true ]]; return $? ;;
+        web|harness) [[ "$command_position" == true && "${tool_name}" == "joi" ]]; return $? ;;
+        *) return 1 ;;
+      esac
+    done
+    return 1
+  fi
   if [[ "${tool_name}" == "omp" ]]; then
     while [[ $# -gt 0 ]]; do
       first="$1"
@@ -952,6 +972,22 @@ if [[ "$tool_name" == "agy" ]]; then
   write_runtime_binding "${resume_target}" "${launch_model}" "" "$(runtime_session_origin_for_resume "${resume_target}")"
   run_wrapped_ai_command "${resume_target}" "${launch_model}" "" env PATH="$runtime_path" DMUX_ACTIVE_AI_MODEL="${launch_model}" "$real_bin" "${launch_args[@]}"
   exit $?
+fi
+
+if [[ "$memory_injection_strategy" == "appendSystemPromptFile" ]]; then
+  launch_args=("$@")
+  prompt_file="${CODUX_BLACKBOARD_CONTEXT_FILE:-}"
+  [[ -n "$prompt_file" ]] || prompt_file="$(memory_prompt_file || true)"
+  if [[ -n "$prompt_file" ]]; then
+    if [[ ! -f "$prompt_file" ]]; then
+      print -u2 -- 'Codux: project instructions are missing.'
+      exit 1
+    fi
+    launch_args=(--append-system-prompt "$prompt_file" "${launch_args[@]}")
+    log_line "${tool_name} instructions injected from file=${prompt_file}"
+  fi
+  # Pi/Joi report their native turn status through OSC 7501.
+  exec env PATH="$runtime_path" "$real_bin" "${launch_args[@]}"
 fi
 
 if [[ "$tool_name" == "omp" ]]; then

@@ -268,3 +268,81 @@ Next C:\folder\'
     assert_eq!(literal["body"], "--help");
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[cfg(windows)]
+#[test]
+fn git_bash_blackboard_entry_reads_and_writes_literal_note_text() {
+    let git = Command::new("where.exe").arg("git.exe").output().unwrap();
+    let bash = String::from_utf8_lossy(&git.stdout)
+        .lines()
+        .find_map(|path| {
+            let candidate = std::path::Path::new(path.trim())
+                .parent()?
+                .parent()?
+                .join("bin/bash.exe");
+            candidate.is_file().then_some(candidate)
+        });
+    let Some(bash) = bash else {
+        eprintln!("Git Bash is not installed; skipping its Windows smoke test");
+        return;
+    };
+    let root = std::env::temp_dir().join(format!("codux bash board {}", uuid::Uuid::new_v4()));
+    let wrappers = root.join("wrappers");
+    let bin = wrappers.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../desktop/runtime-assets/scripts/wrappers/bin/codux-blackboard");
+    // Git may check the shell script out with CRLF on Windows; runtime assets
+    // must have the original Unix line endings when invoked by Bash.
+    std::fs::write(
+        bin.join("codux-blackboard"),
+        std::fs::read_to_string(source)
+            .unwrap()
+            .replace("\r\n", "\n"),
+    )
+    .unwrap();
+    std::fs::copy(
+        env!("CARGO_BIN_EXE_codux-wrapper-helper"),
+        wrappers.join("codux-wrapper-helper.exe"),
+    )
+    .unwrap();
+    let store = Store::open(&root.join("support")).unwrap();
+    store
+        .register_terminal("project", "pane", "terminal", "Terminal")
+        .unwrap();
+    let body = "\u{6b63}\u{6587} \"quoted\" $() `literal`\n/path/should/not/convert";
+    let invoke = |script: &str| {
+        Command::new(&bash)
+            .args(["-c", script])
+            .env("TEST_WRAPPER_BIN", &bin)
+            .env("TEST_NOTE_BODY", body)
+            .env("DMUX_APP_SUPPORT_ROOT", root.join("support"))
+            .env("CODUX_BLACKBOARD_PROJECT_ID", "project")
+            .env("CODUX_TERMINAL_ID", "terminal")
+            .output()
+            .unwrap()
+    };
+    let output = invoke(
+        r#"export PATH="$(cygpath -u "$TEST_WRAPPER_BIN"):$PATH"; codux-blackboard add --title '/literal/title' --body "$TEST_NOTE_BODY""#,
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let note: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(note["title"], "/literal/title");
+    assert_eq!(note["body"], body);
+    let output = invoke(
+        r#"export PATH="$(cygpath -u "$TEST_WRAPPER_BIN"):$PATH"; codux-blackboard list notes"#,
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let notes: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(notes[0]["id"], note["id"]);
+    assert_eq!(notes[0]["body"], body);
+    std::fs::remove_dir_all(root).unwrap();
+}

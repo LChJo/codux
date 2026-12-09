@@ -165,6 +165,22 @@ const RUNTIME_ASSETS: &[(&str, &[u8])] = &[
         include_bytes!("../../../../apps/desktop/runtime-assets/scripts/wrappers/bin/omp.ps1"),
     ),
     (
+        "scripts/wrappers/bin/pi",
+        include_bytes!("../../../../apps/desktop/runtime-assets/scripts/wrappers/bin/pi"),
+    ),
+    (
+        "scripts/wrappers/bin/pi.ps1",
+        include_bytes!("../../../../apps/desktop/runtime-assets/scripts/wrappers/bin/pi.ps1"),
+    ),
+    (
+        "scripts/wrappers/bin/joi",
+        include_bytes!("../../../../apps/desktop/runtime-assets/scripts/wrappers/bin/joi"),
+    ),
+    (
+        "scripts/wrappers/bin/joi.ps1",
+        include_bytes!("../../../../apps/desktop/runtime-assets/scripts/wrappers/bin/joi.ps1"),
+    ),
+    (
         "scripts/wrappers/managed-config/omp.yml",
         include_bytes!(
             "../../../../apps/desktop/runtime-assets/scripts/wrappers/managed-config/omp.yml"

@@ -950,3 +950,128 @@ if($env:TEST_PIPELINE -eq '1'){
     );
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[cfg(windows)]
+#[test]
+fn pi_and_joi_launch_with_file_context_without_overwriting_user_prompts() {
+    let root = std::env::temp_dir().join(format!("codux pi context {}", uuid::Uuid::new_v4()));
+    let wrappers = root.join("wrappers");
+    let fake_bin = root.join("fake-bin");
+    std::fs::create_dir_all(wrappers.join("bin")).unwrap();
+    std::fs::create_dir_all(&fake_bin).unwrap();
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../desktop/runtime-assets/scripts/wrappers");
+    std::fs::copy(
+        source.join("tool-wrapper.ps1"),
+        wrappers.join("tool-wrapper.ps1"),
+    )
+    .unwrap();
+    for tool in ["pi", "joi"] {
+        let name = format!("{tool}.ps1");
+        std::fs::copy(
+            source.join("bin").join(&name),
+            wrappers.join("bin").join(&name),
+        )
+        .unwrap();
+        std::fs::write(
+            fake_bin.join(name),
+            r#"[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
+@{args=@($args)} | ConvertTo-Json -Depth 5 -Compress
+exit 0
+"#,
+        )
+        .unwrap();
+    }
+    std::fs::write(wrappers.join("tool-drivers.json"),json!({"tools":[{"aliases":["pi"],"memoryInjection":"appendSystemPromptFile"},{"aliases":["joi"],"memoryInjection":"appendSystemPromptFile"}]}).to_string()).unwrap();
+    let context = root.join("board context.md");
+    std::fs::write(
+        &context,
+        "# Codux Blackboard\ncodux-blackboard list notes\n".repeat(20_000),
+    )
+    .unwrap();
+    let user_file = root.join("user prompt.md");
+    std::fs::write(&user_file, "user instructions").unwrap();
+    let entry = root.join("entry.ps1");
+    std::fs::write(
+        &entry,
+        r#"$launch = [string[]](ConvertFrom-Json $env:TEST_ARGS)
+& (Join-Path $env:TEST_ROOT ('wrappers/bin/' + $env:TEST_TOOL + '.ps1')) @launch
+exit $LASTEXITCODE
+"#,
+    )
+    .unwrap();
+    let search_path = std::env::join_paths(
+        std::iter::once(fake_bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    for tool in ["pi", "joi"] {
+        let invoke = |args: Value, context: &std::path::Path| {
+            Command::new("powershell.exe")
+                .args([
+                    "-NoLogo",
+                    "-NoProfile",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-File",
+                ])
+                .arg(&entry)
+                .env("TEST_ROOT", &root)
+                .env("TEST_TOOL", tool)
+                .env("TEST_ARGS", args.to_string())
+                .env("PATH", &search_path)
+                .env("CODUX_BLACKBOARD_CONTEXT_FILE", context)
+                .env_remove("DMUX_RUNTIME_EVENT_DIR")
+                .env_remove("DMUX_AI_RUNTIME_BINDING_DIR")
+                .output()
+                .unwrap()
+        };
+        let args = json!([
+            "--append-system-prompt",
+            user_file,
+            "--model",
+            "test",
+            "--",
+            "install"
+        ]);
+        let output = invoke(args.clone(), &context);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let mut expected = vec![json!("--append-system-prompt"), json!(context)];
+        expected.extend(args.as_array().unwrap().iter().cloned());
+        assert_eq!(result["args"], json!(expected));
+        let launch = invoke(json!(["-p", "install"]), &context);
+        assert!(launch.status.success());
+        let result: Value = serde_json::from_slice(&launch.stdout).unwrap();
+        assert_eq!(
+            result["args"],
+            json!(["--append-system-prompt", context, "-p", "install"])
+        );
+        for metadata in [
+            json!(["--help"]),
+            json!(["--agent-dir", "other", "install", "source"]),
+            json!(["--list-models"]),
+        ] {
+            let output = invoke(metadata.clone(), &root.join("missing.md"));
+            assert!(output.status.success());
+            let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(result["args"], metadata);
+        }
+        if tool == "joi" {
+            let metadata = json!(["--agent-dir", "other", "web", "status"]);
+            let output = invoke(metadata.clone(), &root.join("missing.md"));
+            assert!(output.status.success());
+            let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(result["args"], metadata);
+        }
+        assert!(
+            !invoke(json!(["a task"]), &root.join("missing.md"))
+                .status
+                .success()
+        );
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}

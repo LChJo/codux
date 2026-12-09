@@ -341,6 +341,24 @@ function Is-Passthrough-Invocation([string[]]$CommandArgs) {
     }
     return $false
   }
+  if ($Tool -in @('pi','joi')) {
+    $valueOptions = @('--agent-dir','--provider','--model','--api-key','--system-prompt','--append-system-prompt','--mode','--session','--session-id','--fork','--session-dir','--name','-n','--models','--tools','-t','--exclude-tools','-xt','--thinking','--extension','-e','--skill','--prompt-template','--theme','--use-theme','--tui-mode')
+    $commands = @('install','remove','uninstall','update','list','config','auth','mcp')
+    if ($Tool -eq 'joi') { $commands += @('web','harness') }
+    $commandPosition = $true
+    for ($index = 0; $index -lt $CommandArgs.Count; $index++) {
+      $arg = $CommandArgs[$index]
+      if ($arg -eq '--') { return $false }
+      if ($arg -in @('--help','-h','--version','-v','--list-models','--export') -or $arg -match '^--(list-models|export)=') { return $true }
+      if ($arg -eq '--agent-dir') { $index++; continue }
+      if ($arg.StartsWith('--agent-dir=')) { continue }
+      if ($arg -cin $valueOptions) { $commandPosition = $false; $index++; continue }
+      if ($arg.StartsWith('-')) { $commandPosition = $false; continue }
+      # A positional prompt after native launch flags is not a subcommand.
+      return $commandPosition -and ($arg -cin $commands)
+    }
+    return $false
+  }
   if ($Tool -eq "omp") {
     $command = ""
     for ($index = 0; $index -lt $CommandArgs.Count; $index++) {
@@ -828,6 +846,19 @@ if ($Tool -eq 'codex') {
 
 if ($memoryInjectionStrategy -eq "appendSystemPrompt") {
   $launchArgs = Apply-Append-System-Prompt $launchArgs "appendSystemPrompt" $Tool
+} elseif ($memoryInjectionStrategy -eq "appendSystemPromptFile") {
+  # Pi and Joi resolve repeatable append-prompt file arguments themselves.
+  # Do not merge user-provided file paths with the generated prompt text.
+  $promptFile = $env:CODUX_BLACKBOARD_CONTEXT_FILE
+  if ([string]::IsNullOrWhiteSpace($promptFile)) { $promptFile = Get-Memory-Prompt-File }
+  if (-not [string]::IsNullOrWhiteSpace($promptFile)) {
+    if (-not (Test-Path -LiteralPath $promptFile -PathType Leaf)) {
+      [Console]::Error.WriteLine('Codux: project instructions are missing.')
+      exit 1
+    }
+    $launchArgs = @('--append-system-prompt', $promptFile) + $launchArgs
+    Write-Live-Log "$Tool instructions injected from file=$promptFile"
+  }
 }
 $launchArgs = @(Apply-Managed-Kimi-Context $launchArgs)
 Apply-Managed-Agy-Context $launchArgs

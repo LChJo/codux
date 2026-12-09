@@ -9,6 +9,7 @@ mod kiro;
 mod mimo;
 mod omp;
 mod opencode;
+mod pi;
 
 // Note: agy (Antigravity) is tracked through its current SQLite conversation
 // database.
@@ -21,5 +22,7 @@ pub const AI_RUNTIME_TOOL_DRIVERS: &[AIRuntimeToolDriver] = &[
     kimi::DRIVER,
     mimo::DRIVER,
     omp::DRIVER,
+    pi::PI,
+    pi::JOI,
     agy::DRIVER,
 ];

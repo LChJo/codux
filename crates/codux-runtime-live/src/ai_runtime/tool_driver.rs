@@ -110,6 +110,7 @@ pub enum AIRuntimeMemoryInjectionDriver {
     None,
     CodexDeveloperInstructions,
     AppendSystemPrompt,
+    AppendSystemPromptFile,
     CodeWhaleInstructions,
     KimiAgent,
     AgyHook,
@@ -563,7 +564,7 @@ mod tests {
     fn active_drivers_do_not_use_legacy_global_hook_configs() {
         for driver in ai_runtime_tool_drivers() {
             match driver.id {
-                "codex" | "claude" | "kimi" | "kiro" | "agy" | "omp" => {
+                "codex" | "claude" | "kimi" | "kiro" | "agy" | "omp" | "pi" | "joi" => {
                     assert!(
                         matches!(driver.hook, AIRuntimeToolHookDriver::None),
                         "{} must not modify global CLI hook configs",

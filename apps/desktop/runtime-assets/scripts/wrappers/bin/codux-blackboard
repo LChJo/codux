@@ -2,6 +2,11 @@
 set -eu
 wrapper_dir=$(CDPATH= cd "$(dirname "$0")" && pwd)
 wrapper_helper="${wrapper_dir}/../codux-wrapper-helper"
+# Windows Git Bash can invoke the bundled PE helper directly. Preserve literal
+# arguments (including paths, slash-prefixed text and multiline note bodies).
+if [ -f "${wrapper_helper}.exe" ]; then
+  MSYS2_ARG_CONV_EXCL='*' exec "${wrapper_helper}.exe" --codux-wrapper-helper blackboard "$@"
+fi
 if [ ! -x "${wrapper_helper}" ]; then
   printf '%s\n' 'codux-blackboard: bundled helper is missing' >&2
   exit 127

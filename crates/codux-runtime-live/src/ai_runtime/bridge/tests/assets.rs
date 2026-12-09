@@ -43,6 +43,15 @@ fn bridge_stages_runtime_assets_without_installing_hooks() {
         );
     }
 
+    for tool in ["pi", "joi"] {
+        let name = if cfg!(windows) {
+            format!("{tool}.ps1")
+        } else {
+            tool.to_string()
+        };
+        assert!(bridge.wrapper_bin_dir().join(name).is_file());
+    }
+    assert!(bridge.wrapper_bin_dir().join("codux-blackboard").is_file());
     assert!(bridge.managed_hook_script().is_file());
     let zsh_hook = fs::read_to_string(
         dir.join("root")
@@ -50,13 +59,13 @@ fn bridge_stages_runtime_assets_without_installing_hooks() {
     )
     .unwrap();
     assert!(zsh_hook.contains("omp() { _dmux_exec_wrapped_tool omp"));
-    assert!(zsh_hook.contains("reclaude|omp|opencode"));
+    assert!(zsh_hook.contains("reclaude|omp|pi|joi|opencode"));
     let powershell_hook = fs::read_to_string(
         dir.join("root")
             .join("scripts/shell-hooks/dmux-ai-hook.ps1"),
     )
     .unwrap();
-    assert!(powershell_hook.contains("'reclaude', 'omp', 'opencode'"));
+    assert!(powershell_hook.contains("'reclaude', 'omp', 'pi', 'joi', 'opencode'"));
     #[cfg(not(windows))]
     {
         fs::write(bridge.wrapper_bin_dir().join("kiro"), "stale").unwrap();
@@ -147,6 +156,16 @@ fn bridge_stages_runtime_assets_without_installing_hooks() {
     )
     .unwrap();
     assert_eq!(launch_config["tools"][0]["id"].as_str(), Some("codex"));
+    for name in ["pi", "joi"] {
+        assert!(
+            launch_config["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|tool| tool["id"] == name
+                    && tool["memoryInjection"] == "appendSystemPromptFile")
+        );
+    }
     assert!(
         launch_config["tools"]
             .as_array()

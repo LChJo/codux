@@ -128,7 +128,15 @@ impl AIRuntimeBridge {
             )?;
             #[cfg(windows)]
             {
-                let _ = fs::remove_file(self.wrapper_bin_dir.join(bin_name));
+                if bin_name == "codux-blackboard" {
+                    stage_runtime_asset(
+                        "scripts/wrappers/bin/codux-blackboard",
+                        &self.wrapper_bin_dir.join(bin_name),
+                        true,
+                    )?;
+                } else {
+                    let _ = fs::remove_file(self.wrapper_bin_dir.join(bin_name));
+                }
                 let _ = fs::remove_file(self.wrapper_bin_dir.join(format!("{bin_name}.cmd")));
                 stage_runtime_asset(
                     &format!("scripts/wrappers/bin/{bin_name}.ps1"),
@@ -402,6 +410,7 @@ case "$cmd" in
   tool-memory-injection)
     case "${TOOL_NAME:-}" in
       codex) printf '%s\n' codexDeveloperInstructions ;;
+      pi|joi) printf '%s\n' appendSystemPromptFile ;;
       claude|claude-code|reclaude|omp) printf '%s\n' appendSystemPrompt ;;
       codewhale) printf '%s\n' codeWhaleInstructions ;;
       kimi|kimi-code) printf '%s\n' kimiAgent ;;
