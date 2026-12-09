@@ -1,0 +1,100 @@
+name: Publish Recovered Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag on main with a draft Windows installer
+        required: true
+        type: string
+      release_run_id:
+        description: Original Release GPUI Desktop run containing Windows and Linux Agent artifacts
+        required: true
+        type: string
+      macos_run_id:
+        description: Completed Release macOS Recovery run containing both architectures
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  contents: write
+
+concurrency:
+  group: codux-release
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'LChJo/codux'
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SOURCE_TAG: ${{ inputs.tag }}
+      RELEASE_RUN_ID: ${{ inputs.release_run_id }}
+      MACOS_RUN_ID: ${{ inputs.macos_run_id }}
+      RELEASE_NOTES_PATH: dist/release-notes.md
+      RELEASE_ARTIFACTS_DIR: release-artifacts
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Validate source and recovery runs
+        shell: bash
+        run: |
+          [[ "$SOURCE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]
+          [[ "$RELEASE_RUN_ID" =~ ^[0-9]+$ && "$MACOS_RUN_ID" =~ ^[0-9]+$ ]]
+          sha=$(git rev-parse --verify "refs/tags/$SOURCE_TAG^{commit}")
+          git merge-base --is-ancestor "$sha" refs/remotes/origin/main
+          original=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RELEASE_RUN_ID")
+          jq -e --arg sha "$sha" '.head_sha == $sha and .status == "completed" and (.path | startswith(".github/workflows/release-gpui.yml"))' <<< "$original"
+          recovery=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$MACOS_RUN_ID")
+          jq -e '.status == "completed" and .conclusion == "success" and (.path | startswith(".github/workflows/release-macos-recovery.yml"))' <<< "$recovery"
+          jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$MACOS_RUN_ID/jobs")
+          for arch in aarch64 x86_64; do
+            job=$(jq -er --arg name "macos ($arch)" '.jobs[] | select(.name == $name and .conclusion == "success") | .id' <<< "$jobs")
+            gh run view "$MACOS_RUN_ID" --job "$job" --log > "$RUNNER_TEMP/macos-$arch.log"
+            grep -F "Building $SOURCE_TAG at $sha" "$RUNNER_TEMP/macos-$arch.log"
+          done
+          gh release view "$SOURCE_TAG" --json isDraft,tagName --jq '.isDraft and (.tagName == "'"$SOURCE_TAG"'")' | grep -x true
+          git checkout --detach "$sha"
+      - name: Generate release metadata
+        id: metadata
+        run: node apps/desktop/scripts/release/prepare-release.mjs "$SOURCE_TAG" auto --dry-run
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: agent-*
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.release_run_id }}
+          path: release-artifacts
+          merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: '*macos-*'
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.macos_run_id }}
+          path: release-artifacts
+          merge-multiple: true
+      - name: Download the recovered Windows installer
+        run: gh release download "$SOURCE_TAG" --pattern codux-windows-x86_64-setup.exe --dir release-artifacts
+      - name: Verify required assets and publish
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ steps.metadata.outputs.version }}
+          RELEASE_CHANNEL: ${{ steps.metadata.outputs.channel }}
+          RELEASE_TAG: ${{ inputs.tag }}
+          RELEASE_REQUIRE_EXISTING: 'true'
+        run: |
+          for asset in \
+            codux-windows-x86_64-setup.exe codux-macos-aarch64.dmg codux-macos-x86_64.dmg \
+            codux-windows-x86_64.exe codux-macos-aarch64 codux-macos-x86_64 \
+            codux-linux-x86_64 codux-linux-aarch64; do
+            if [[ ! -s "$RELEASE_ARTIFACTS_DIR/$asset" ]]; then
+              echo "::error::Release asset is missing or empty: $asset"
+              exit 1
+            fi
+          done
+          node apps/desktop/scripts/release/publish-github-release.mjs
