@@ -101,6 +101,9 @@ jobs:
           node apps/desktop/scripts/release/prepare-release.mjs "$SOURCE_TAG" "$RELEASE_CHANNEL"
           if [[ "$CARGO_BUILD_TARGET" == "x86_64-pc-windows-msvc" ]]; then
             cargo build --locked --release -p codux -p codux-wrapper-helper --target "$CARGO_BUILD_TARGET" --features codux/ghostty-vt
+            # Stage the pinned DLL explicitly for the packaging step.
+            cp apps/desktop/resources/ghostty/x64/ghostty-vt.dll "target/$CARGO_BUILD_TARGET/release/ghostty-vt.dll"
+            # package-gpui verifies both DLL copies against the pinned SHA-256.
           else
             cargo build --locked --release -p codux -p codux-wrapper-helper --target "$CARGO_BUILD_TARGET"
           fi

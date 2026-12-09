@@ -532,8 +532,8 @@
     },
     {
       "id": "e60ad127-b851-40aa-90dd-a5896abd923c",
-      "observedAt": "2026-12-08T06:19:01.157Z",
-      "hash": "01a0825de22b23301697bf851ac07b6d514ec958655af61a82913cb405613d12",
+      "observedAt": "2026-12-09T15:54:43.640Z",
+      "hash": "561714806a1005407e99fda811a78c9e5bb369aa30fd94e8bf21e57e9ec73804",
       "claim": "The fork release workflow builds and checks the complete desktop installer and Agent asset set from a version tag before publishing the GitHub release and channel manifests. Windows x64 release builds enable codux/ghostty-vt automatically.",
       "kind": "source-code",
       "location": {
