@@ -760,7 +760,9 @@ fn codex_session_id_from_rollout_name(path: &Path) -> Option<String> {
     if stem.len() < 36 {
         return None;
     }
-    let candidate = &stem[stem.len() - 36..];
+    // `get` keeps a non-ASCII stem (byte length >= 36 without a char boundary
+    // there) from panicking this thread.
+    let candidate = stem.get(stem.len() - 36..)?;
     uuid::Uuid::parse_str(candidate)
         .ok()
         .map(|_| candidate.to_string())
@@ -815,6 +817,21 @@ fn collect_recursive_files(dir: &Path, extension: &str, files: &mut Vec<PathBuf>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rollout_name_session_id_tolerates_multibyte_stems() {
+        // Regression: a byte-offset slice into a non-ASCII file stem panicked the
+        // AI runtime supervisor thread.
+        let uuid = "0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b";
+        assert_eq!(
+            codex_session_id_from_rollout_name(Path::new(&format!("rollout-{uuid}.jsonl"))),
+            Some(uuid.to_string())
+        );
+        assert_eq!(
+            codex_session_id_from_rollout_name(Path::new("内容内容内容内容内容内容内容内容内容内容内容.jsonl")),
+            None
+        );
+    }
 
     #[test]
     fn codex_large_rollout_discovers_fresh_context_before_oversized_payloads() {

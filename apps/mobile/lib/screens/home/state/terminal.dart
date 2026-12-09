@@ -412,6 +412,8 @@ extension _HomePageTerminal on HomeController {
     if (_remoteHandedAway) return;
     final id = sessionId ?? _sessionId;
     if (id == null) return;
+    // Not started yet: no session to claim or resize. The placeholder starts it.
+    if (_isNotStartedTerminal(_terminalById(id))) return;
     final resize = _terminalViewportController.resize(
       sessionId: id,
       cols: cols,
@@ -456,7 +458,9 @@ extension _HomePageTerminal on HomeController {
     if (!_terminalViewportClaimable) return;
     if (!_terminalViewportInteractive) return;
     final terminal = _terminalById(id);
-    if (!_canResizeTerminal(terminal)) return;
+    if (!_canResizeTerminal(terminal) || _isNotStartedTerminal(terminal)) {
+      return;
+    }
     final resize = _terminalViewportController.flushPending(
       sessionId: id,
       force: force,
@@ -486,6 +490,8 @@ extension _HomePageTerminal on HomeController {
     if (!_terminalViewportClaimable) return;
     final terminal = _terminalById(id);
     if (terminal == null || !_canResizeTerminal(terminal)) return;
+    // A dormant desktop pane has no viewport to claim; it is started explicitly.
+    if (_isNotStartedTerminal(terminal)) return;
     if (!renewOnly &&
         intent == _TerminalViewportClaimIntent.auto &&
         _lastViewportClaimSession == id &&
@@ -516,6 +522,7 @@ extension _HomePageTerminal on HomeController {
     if (id == null || id.trim().isEmpty) return;
     final terminal = _terminalById(id);
     if (terminal == null || !_canResizeTerminal(terminal)) return;
+    if (_isNotStartedTerminal(terminal)) return;
     _terminalViewportInteractive = false;
     if (_lastViewportClaimSession == id) {
       _lastViewportClaimAt = null;
@@ -570,6 +577,8 @@ extension _HomePageTerminal on HomeController {
       _applyState(() => _status = _t('terminal.createOrSelectFirst'));
       return;
     }
+    // Nothing to type into until the host has started the pane.
+    if (_isNotStartedTerminal(_terminalById(id))) return;
     _claimTerminalViewport(sessionId: id);
     _flushPendingTerminalResize(force: true, sessionId: id);
     _terminalInputSender.send(
@@ -686,6 +695,69 @@ extension _HomePageTerminal on HomeController {
 
   bool _isAccessibleTerminal(TerminalInfo terminal) {
     return RemoteRuntimeStore.isAccessibleTerminal(terminal);
+  }
+
+  bool _isNotStartedTerminal(TerminalInfo? terminal) =>
+      terminal != null && terminal.isNotStarted;
+
+  /// Start the active desktop pane that is still in its "Click to start
+  /// terminal" state. The host spawns the PTY under the SAME terminal id, so
+  /// the desktop pane and this device share one session once it runs.
+  void _startNotStartedTerminal() {
+    final terminal = _currentTerminal();
+    if (terminal == null || !terminal.isNotStarted) return;
+    final terminalId = terminal.id;
+    if (_creatingTerminalProjectId == terminal.projectId) return;
+    final scope = _terminalScopeForSession(terminalId, terminal: terminal);
+    final worktreeId = scope?.worktreeId ?? terminal.worktreeId;
+    _remoteRuntime.beginTerminalCreate(
+      terminalId: terminalId,
+      projectId: terminal.projectId,
+      worktreeId: worktreeId,
+    );
+    _applyState(_syncRuntimeViewState);
+    // Spawn at the phone's measured grid so the shell paints its prompt once at
+    // the final width (same reasoning as `_createTerminal`).
+    final spawnCols = _terminalViewportController.pendingCols;
+    final spawnRows = _terminalViewportController.pendingRows;
+    CoduxLog.info(
+      '[codux-flutter-terminal] start not-started session=$terminalId project=${terminal.projectId}',
+    );
+    final sent = _send(
+      RelayEnvelope(
+        type: RemoteMessageType.terminalCreate,
+        sessionId: terminalId,
+        payload: {
+          'terminalId': terminalId,
+          'projectId': terminal.projectId,
+          if (worktreeId != null && worktreeId.trim().isNotEmpty)
+            'worktreeId': worktreeId,
+          if (scope?.projectPath != null &&
+              scope!.projectPath!.trim().isNotEmpty)
+            'projectPath': scope.projectPath!,
+          'title': terminal.title,
+          'command': '',
+          if (spawnCols != null &&
+              spawnRows != null &&
+              spawnCols > 0 &&
+              spawnRows > 0) ...{
+            'cols': spawnCols,
+            'rows': spawnRows,
+          },
+        },
+      ),
+      onResult: (_, result) {
+        if (result == RemoteEnvelopeSendResult.delivered) return;
+        if (_remoteRuntime.cancelTerminalCreate(terminalId) &&
+            mounted &&
+            !_disposing) {
+          _applyState(_syncRuntimeViewState);
+        }
+      },
+    );
+    if (!sent && _remoteRuntime.cancelTerminalCreate(terminalId)) {
+      _applyState(_syncRuntimeViewState);
+    }
   }
 
   TerminalInfo? _currentTerminal() {

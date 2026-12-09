@@ -82,6 +82,10 @@ const REMOTE_TERMINAL_STALE_OUTPUT_SEQ_LAG: TerminalSequence = 8;
 /// to non-owner viewers (self-healing handoff, design 3). One in every N flushes;
 /// at the 32ms batch cadence that is ~4/s during continuous output, 0 when idle.
 const REMOTE_TERMINAL_OWNER_REASSERT_EVERY: i64 = 8;
+/// `status` reported for a saved-layout pane that has no PTY session yet (the
+/// desktop shows "Click to start terminal" for it). Controllers list it and
+/// start it explicitly; nothing is spawned just because it was listed.
+pub(crate) const REMOTE_TERMINAL_STATUS_NOT_STARTED: &str = "not_started";
 
 struct RemoteProjectScope {
     project_id: String,
@@ -98,11 +102,13 @@ struct RemoteTerminalPlan {
     title: String,
 }
 
+#[derive(Clone)]
 struct RemoteTerminalLayoutScope {
     layout_key: String,
     project_id: String,
     worktree_id: String,
     layout_order: usize,
+    title: String,
 }
 
 pub(crate) struct RemoteTerminalOutputBatch {

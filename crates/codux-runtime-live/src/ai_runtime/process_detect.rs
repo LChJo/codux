@@ -190,10 +190,17 @@ fn executable_name(word: &str) -> Option<String> {
 }
 
 /// Strip Windows launcher extensions so `codex.exe` / `codex.cmd` / `codex.js` match the driver registry.
+///
+/// Compares BYTES: `base.len()` is a byte length, so a word ending in multibyte
+/// characters (CJK paths, localized launcher names) used to slice inside a
+/// character and panic this thread.
 fn strip_launcher_extension(base: &str) -> &str {
+    let bytes = base.as_bytes();
     for ext in [".exe", ".cmd", ".bat", ".ps1", ".js"] {
-        if base.len() > ext.len() && base[base.len() - ext.len()..].eq_ignore_ascii_case(ext) {
-            return &base[..base.len() - ext.len()];
+        let ext = ext.as_bytes();
+        if bytes.len() > ext.len() && bytes[bytes.len() - ext.len()..].eq_ignore_ascii_case(ext) {
+            // The tail is ASCII, so this offset is always a char boundary.
+            return &base[..bytes.len() - ext.len()];
         }
     }
     base
@@ -226,6 +233,29 @@ mod tests {
         assert_eq!(parsed.pid, 4321);
         assert_eq!(parsed.ppid, 4300);
         assert_eq!(parsed.command, "/opt/homebrew/bin/codex resume s-1");
+    }
+
+    #[test]
+    fn launcher_extension_strip_handles_multibyte_words() {
+        // Regression: the byte-offset slice used to land inside a CJK character
+        // and panic the AI runtime supervisor thread, which froze every
+        // terminal status (a stopped TUI kept its last "blocked" badge).
+        assert_eq!(strip_launcher_extension("内容"), "内容");
+        assert_eq!(strip_launcher_extension("codex内容.exe"), "codex内容");
+        assert_eq!(strip_launcher_extension("启动器.cmd"), "启动器");
+        assert_eq!(strip_launcher_extension("codex.exe"), "codex");
+        assert_eq!(strip_launcher_extension("codex"), "codex");
+    }
+
+    #[test]
+    fn detects_tools_under_multibyte_command_words() {
+        let rows = vec![
+            row(100, 1, "/bin/zsh"),
+            row(101, 100, "node 内容 启动器"),
+            row(102, 101, "codex.exe"),
+        ];
+        let detected = detect_from_rows(&[("t".to_string(), 100)], &rows);
+        assert_eq!(detected.get("t").map(String::as_str), Some("codex"));
     }
 
     #[test]

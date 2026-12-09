@@ -128,6 +128,38 @@ void main() {
     expect(sent, ['\u0003']);
   });
 
+  testWidgets('not-started pane shows the start placeholder and starts on tap', (
+    tester,
+  ) async {
+    var started = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(),
+        home: AppPreferences(
+          accent: AccentChoices.cyan,
+          locale: LocaleChoices.english,
+          themeMode: ThemeMode.dark,
+          child: SizedBox(
+            width: 360,
+            height: 720,
+            child: _pane(notStarted: true, onStart: () => started++),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    // Nothing is streamed for a dormant desktop pane: no live grid, only the
+    // "Click to start terminal" placeholder.
+    expect(find.byType(SelfDrawnTerminalView), findsNothing);
+    expect(find.byKey(const ValueKey('terminal-start')), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('terminal-start')));
+    await tester.pump();
+
+    expect(started, 1);
+  });
+
   test('keyboard lift follows cursor visibility', () {
     expect(
       terminalLiftForKeyboardForTest(
@@ -159,6 +191,8 @@ void main() {
 RemoteTerminalPane _pane({
   ValueChanged<String>? onSendKey,
   ValueChanged<String>? onInput,
+  bool notStarted = false,
+  VoidCallback? onStart,
 }) {
   return RemoteTerminalPane(
     connected: true,
@@ -194,5 +228,7 @@ RemoteTerminalPane _pane({
     onVoiceInput: () {},
     handedAway: false,
     onTakeOver: () {},
+    notStarted: notStarted,
+    onStart: onStart,
   );
 }

@@ -27,10 +27,18 @@ impl RemoteHostRuntime {
         // host path) — i.e. just open a terminal in that directory.
         let scope = match self.remote_project_scope_for_envelope(envelope, project_id) {
             Ok(scope) => scope,
-            Err(error) => {
-                let cwd = cwd.clone().ok_or(error)?;
-                self.remote_terminal_scope_from_path(envelope, project_id, &cwd)
-            }
+            Err(error) => match cwd.clone() {
+                Some(cwd) => self.remote_terminal_scope_from_path(envelope, project_id, &cwd),
+                // A dormant desktop pane ("Click to start terminal") is scoped by
+                // its saved layout, so starting it needs no project id on the wire.
+                None => match terminal_id.and_then(|id| self.dormant_remote_terminal(id)) {
+                    Some(layout) => self.remote_project_scope_with_worktree(
+                        &layout.project_id,
+                        Some(&layout.worktree_id),
+                    )?,
+                    None => return Err(error),
+                },
+            },
         };
         let command = envelope
             .payload
@@ -45,6 +53,12 @@ impl RemoteHostRuntime {
             .map(str::to_string)
             .filter(|value| !value.trim().is_empty())
             .or_else(|| command.clone())
+            .or_else(|| {
+                terminal_id
+                    .and_then(|id| self.dormant_remote_terminal(id))
+                    .map(|layout| layout.title)
+                    .filter(|title| !title.trim().is_empty())
+            })
             .unwrap_or_else(|| "Terminal".to_string());
         let terminal_id = terminal_id.map(str::to_string).or_else(|| {
             if reuse_saved_terminal {

@@ -302,7 +302,10 @@ class _TerminalList extends StatelessWidget {
         return SwipeListTile(
           key: ValueKey('terminal-switcher-terminal-${terminal.id}'),
           title: '$itemPrefix ${index + 1}',
-          subtitle: _terminalSubtitle(terminal),
+          subtitle: _terminalSubtitle(
+            terminal,
+            notStartedLabel: prefs.t('terminal.notStarted'),
+          ),
           leadingIcon: Icons.terminal_rounded,
           active: active,
           onTap: () => onSelect(terminal),
@@ -460,10 +463,16 @@ class _InlineLoader extends StatelessWidget {
   }
 }
 
-String _terminalSubtitle(TerminalInfo terminal) {
+String _terminalSubtitle(TerminalInfo terminal, {String? notStartedLabel}) {
   final parts = <String>[
     if (terminal.title.trim().isNotEmpty) terminal.title.trim(),
-    if (terminal.status?.trim().isNotEmpty == true) terminal.status!.trim(),
+    if (terminal.isNotStarted)
+      if (notStartedLabel != null && notStartedLabel.isNotEmpty)
+        notStartedLabel
+      else
+        terminal.status!.trim()
+    else if (terminal.status?.trim().isNotEmpty == true)
+      terminal.status!.trim(),
   ];
   if (parts.isEmpty) return terminal.id;
   return parts.join(' · ');

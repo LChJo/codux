@@ -425,6 +425,9 @@ class _CoduxHomePageState extends State<CoduxHomePage>
       onVoiceInput: c._startVoiceInput,
       handedAway: c._remoteHandedAway,
       onTakeOver: () => c._takeOverTerminalViewport(),
+      notStarted: c._currentTerminal()?.isNotStarted ?? false,
+      startingTerminal: c._creatingTerminalProjectId != null,
+      onStart: c._startNotStartedTerminal,
     );
 
     return _buildWorkspaceShell(topInset, terminalBody);

@@ -12,6 +12,9 @@ extension _HomePageSync on HomeController {
     final sessionId = _sessionId;
     if (sessionId == null || _workspaceMode != WorkspaceMode.terminal) return;
     if (!_terminalViewportClaimable) return;
+    // A dormant desktop pane has no session to subscribe to; the terminal page
+    // shows "Click to start terminal" until it is started.
+    if (_isNotStartedTerminal(_terminalById(sessionId))) return;
     final restored = _restoreTerminalSessionFromCache(sessionId);
     CoduxLog.debug(
       '[codux-flutter-terminal] mount session=$sessionId reason=$reason cached=$restored',

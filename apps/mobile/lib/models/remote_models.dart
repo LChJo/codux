@@ -291,6 +291,11 @@ class TerminalInfo {
   final String? createdAt;
   final int? bufferCharacters;
 
+  /// A saved desktop pane that has no PTY session yet -- the desktop shows
+  /// "Click to start terminal" for it. Nothing is streamed until it is started.
+  bool get isNotStarted =>
+      status?.trim().toLowerCase() == 'not_started';
+
   factory TerminalInfo.fromJson(Map<String, dynamic> json) => TerminalInfo(
     id: '${json['id'] ?? ''}',
     title: '${json['title'] ?? 'Terminal'}',

@@ -304,7 +304,12 @@ fn supervisor_loop(
     let mut claude_cache = ClaudeProbeCache::default();
     let mut codex_terminals = CodexTerminalStates::new();
     while let Ok(message) = rx.recv() {
-        match message {
+        // A panic while handling ONE message must never kill this thread: every
+        // terminal status update goes through this loop, so a dead supervisor
+        // froze all badges on their last state (a stopped TUI kept "blocked"
+        // forever, with every later submit failing on a closed channel).
+        let handled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            match message {
             AIRuntimeSupervisorMessage::HookFrame(frame) => {
                 handle_hook_frame(&frame, &context, &mut codex_terminals, &mut claude_cache);
             }
@@ -355,19 +360,19 @@ fn supervisor_loop(
                             && binding.terminal_instance_id != status.terminal_instance_id
                     })
                 {
-                    continue;
+                    return;
                 }
                 if let Some(runtime) = codex_terminals.get(&status.terminal_id) {
                     if let Some(signal) = runtime.screen_signal_for_hint(&status, registry) {
                         let mutation = state.apply_screen_signal(&status.terminal_id, signal);
                         after_mutation(&context, &mut codex_terminals, mutation);
-                        continue;
+                        return;
                     }
                     let title_working = status.state == TerminalStatusState::Idle
                         && status.source == TERMINAL_TITLE_OSC_SOURCE
                         && terminal_has_unconfirmed_working_title(&context, &status);
                     let Some(next) = runtime.status_for_hint(&status, title_working) else {
-                        continue;
+                        return;
                     };
                     status.state = next;
                 }
@@ -376,7 +381,7 @@ fn supervisor_loop(
             AIRuntimeSupervisorMessage::TranscriptTail(terminal_ids) => {
                 let terminal_ids = terminal_ids.into_iter().collect::<HashSet<_>>();
                 if terminal_ids.is_empty() {
-                    continue;
+                    return;
                 }
                 let mutation = poll_runtime_sessions(
                     state,
@@ -404,6 +409,13 @@ fn supervisor_loop(
                 after_mutation(&context, &mut codex_terminals, mutation);
                 let _ = reply.send(removed);
             }
+            }
+        }));
+        if handled.is_err() {
+            runtime_log_line(
+                "terminal-ai-runtime",
+                "supervisor recovered from panic while handling a message; status updates continue",
+            );
         }
     }
 }

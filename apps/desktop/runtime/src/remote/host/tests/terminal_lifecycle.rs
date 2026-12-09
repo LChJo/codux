@@ -758,3 +758,71 @@ fn host_transport_disconnect_releases_remote_terminal_viewports() {
 
     fs::remove_dir_all(support_dir).ok();
 }
+
+#[test]
+fn dormant_layout_pane_is_listed_subscribable_and_started_on_demand() {
+    let support_dir = temp_support_dir("codux-remote-dormant-terminal");
+    write_two_project_state(&support_dir);
+    let terminals = Arc::new(TerminalManager::new());
+    let runtime = Arc::new(RemoteHostRuntime::new_with_ai_history_and_terminals(
+        support_dir.clone(),
+        Default::default(),
+        Arc::clone(&terminals),
+    ));
+    if let Ok(mut current) = runtime.transport.lock() {
+        *current = Some(Arc::new(CapturingTransport::default()));
+    }
+    TerminalLayoutService::new(support_dir.clone())
+        .save_from_gpui(
+            &terminal_layout_storage_key("project-b", "project-b"),
+            Vec::new(),
+            vec![TerminalPaneSummary {
+                title: "Dormant".to_string(),
+                terminal_id: "terminal-dormant".to_string(),
+            }],
+            vec![1.0],
+            0.24,
+        )
+        .expect("save layout");
+
+    // 1. A pane with no PTY session is listed as not started (desktop shows
+    //    "Click to start terminal" for it).
+    let listed = runtime.remote_terminals();
+    let dormant = listed
+        .iter()
+        .find(|terminal| terminal.get("id").and_then(Value::as_str) == Some("terminal-dormant"))
+        .expect("dormant pane listed");
+    assert_eq!(dormant["status"], json!("not_started"));
+    assert_eq!(dormant["isRunning"], json!(false));
+    assert_eq!(dormant["projectId"], json!("project-b"));
+    assert_eq!(dormant["title"], json!("Dormant"));
+    assert!(terminals.session("terminal-dormant").is_err());
+
+    // 2. Subscribing to it is accepted (no "Terminal session not found.") and
+    //    must NOT spawn anything.
+    runtime.handle_resource_subscribe(&RemoteEnvelope {
+        kind: REMOTE_RESOURCE_SUBSCRIBE.to_string(),
+        device_id: Some("device-1".to_string()),
+        session_id: Some("terminal-dormant".to_string()),
+        request_id: None,
+        seq: None,
+        payload: json!({ "resource": REMOTE_RESOURCE_TERMINALS, "baseline": true }),
+    });
+    assert!(terminals.session("terminal-dormant").is_err());
+
+    // 3. An explicit start (`terminal.create` with the same id) spawns it.
+    runtime.handle_terminal_create(&RemoteEnvelope {
+        kind: "terminal.create".to_string(),
+        device_id: Some("device-1".to_string()),
+        session_id: Some("terminal-dormant".to_string()),
+        request_id: None,
+        seq: None,
+        payload: json!({ "terminalId": "terminal-dormant", "projectId": "project-b" }),
+    });
+    let session = terminals
+        .session("terminal-dormant")
+        .expect("dormant pane started");
+    let _ = terminals.kill_and_wait(session.id(), std::time::Duration::from_secs(5));
+
+    fs::remove_dir_all(support_dir).ok();
+}

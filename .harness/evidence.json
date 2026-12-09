@@ -282,8 +282,8 @@
     },
     {
       "id": "646980a8-12db-45c3-9f88-afaf82f30c3b",
-      "observedAt": "2026-12-05T18:50:05.965071Z",
-      "hash": "2c63f5ae77aa8b38eea5277659524e2aac945f8d0c3e3f372862b2aa0abf74ea",
+      "observedAt": "2026-12-09T00:58:01.069Z",
+      "hash": "36c7c06afbc62c87f5e199449a60691a52c755e31547a9513f6b9d6a7fb51741",
       "claim": "Declared dependencies or calls: Forwards clicked link URI via app_open_url",
       "kind": "source-code",
       "location": {
@@ -482,8 +482,8 @@
     },
     {
       "id": "df0a6675-5699-41b4-a97b-a834a1632389",
-      "observedAt": "2026-12-08T08:55:17.971903Z",
-      "hash": "1eacfc1617cd423dc323c942040acd5def3380939030d9b8ac3dda17ae265dbd",
+      "observedAt": "2026-12-09T03:29:28.138Z",
+      "hash": "b2686cbd0b70d5d13e4cc29a979991f9fb5a664cb2d66d6edf9faa94d682aecf",
       "claim": "The supervisor reconciles Codex rollout ownership using the matching terminal instance and native process, preserves confirmed completions, and clears unconfirmed title-only work, expired waits, and removed terminal badges. Explicit OSC 7501 program waiting does not expire as an unconfirmed hint, and explicit idle clears previous completion or error.",
       "kind": "source-code",
       "location": {
@@ -1028,6 +1028,56 @@
       "kind": "source-code",
       "location": {
         "path": "crates/codux-runtime-live/src/ai_runtime/terminal_status.rs"
+      }
+    },
+    {
+      "id": "5b74b783-c0dd-4773-865a-4c32d200c656",
+      "observedAt": "2026-12-09T00:58:01.069Z",
+      "hash": "36c7c06afbc62c87f5e199449a60691a52c755e31547a9513f6b9d6a7fb51741",
+      "claim": "Ambient desktop input (mouse reports and alternate-scroll wheel) is written only while the desktop owns the viewport, so a displayed pane no longer reclaims a session a remote device is driving.",
+      "kind": "source-code",
+      "location": {
+        "path": "apps/desktop/src/terminal/view.rs"
+      }
+    },
+    {
+      "id": "680ab4c2-168e-4be7-8ae5-ab0726da7b54",
+      "observedAt": "2026-12-09T00:58:01.069Z",
+      "hash": "c85c61b79d7281c207fc7df22f5dd3e29ca8dc1ceabc6830c09a179eeeeccbcc",
+      "claim": "The remote terminal list also reports saved-layout panes without a PTY session as status not_started; dormant panes are subscribable without spawning and are started by an explicit terminal.create with the same id.",
+      "kind": "source-code",
+      "location": {
+        "path": "apps/desktop/runtime/src/remote/host/terminal_buffer.rs"
+      }
+    },
+    {
+      "id": "f44c0db3-ab5a-40c4-8546-73e6223f359f",
+      "observedAt": "2026-12-09T00:58:01.069Z",
+      "hash": "5d61c9d80511dcebc4957d243aa28e8203807659bbc2cceacf1a69a1eac1733c",
+      "claim": "A not-started desktop pane renders a Click to start terminal placeholder instead of the live grid; starting it asks the host to spawn the pane under the same terminal id.",
+      "kind": "source-code",
+      "location": {
+        "path": "apps/mobile/lib/widgets/components/remote_terminal_pane.dart"
+      }
+    },
+    {
+      "id": "5f93e692-a685-4ce5-8d1f-6b7173d6470e",
+      "observedAt": "2026-12-09T03:29:28.138Z",
+      "hash": "5c0c84ea453f5e164c55e0a92c6f1a347c62ece86fe833255a2096141d6c126b",
+      "claim": "Launcher-extension stripping compares bytes, so a command word ending in multibyte characters no longer panics the AI runtime supervisor thread.",
+      "kind": "source-code",
+      "location": {
+        "path": "crates/codux-runtime-live/src/ai_runtime/process_detect.rs"
+      }
+    },
+    {
+      "id": "01c4870c-1c88-4245-b188-1b17f0de1cc4",
+      "observedAt": "2026-12-09T03:29:28.138Z",
+      "hash": "b2686cbd0b70d5d13e4cc29a979991f9fb5a664cb2d66d6edf9faa94d682aecf",
+      "claim": "The supervisor loop catches a panic while handling one message and logs it, so terminal status updates keep flowing instead of freezing on the last state.",
+      "kind": "source-code",
+      "location": {
+        "path": "crates/codux-runtime-live/src/ai_runtime/supervisor.rs"
       }
     }
   ],

@@ -49,6 +49,9 @@ class RemoteTerminalPane extends StatefulWidget {
     required this.onVoiceInput,
     required this.handedAway,
     required this.onTakeOver,
+    this.notStarted = false,
+    this.startingTerminal = false,
+    this.onStart,
     this.inputController,
   });
 
@@ -87,6 +90,11 @@ class RemoteTerminalPane extends StatefulWidget {
   // placeholder instead of the live terminal; onTakeOver reclaims it to here.
   final bool handedAway;
   final VoidCallback onTakeOver;
+  // A saved desktop pane that has no PTY session yet ("Click to start
+  // terminal"). Nothing is streamed; onStart asks the host to spawn it.
+  final bool notStarted;
+  final bool startingTerminal;
+  final VoidCallback? onStart;
   final TerminalEditingController? inputController;
 
   @override
@@ -119,9 +127,16 @@ class _RemoteTerminalPaneState extends State<RemoteTerminalPane> {
   void _bindEditing() {
     if (widget.inputController != null) return;
     _editing.bind(
-      (widget.sessionId, widget.connected, widget.handedAway),
+      (
+        widget.sessionId,
+        widget.connected,
+        widget.handedAway || widget.notStarted,
+      ),
       enabled:
-          widget.connected && widget.sessionId != null && !widget.handedAway,
+          widget.connected &&
+          widget.sessionId != null &&
+          !widget.handedAway &&
+          !widget.notStarted,
     );
   }
 
@@ -174,10 +189,51 @@ class _RemoteTerminalPaneState extends State<RemoteTerminalPane> {
     );
   }
 
+  // "Click to start terminal": the desktop pane exists in the saved layout but
+  // has no shell yet. Mirrors the desktop placeholder; tapping asks the host to
+  // start it under the same terminal id.
+  Widget _buildNotStartedPlaceholder(BuildContext context) {
+    final prefs = AppPreferences.of(context);
+    final starting = widget.startingTerminal;
+    return ColoredBox(
+      color: AppColors.terminalBg,
+      child: Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              Icons.play_circle_outline_rounded,
+              size: 44,
+              color: AppColors.terminalTextDim,
+            ),
+            const SizedBox(height: 16),
+            Text(
+              prefs.t('terminal.notStarted'),
+              style: TextStyle(fontSize: 15, color: AppColors.terminalTextDim),
+            ),
+            const SizedBox(height: 20),
+            FilledButton.tonal(
+              key: const ValueKey('terminal-start'),
+              onPressed: starting ? null : widget.onStart,
+              child: Text(
+                starting
+                    ? prefs.t('terminal.starting')
+                    : prefs.t('terminal.start'),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     if (widget.handedAway) {
       return _buildHandedAwayPlaceholder(context);
+    }
+    if (widget.notStarted) {
+      return _buildNotStartedPlaceholder(context);
     }
     final showTerminalToolbar =
         widget.workspaceMode == WorkspaceMode.terminal && widget.connected;

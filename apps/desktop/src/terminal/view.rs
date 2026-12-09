@@ -1103,7 +1103,9 @@ impl TerminalView {
                     self.model.read(cx).mode().application_cursor,
                 );
                 for _ in 0..lines.unsigned_abs().min(80) {
-                    self.write_bytes(sequence, cx);
+                    if !self.write_bytes_if_local_owner(sequence, cx) {
+                        break;
+                    }
                 }
             } else {
                 self.queue_display_scroll(lines, cx);
@@ -1222,6 +1224,21 @@ impl TerminalView {
         self.model.update(cx, |model, _| model.write_bytes(bytes));
     }
 
+    /// Ambient input (mouse reports, alternate-scroll wheel) must NEVER take the
+    /// viewport back from a remote device: a desktop pane that is merely being
+    /// displayed -- with the pointer passing over it, or a stray wheel event --
+    /// used to force-reclaim within one frame and steal control from the phone
+    /// the moment it started driving the session. Only explicit input
+    /// (keyboard / IME / paste / drop) and the "Take over" button reclaim.
+    /// Returns whether the bytes were written.
+    fn write_bytes_if_local_owner(&mut self, bytes: &[u8], cx: &mut Context<Self>) -> bool {
+        if !self.session.local_viewport_owns() {
+            return false;
+        }
+        self.model.update(cx, |model, _| model.write_bytes(bytes));
+        true
+    }
+
     fn prepare_local_viewport_for_input(&mut self, cx: &mut Context<Self>) {
         let reclaimed = !self.session.local_viewport_owns();
         if let Err(error) = self.session.restore_local_viewport() {
@@ -1315,7 +1332,7 @@ impl TerminalView {
         else {
             return;
         };
-        self.write_bytes(&sequence, cx);
+        self.write_bytes_if_local_owner(&sequence, cx);
     }
 
     fn update_hover_link(

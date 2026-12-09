@@ -300,9 +300,22 @@ impl RemoteHostRuntime {
             );
         }
         let scopes = self.remote_terminal_layout_scopes();
-        let mut terminals = self
-            .terminals
-            .list()
+        // Desktop panes restored from a saved layout stay DORMANT until someone
+        // clicks "Click to start terminal". They have no PTY session yet, so they
+        // must be listed from the layout instead of the session manager --
+        // otherwise a controller can neither see nor start them.
+        let sessions = self.terminals.list();
+        let live_ids = sessions
+            .iter()
+            .map(|terminal| terminal.id.clone())
+            .collect::<HashSet<_>>();
+        let local_project_ids = baseline
+            .projects
+            .iter()
+            .filter(|project| project.runtime_target.is_local())
+            .map(|project| project.id.as_str())
+            .collect::<HashSet<_>>();
+        let mut terminals = sessions
             .into_iter()
             .filter(|terminal| terminal.is_running)
             .map(|terminal| {
@@ -328,8 +341,46 @@ impl RemoteHostRuntime {
                 payload
             })
             .collect::<Vec<_>>();
+        for (terminal_id, scope) in &scopes {
+            if live_ids.contains(terminal_id)
+                || !local_project_ids.contains(scope.project_id.as_str())
+            {
+                continue;
+            }
+            terminals.push(json!({
+                "id": terminal_id,
+                "title": scope.title,
+                "projectId": scope.project_id,
+                "worktreeId": scope.worktree_id,
+                "layoutOrder": scope.layout_order,
+                "status": REMOTE_TERMINAL_STATUS_NOT_STARTED,
+                "isRunning": false,
+            }));
+        }
         terminals.sort_by_key(remote_terminal_order_key);
         terminals
+    }
+
+    /// The saved-layout pane for [terminal_id] when it has no PTY session yet
+    /// (desktop "Click to start terminal" state). `None` for live sessions.
+    pub(super) fn dormant_remote_terminal(
+        &self,
+        terminal_id: &str,
+    ) -> Option<RemoteTerminalLayoutScope> {
+        let terminal_id = terminal_id.trim();
+        if terminal_id.is_empty() || self.terminals.session(terminal_id).is_ok() {
+            return None;
+        }
+        let scope = self
+            .remote_terminal_layout_scopes()
+            .get(terminal_id)
+            .cloned()?;
+        let local = ProjectStore::new(self.support_dir.clone())
+            .snapshot()
+            .projects
+            .into_iter()
+            .any(|project| project.id == scope.project_id && project.runtime_target.is_local());
+        local.then_some(scope)
     }
 
     pub(super) fn remote_terminal_layout_scopes(
@@ -376,6 +427,7 @@ impl RemoteHostRuntime {
                         project_id: project_id.clone(),
                         worktree_id: worktree_id.clone(),
                         layout_order,
+                        title: pane.title.clone(),
                     },
                 );
                 layout_order += 1;
@@ -388,6 +440,7 @@ impl RemoteHostRuntime {
                         project_id: project_id.clone(),
                         worktree_id: worktree_id.clone(),
                         layout_order,
+                        title: tab.label.clone(),
                     },
                 );
                 layout_order += 1;

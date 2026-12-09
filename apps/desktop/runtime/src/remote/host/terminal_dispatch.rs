@@ -15,6 +15,11 @@ impl RemoteHostRuntime {
                 self.send_terminal_list(Some(device_id));
             }
             Ok(RemoteTerminalSubscriptionTarget::Session { session_id }) => {
+                if self.dormant_remote_terminal(&session_id).is_some() {
+                    // Not started yet: there is nothing to stream. The device
+                    // starts it explicitly (`terminal.create` with this id).
+                    return;
+                }
                 self.register_terminal_viewer(&session_id, Some(device_id));
                 self.send_terminal_viewport_state(&session_id, Some(device_id));
                 if RemoteTerminalSubscriptionTarget::baseline_requested(&envelope.payload) {
@@ -62,6 +67,10 @@ impl RemoteHostRuntime {
                 if change.project_id.is_some() {
                     self.reply_terminal_list(envelope);
                 } else if let Some(session_id) = change.session_id.as_deref() {
+                    if self.dormant_remote_terminal(session_id).is_some() {
+                        // Dormant desktop pane: no session to activate or stream.
+                        return;
+                    }
                     self.activate_terminal_viewer(session_id);
                     self.send_terminal_viewport_state(session_id, envelope.device_id.as_deref());
                     if change.baseline {
@@ -110,6 +119,7 @@ impl RemoteHostRuntime {
                         .list()
                         .iter()
                         .any(|terminal| terminal.id == session_id && terminal.is_running)
+                    && self.dormant_remote_terminal(session_id).is_none()
                 {
                     return Err("Terminal session not found.".to_string());
                 }
