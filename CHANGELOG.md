@@ -13,6 +13,8 @@ All notable changes to this project will be documented in this file.
 
 - Terminal inline images now actually appear for tools that speak the Kitty graphics protocol. Placements that size themselves in cells (`c`/`r`, which pi and most tools always send) were silently dropped; they now scale the image into the requested cell box, `x`/`y`/`w`/`h` crop a source rectangle in pixels as the protocol specifies, and `X`/`Y` offset inside the anchor cell. Desktop and mobile both draw the cropped, scaled result.
 - New terminal processes advertise Kitty graphics support through `KITTY_WINDOW_ID`, so tools that decide image support from the environment stop concluding that Codux cannot show images. `TERM_PROGRAM` and `CODUX_VT_BACKEND` still name the real VT engine.
+- Terminal inline images no longer vanish a moment after they appear. Tools such as pi wrap every repaint in a synchronized-update frame (`ESC [ ? 2026 h` … `ESC [ ? 2026 l`), and the parser holding that frame back still reported the previous frame's cursor when the image command arrived, so the image was anchored to the wrong line or dropped. The screen now applies the pending frame before it reads the cursor for an inline image or a prompt mark, then keeps buffering the rest of the frame.
+- Kitty `a=d,d=a` now deletes placements only, so a fullscreen redraw can re-place the same image with `a=p`; `a=d,d=A` deletes the images themselves.
 
 ## [2.1.7] - 2026-12-08
 

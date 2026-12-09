@@ -112,9 +112,9 @@
     },
     {
       "id": "30ed9f76-3fd0-4d25-832e-26ec27981f36",
-      "observedAt": "2026-12-09T09:45:00.000Z",
-      "hash": "f0ef7631992f670fd948a9645ad802dd03555673b4fe9b0f550ad682f5228c89",
-      "claim": "Alacritty is the default platform-neutral headless terminal engine; Ghostty is optional and created on the same worker before any output. No process spawning.",
+      "observedAt": "2026-12-09T11:10:00.000Z",
+      "hash": "4d9e689473b2838ce1bebca09bfc31e1d9fa3ea086e9f1ae4c83365280f84264",
+      "claim": "Alacritty is the default platform-neutral headless terminal engine; Ghostty is optional and created on the same worker before any output. No process spawning. An intercepted Kitty, OSC 1337 or OSC 133;A sequence inside a synchronized-update frame applies the parser's pending bytes before it samples the cursor, then resumes buffering the rest of the frame.",
       "kind": "source-code",
       "location": {
         "path": "crates/codux-terminal-core/src/headless_screen.rs"
@@ -662,8 +662,8 @@
     },
     {
       "id": "60502e12-0124-4da2-ad44-fe69b3eaf757",
-      "observedAt": "2026-12-09T09:45:00.000Z",
-      "hash": "f0ef7631992f670fd948a9645ad802dd03555673b4fe9b0f550ad682f5228c89",
+      "observedAt": "2026-12-09T11:10:00.000Z",
+      "hash": "4d9e689473b2838ce1bebca09bfc31e1d9fa3ea086e9f1ae4c83365280f84264",
       "claim": "Alacritty baseline rebuild replays history without live side effects and reconciles the visible keyframe and wrapped rows.",
       "kind": "source-code",
       "location": {
@@ -692,8 +692,8 @@
     },
     {
       "id": "fa3de319-0229-4666-a6ee-6c561304100b",
-      "observedAt": "2026-12-09T09:45:00.000Z",
-      "hash": "f0ef7631992f670fd948a9645ad802dd03555673b4fe9b0f550ad682f5228c89",
+      "observedAt": "2026-12-09T11:10:00.000Z",
+      "hash": "4d9e689473b2838ce1bebca09bfc31e1d9fa3ea086e9f1ae4c83365280f84264",
       "claim": "Keyframes restore an in-viewport cursor position independently of its visibility.",
       "kind": "source-code",
       "location": {
@@ -1082,9 +1082,9 @@
     },
     {
       "id": "5aa77ada-1e85-4710-8eaa-ce1fd62c6d21",
-      "observedAt": "2026-12-09T09:45:00.000Z",
-      "hash": "544f42bdabec144182cf0aebf06116322a7c37344e49a67dac84aa8371c70c01",
-      "claim": "Engine-agnostic Kitty graphics subset: direct base64 only, a=t/T/p/d, f=24/32/100, chunked transfers, z-index placements, 32 images / 64 MiB / 128 placements budget. Placements size themselves in cells with c/r (a single axis keeps the source aspect ratio), crop with the x/y/w/h pixel source rectangle and offset inside the anchor cell with X/Y; virtual and relative placements are dropped. File, temp-file and shared-memory media are never opened and the protocol is never answered.",
+      "observedAt": "2026-12-09T11:10:00.000Z",
+      "hash": "d60954a6f4fa97c014d319fe35376b637a180c6aa4261bf2bbcb9e7e16ebaa04",
+      "claim": "Engine-agnostic Kitty graphics subset: direct base64 only, a=t/T/p/d, f=24/32/100, chunked transfers, z-index placements, 32 images / 64 MiB / 128 placements budget. Placements size themselves in cells with c/r (a single axis keeps the source aspect ratio), crop with the x/y/w/h pixel source rectangle and offset inside the anchor cell with X/Y; virtual and relative placements are dropped. d=a deletes placements and keeps the image for a later a=p; d=A deletes the images and their placements. File, temp-file and shared-memory media are never opened and the protocol is never answered.",
       "kind": "source-code",
       "location": {
         "path": "crates/codux-terminal-core/src/headless_screen/kitty_graphics.rs"
@@ -1142,8 +1142,8 @@
     },
     {
       "id": "105d3904-6b8d-4fde-a2eb-d75b0d63547a",
-      "observedAt": "2026-12-09T09:45:00.000Z",
-      "hash": "1338e0e9c47f4c397e932a1a922a21d754bf00cce6290dd6678b526664900745",
+      "observedAt": "2026-12-09T11:10:00.000Z",
+      "hash": "ecb4b1a4d1a3d8b6bb4df04a21df4327616b0189c6e06a99971e10979264a873",
       "claim": "Kitty graphics subset with cell-sized and cropped placements, desktop overlay rendering, remote image protocol with budgets and placeholders, the environment capability advertisement, known limits and verification results.",
       "kind": "document",
       "location": {
@@ -1182,9 +1182,9 @@
     },
     {
       "id": "b2f1c0de-4a1e-4d7a-9f3c-6c1d2e5a7b41",
-      "observedAt": "2026-12-09T09:45:00.000Z",
-      "hash": "bc69d1d6892f8629728e1f9876bf4209621784d75fdf6ffbb23aa8e935bf4e57",
-      "claim": "The exact pi-tui sequences survive the interception layer end to end: a=T with q=2, C=1 and c/r in cells, the chunked m=1/m=0 form, and the scrollback a=p re-placement that keeps the display controls.",
+      "observedAt": "2026-12-09T11:10:00.000Z",
+      "hash": "17fddf4d48060db7c66067c6e8013793612c9844f2950cbb404fae4ea7e9e741",
+      "claim": "The exact pi-tui sequences survive the interception layer end to end: a=T with q=2, C=1 and c/r in cells, the chunked m=1/m=0 form, the scrollback a=p re-placement that keeps the display controls, and a placement or prompt mark inside a synchronized-update frame anchoring at the cursor reached inside the frame. d=a keeps the image for a later a=p and d=A deletes it.",
       "kind": "source-code",
       "location": {
         "path": "crates/codux-terminal-core/tests/kitty_graphics_inline_images.rs"
@@ -1208,6 +1208,16 @@
       "kind": "source-code",
       "location": {
         "path": "apps/mobile/plugin/codux_protocol_ffi/lib/codux_protocol_ffi.dart"
+      }
+    },
+    {
+      "id": "6f0c1d2a-7b54-4c8e-9a31-5d2e8f4b7c10",
+      "observedAt": "2026-12-09T11:10:00.000Z",
+      "hash": "21cb92477dd41433f5cf0d98fc2014a2efba2a84dc9f9144607f5ac44463ddcb",
+      "claim": "Inline images and prompt marks inside a synchronized-update frame anchored at the previous frame's cursor, so pi's images jumped, vanished or were dropped; the interception layer now applies pending bytes before sampling the cursor, and Kitty d=a keeps the image for a later a=p.",
+      "kind": "document",
+      "location": {
+        "path": "docs/spec/changes/fix-inline-image-synchronized-frame-2026-12-09/README.md"
       }
     }
   ],

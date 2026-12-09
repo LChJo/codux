@@ -449,7 +449,10 @@ impl KittyGraphics {
 
     fn delete(&mut self, keys: &[(String, String)]) {
         match value(keys, "d").unwrap_or("a") {
-            "a" => {
+            // Every placement, with the images kept for a later `a=p`.
+            "a" => self.placements.clear(),
+            // Every image, with the placements that used them.
+            "A" => {
                 self.images.clear();
                 self.placements.clear();
             }

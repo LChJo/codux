@@ -892,6 +892,13 @@ impl EventListener for HeadlessEventProxy {
 /// Operations used by the screen worker. The engine never crosses its thread boundary.
 trait VtEngine {
     fn advance(&mut self, bytes: &[u8]);
+    /// Apply the bytes the parser is holding back for a synchronized update
+    /// (`ESC [ ? 2026 h` ... `ESC [ ? 2026 l`) and keep buffering the rest of
+    /// the frame. A parser in synchronized mode does not touch the grid, so
+    /// the cursor an intercepted sequence samples would otherwise still be
+    /// the previous frame's cursor. Engines that apply synchronized bytes as
+    /// they arrive have nothing to do.
+    fn flush_synchronized_update(&mut self) {}
     fn prepare_keyframe(&self, _bytes: &[u8]) -> Option<Vec<u8>> {
         None
     }
@@ -1195,7 +1202,30 @@ mod primary_observer {
     }
 }
 
+/// Begins a synchronized update; the parser buffers until the matching
+/// `ESC [ ? 2026 l`.
+const SYNC_UPDATE_BEGIN: &[u8] = b"\x1b[?2026h";
+
 impl VtEngine for AlacrittyEngine {
+    fn flush_synchronized_update(&mut self) {
+        // Nothing buffered means nothing to apply, and re-arming would start a
+        // frame the program never asked for.
+        if self.parser.sync_bytes_count() == 0 {
+            return;
+        }
+        let mut observer = primary_observer::HandlerObserver {
+            term: &mut self.term,
+            hidden: &mut self.hidden_primary,
+            primary_origin_complete: &mut self.primary_origin_complete,
+            selection_epoch: &mut self.selection_epoch,
+            scrollback: self.scrollback,
+        };
+        self.parser.stop_sync(&mut observer);
+        // The program is still inside its frame: resume buffering so a
+        // snapshot cannot catch the rest of the frame half-painted.
+        self.parser.advance(&mut observer, SYNC_UPDATE_BEGIN);
+    }
+
     fn advance(&mut self, bytes: &[u8]) {
         self.parser.advance(
             &mut primary_observer::HandlerObserver {
@@ -1783,6 +1813,7 @@ impl TerminalScreenWorker {
             }
         }
         if self.kitty.capturing() {
+            self.engine.flush_synchronized_update();
             let ctx = self.kitty_context();
             index = self.kitty.continue_capture(data, 0, &ctx);
             start = index;
@@ -1793,6 +1824,7 @@ impl TerminalScreenWorker {
         while index < data.len() {
             if data[index..].starts_with(MARK) {
                 self.engine.advance(&data[start..index]);
+                self.engine.flush_synchronized_update();
                 self.record_prompt_mark();
                 // The parser still receives the marker; Codux records it here.
                 start = index;
@@ -1812,6 +1844,7 @@ impl TerminalScreenWorker {
                 // Kitty graphics: the payload never reaches the VT parser, so
                 // both engines behave the same and store nothing twice.
                 self.engine.advance(&data[start..index]);
+                self.engine.flush_synchronized_update();
                 self.kitty.begin_capture();
                 let ctx = self.kitty_context();
                 index = self.kitty.continue_capture(data, index + KITTY_PREFIX.len(), &ctx);
@@ -1945,6 +1978,7 @@ impl TerminalScreenWorker {
             screen_cols,
             screen_rows,
         );
+        self.engine.flush_synchronized_update();
         let (line, col) = self.engine.cursor_buffer_position();
         let line = line.max(0) as usize;
         let id = self.next_image_id;

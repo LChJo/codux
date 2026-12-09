@@ -54,8 +54,7 @@ fn pi_chunked_inline_image_keeps_its_display_size() {
 }
 
 #[test]
-fn pi_scrollback_replacement_reuses_the_transmitted_image() {
-    let mut screen = HeadlessTerminalScreen::new(20, 6, 20);
+fn pi_scrollback_replacement_reuses_the_transmitted_image() {    let mut screen = HeadlessTerminalScreen::new(20, 6, 20);
     screen.process(b"line\r\n");
     screen.process(pi_sequence(9, 2, 2).as_bytes());
     assert_eq!(screen.snapshot().images.len(), 1);
@@ -66,4 +65,97 @@ fn pi_scrollback_replacement_reuses_the_transmitted_image() {
     let snapshot = screen.snapshot();
     assert_eq!(snapshot.images.len(), 2, "the re-placed image is a new placement");
     assert!(snapshot.images.iter().all(|image| image.fit == TerminalImageFit::Scale));
+}
+
+/// pi-tui wraps every render in `ESC [ ? 2026 h` / `ESC [ ? 2026 l`. A VT
+/// parser that honours synchronized updates holds those bytes back, so the
+/// grid cursor is still the previous frame's cursor while the image command
+/// is in flight. The image must anchor where the program has moved the cursor
+/// inside the frame, not where the last frame ended.
+#[test]
+fn pi_inline_image_inside_a_synchronized_frame_anchors_at_the_live_cursor() {
+    let mut screen = HeadlessTerminalScreen::new(20, 6, 20);
+    screen.process(b"$ pi\r\n");
+
+    // One frame: reserve two rows, move back up to the first one, place.
+    screen.process(b"\x1b[?2026h\r\n\r\n\x1b[1A");
+    screen.process(pi_sequence(12345, 4, 2).as_bytes());
+    screen.process(b"\x1b[1B\x1b[?2026l");
+
+    let snapshot = screen.snapshot();
+    assert_eq!(snapshot.images.len(), 1, "pi's inline image must survive");
+    assert_eq!(
+        snapshot.images[0].row, 2,
+        "the image anchors at the cursor reached inside the frame, not the previous frame's cursor"
+    );
+}
+
+/// The same frame after the spinner line above the image changed: pi-tui
+/// deletes the image by id and re-transmits it, still inside one frame.
+#[test]
+fn pi_redraw_inside_a_synchronized_frame_keeps_the_image_on_its_line() {
+    let mut screen = HeadlessTerminalScreen::new(20, 6, 20);
+    screen.process(b"$ pi\r\n");
+    screen.process(b"\x1b[?2026h\r\n\r\n\x1b[1A");
+    screen.process(pi_sequence(12345, 4, 2).as_bytes());
+    screen.process(b"\x1b[1B\x1b[?2026l");
+    assert_eq!(screen.snapshot().images.len(), 1);
+
+    // A later frame: scroll two lines, rewrite the image line in place.
+    screen.process(b"\x1b[?2026h\r\n\r\n\x1b[2A\x1b_Ga=d,d=I,i=12345,q=2\x1b\\");
+    screen.process(pi_sequence(12345, 4, 2).as_bytes());
+    screen.process(b"\x1b[2B\x1b[?2026l");
+
+    let snapshot = screen.snapshot();
+    assert_eq!(snapshot.images.len(), 1, "the redrawn image must be placed once");
+    assert_eq!(
+        snapshot.images[0].row, 3,
+        "the redrawn image follows the scrolled line, not the previous frame's cursor"
+    );
+}
+
+/// A prompt mark inside a frame records the line the program has reached.
+#[test]
+fn prompt_mark_inside_a_synchronized_frame_records_the_live_line() {
+    let mut screen = HeadlessTerminalScreen::new(20, 6, 20);
+    screen.process(b"$ pi\r\n");
+    screen.process(b"\x1b[?2026h\r\n\r\n\x1b]133;A\x1b[?2026l");
+    assert_eq!(screen.snapshot().prompt_marks, vec![3]);
+}
+
+/// `a=d,d=a` deletes placements and keeps the image data, so pi-tui's
+/// fullscreen redraw can re-place the same image with `a=p`. `a=d,d=A`
+/// deletes the images themselves.
+#[test]
+fn deleting_all_placements_keeps_the_image_for_a_later_put() {
+    let mut screen = HeadlessTerminalScreen::new(20, 6, 20);
+    screen.process(b"line\r\n");
+    screen.process(pi_sequence(9, 2, 2).as_bytes());
+    assert_eq!(screen.snapshot().images.len(), 1);
+
+    screen.process(b"\x1b_Ga=d,d=a,q=2\x1b\\");
+    assert!(
+        screen.snapshot().images.is_empty(),
+        "every placement is gone"
+    );
+
+    screen.process(b"\x1b_Ga=p,q=2,C=1,c=2,r=2,i=9\x1b\\");
+    let snapshot = screen.snapshot();
+    assert_eq!(
+        snapshot.images.len(),
+        1,
+        "the stored image is still available to a placement"
+    );
+    assert_eq!((snapshot.images[0].cols, snapshot.images[0].rows), (2, 2));
+
+    screen.process(b"\x1b_Ga=d,d=A,q=2\x1b\\");
+    assert!(
+        screen.snapshot().images.is_empty(),
+        "deleting all images drops their placements too"
+    );
+    screen.process(b"\x1b_Ga=p,q=2,C=1,c=2,r=2,i=9\x1b\\");
+    assert!(
+        screen.snapshot().images.is_empty(),
+        "a deleted image cannot be placed again"
+    );
 }
