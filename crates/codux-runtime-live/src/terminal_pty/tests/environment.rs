@@ -267,6 +267,8 @@ fn terminal_environment_does_not_set_term_program() {
 
     assert!(!env.contains_key("TERM_PROGRAM"));
     assert!(!env.contains_key("TERM_PROGRAM_VERSION"));
+    // Image support is advertised through the protocol Codux implements.
+    assert_eq!(env.get("KITTY_WINDOW_ID").map(String::as_str), Some("1"));
 }
 
 #[test]
@@ -302,6 +304,7 @@ fn terminal_backend_environment_overrides_stale_identity_only() {
             ("term_program".into(), "outer-terminal".into()),
             ("TERM_PROGRAM_VERSION".into(), "99.0".into()),
             ("codux_vt_backend".into(), "stale".into()),
+            ("kitty_window_id".into(), "42".into()),
         ]);
         super::super::environment::apply_terminal_backend_environment(&mut env, backend);
         assert_eq!(env.get("TERM_PROGRAM").map(String::as_str), Some(name));
@@ -309,6 +312,8 @@ fn terminal_backend_environment_overrides_stale_identity_only() {
         assert!(!env.contains_key("term_program"));
         assert!(!env.contains_key("TERM_PROGRAM_VERSION"));
         assert!(!env.contains_key("codux_vt_backend"));
+        assert!(!env.contains_key("kitty_window_id"));
+        assert_eq!(env.get("KITTY_WINDOW_ID").map(String::as_str), Some("1"));
         assert_eq!(env["TERM"], "xterm-256color");
         assert_eq!(env["COLORTERM"], "truecolor");
         assert_eq!(env["CODUX_GPUI"], "1");

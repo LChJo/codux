@@ -1251,21 +1251,37 @@ class _TerminalGridPainter extends CustomPainter {
         );
         continue;
       }
+      // Source rectangle in image pixels; a zero width or height means the
+      // whole image, and the rectangle is clamped to what was decoded.
+      final sourceX = image.sourceX.clamp(0, decoded.width - 1);
+      final sourceY = image.sourceY.clamp(0, decoded.height - 1);
       final source = Rect.fromLTWH(
-        0,
-        0,
-        decoded.width.toDouble(),
-        decoded.height.toDouble(),
+        sourceX.toDouble(),
+        sourceY.toDouble(),
+        (image.sourceWidth > 0 ? image.sourceWidth : decoded.width)
+            .clamp(1, decoded.width - sourceX)
+            .toDouble(),
+        (image.sourceHeight > 0 ? image.sourceHeight : decoded.height)
+            .clamp(1, decoded.height - sourceY)
+            .toDouble(),
       );
+      final unitX = cellWidth / _nominalCellWidth;
+      final unitY = cellHeight / _nominalCellHeight;
       final Rect destination;
-      if (image.fit == 'pixel') {
-        final unitX = cellWidth / _nominalCellWidth;
-        final unitY = cellHeight / _nominalCellHeight;
+      if (image.fit == 'scale') {
+        // Kitty `c`/`r`: the source rectangle fills the cell box.
         destination = Rect.fromLTWH(
           box.left + image.offsetX * unitX,
           box.top + image.offsetY * unitY,
-          decoded.width * unitX,
-          decoded.height * unitY,
+          box.width,
+          box.height,
+        );
+      } else if (image.fit == 'pixel') {
+        destination = Rect.fromLTWH(
+          box.left + image.offsetX * unitX,
+          box.top + image.offsetY * unitY,
+          source.width * unitX,
+          source.height * unitY,
         );
       } else {
         final scale = [

@@ -112,8 +112,8 @@
     },
     {
       "id": "30ed9f76-3fd0-4d25-832e-26ec27981f36",
-      "observedAt": "2026-12-09T06:02:37.393705Z",
-      "hash": "127438b96d6a99af552ff1ed6a44ddbeb2a00dd15690b8ebee52abb336df2a02",
+      "observedAt": "2026-12-09T09:45:00.000Z",
+      "hash": "f0ef7631992f670fd948a9645ad802dd03555673b4fe9b0f550ad682f5228c89",
       "claim": "Alacritty is the default platform-neutral headless terminal engine; Ghostty is optional and created on the same worker before any output. No process spawning.",
       "kind": "source-code",
       "location": {
@@ -302,8 +302,8 @@
     },
     {
       "id": "52962a4d-75b5-42ef-8e63-6b07d57beed2",
-      "observedAt": "2026-11-19T02:52:44Z",
-      "hash": "44555b675743716e14159a7a2a8bc1dbe336642c9c3b060c9fa458d03fb8ba34",
+      "observedAt": "2026-12-09T09:55:00.000Z",
+      "hash": "2e988e1cecc1c95c7916a182a88f98b0aed036749f638eaf5d87c3fec620c0a4",
       "claim": "Terminal layout restoration keeps dormant pane identities without launching shells and only mounts existing live sessions.",
       "kind": "source-code",
       "location": {
@@ -312,8 +312,8 @@
     },
     {
       "id": "995870f7-d95d-46f7-9613-70210b3db7b4",
-      "observedAt": "2026-11-19T02:52:44Z",
-      "hash": "746cea282551daab6d740bba1620e1a5f63ec9aaf1c0950f299ccad29d308a13",
+      "observedAt": "2026-12-09T09:55:00.000Z",
+      "hash": "4a3e4b71bbe52b92a29a3ce7562c5d4891b46e18ba8357ef52dacfae713f96e4",
       "claim": "Explicit pane selection starts a terminal; stopping kills its session, clears output and retains the dormant pane and identity.",
       "kind": "source-code",
       "location": {
@@ -372,9 +372,9 @@
     },
     {
       "id": "04f1f824-9014-4a16-80ca-053af31eacc0",
-      "observedAt": "2026-12-08T08:50:01.056Z",
-      "hash": "fe7df139097de8b0639fa894c4002dd88cdefc3312239362ffa2c06bc8f7ccc6",
-      "claim": "Explicit tool configuration allowlist includes model and feature settings, registry/cloud credentials and certificates. Host-issued browser/app transports and runtime paths are inherited only from the current process, refreshed ahead of cached shell values, and excluded from tool dotenv loading; project and launch overrides retain precedence. Actual backend identity is applied after all launch overrides, removing stale program names and versions.",
+      "observedAt": "2026-12-09T09:45:00.000Z",
+      "hash": "02361b3bcc62538b7a4438f2d028c691f2140a1534500892b98fb3410ae51400",
+      "claim": "Explicit tool configuration allowlist includes model and feature settings, registry/cloud credentials and certificates. Host-issued browser/app transports and runtime paths are inherited only from the current process, refreshed ahead of cached shell values, and excluded from tool dotenv loading; project and launch overrides retain precedence. Actual backend identity is applied after all launch overrides, removing stale program names and versions. KITTY_WINDOW_ID advertises the Kitty graphics protocol both backends implement and replaces an inherited window id.",
       "kind": "source-code",
       "location": {
         "path": "crates/codux-runtime-live/src/terminal_pty/environment.rs"
@@ -392,9 +392,9 @@
     },
     {
       "id": "6ab0bf23-0508-4bba-99e7-d1398b81f26c",
-      "observedAt": "2026-12-08T08:50:01.056Z",
-      "hash": "f971abeb7baf5fcb0220ce33ae151d492495c9569d0199072e836eeac9d4da7a",
-      "claim": "An isolated child process verifies tool settings and current host transports reach terminal_environment, stale host values are removed, blank and unrelated values and runtime-specific identities are excluded, and explicit launch overrides win. Tool dotenv fixtures verify settings loading and exclusion of host transports. Backend identity tests preserve compatibility defaults while replacing stale names and versions.",
+      "observedAt": "2026-12-09T09:45:00.000Z",
+      "hash": "6fdc3efd248ffbe79412ae1a0350241adaf5cf94772f6a5cef754c8071161980",
+      "claim": "An isolated child process verifies tool settings and current host transports reach terminal_environment, stale host values are removed, blank and unrelated values and runtime-specific identities are excluded, and explicit launch overrides win. Tool dotenv fixtures verify settings loading and exclusion of host transports. Backend identity tests preserve compatibility defaults while replacing stale names and versions, and assert the advertised KITTY_WINDOW_ID.",
       "kind": "source-code",
       "location": {
         "path": "crates/codux-runtime-live/src/terminal_pty/tests/environment.rs"
@@ -482,8 +482,8 @@
     },
     {
       "id": "df0a6675-5699-41b4-a97b-a834a1632389",
-      "observedAt": "2026-12-09T03:29:28.138Z",
-      "hash": "b2686cbd0b70d5d13e4cc29a979991f9fb5a664cb2d66d6edf9faa94d682aecf",
+      "observedAt": "2026-12-09T09:55:00.000Z",
+      "hash": "1c640a986ce0f757a58e747546063097fda0a98dfeeccb80333f8867e629b3be",
       "claim": "The supervisor reconciles Codex rollout ownership using the matching terminal instance and native process, preserves confirmed completions, and clears unconfirmed title-only work, expired waits, and removed terminal badges. Explicit OSC 7501 program waiting does not expire as an unconfirmed hint, and explicit idle clears previous completion or error.",
       "kind": "source-code",
       "location": {
@@ -662,8 +662,8 @@
     },
     {
       "id": "60502e12-0124-4da2-ad44-fe69b3eaf757",
-      "observedAt": "2026-12-09T06:02:37.393705Z",
-      "hash": "127438b96d6a99af552ff1ed6a44ddbeb2a00dd15690b8ebee52abb336df2a02",
+      "observedAt": "2026-12-09T09:45:00.000Z",
+      "hash": "f0ef7631992f670fd948a9645ad802dd03555673b4fe9b0f550ad682f5228c89",
       "claim": "Alacritty baseline rebuild replays history without live side effects and reconciles the visible keyframe and wrapped rows.",
       "kind": "source-code",
       "location": {
@@ -672,8 +672,8 @@
     },
     {
       "id": "e1a7b608-be36-4db5-b999-faec4a43d5ed",
-      "observedAt": "2026-12-05T22:40:27.426511Z",
-      "hash": "e62cd01159bf1a934b0d2dc433d33144a3d7269bb647db22d3df6b282e9cde45",
+      "observedAt": "2026-12-09T09:55:00.000Z",
+      "hash": "8f038c0c1d8fef2a5607faa0f8481b3eee12dde950ed5ab8165dd68f4b6183fa",
       "claim": "New hosted pane attachment uses the request-scoped authority baseline before releasing live output, not the uncorrelated compact create seed.",
       "kind": "source-code",
       "location": {
@@ -692,8 +692,8 @@
     },
     {
       "id": "fa3de319-0229-4666-a6ee-6c561304100b",
-      "observedAt": "2026-12-09T06:02:37.393705Z",
-      "hash": "127438b96d6a99af552ff1ed6a44ddbeb2a00dd15690b8ebee52abb336df2a02",
+      "observedAt": "2026-12-09T09:45:00.000Z",
+      "hash": "f0ef7631992f670fd948a9645ad802dd03555673b4fe9b0f550ad682f5228c89",
       "claim": "Keyframes restore an in-viewport cursor position independently of its visibility.",
       "kind": "source-code",
       "location": {
@@ -702,9 +702,9 @@
     },
     {
       "id": "a8acc4c5-699e-4caf-a49e-edc23908da3f",
-      "observedAt": "2026-12-09T06:02:37.393705Z",
-      "hash": "a88c08ff15d1ad8b6730f28b453381305fc2bb158292f79807f6d9cf3d019196",
-      "claim": "Selection endpoints and captured cells follow continuous retained-row growth using the local render identity; an unproven row mapping clears the selection and copy callback.",
+      "observedAt": "2026-12-09T09:45:00.000Z",
+      "hash": "0e1a4310a163ba8db2c46079939c8dbfb57cc52299f4049975d2ed00e150b760",
+      "claim": "Selection endpoints and captured cells follow continuous retained-row growth using the local render identity; an unproven row mapping clears the selection and copy callback. Image placements paint their declared source rectangle, at native size or stretched over the cell box.",
       "kind": "source-code",
       "location": {
         "path": "apps/mobile/lib/widgets/components/self_drawn_terminal_view.dart"
@@ -722,9 +722,9 @@
     },
     {
       "id": "8e6bb2f0-3d47-4ed8-9471-6eb47bab0f03",
-      "observedAt": "2026-12-09T06:02:37.393705Z",
-      "hash": "8b977e283377aace612f0602fa18a81957cad5888195c5222798082452d1ca24",
-      "claim": "The local FFI render snapshot supplies a row-coordinate epoch and proven-rebuild revision without changing the wire keyframe. The same snapshot carries image placements on every read and image bytes once per image, with per-image and per-snapshot byte budgets and an explicit re-request.",
+      "observedAt": "2026-12-09T09:45:00.000Z",
+      "hash": "6aa313a4450a29371ded30459bb9682c750afbc693ccfdd5559e392ef75b3116",
+      "claim": "The local FFI render snapshot supplies a row-coordinate epoch and proven-rebuild revision without changing the wire keyframe. The same snapshot carries image placements on every read and image bytes once per image, with per-image and per-snapshot byte budgets and an explicit re-request. Placement geometry includes the pixel source rectangle, the cell offsets and the display fit.",
       "kind": "source-code",
       "location": {
         "path": "crates/codux-terminal-core/src/remote_output_router.rs"
@@ -862,8 +862,8 @@
     },
     {
       "id": "a2f80360-94bd-43df-b885-3c913a667f67",
-      "observedAt": "2026-12-06T17:04:31.4157656Z",
-      "hash": "15df286bfed7df52a188b2f16fc20049d8ea71b2a7b589f65ef9c079eb8b768c",
+      "observedAt": "2026-12-09T09:55:00.000Z",
+      "hash": "f8905236a9763a1f0d36730ec1480bda39acae91fdb9595477456dd3fbaf5569",
       "claim": "T2.6 Windows corpus diff preserves original measurements and review history. Independent review rejected A1 and leaves A3 open; A2 accepted, V1 verified, V2 remains RED. Follow-up retention report records current effective caps and safe client rejection. A3 follow-up records new text/restore violations and open geometry without accepting new differences.",
       "kind": "document",
       "location": {
@@ -922,8 +922,8 @@
     },
     {
       "id": "03fafa87-7ef2-4366-9441-0e8d0c732cf5",
-      "observedAt": "2026-12-07T10:14:22.088353Z",
-      "hash": "7b83258bacb6e53e3d4b28760f64ee76821bd13758e397d26e619bd836446430",
+      "observedAt": "2026-12-09T09:55:00.000Z",
+      "hash": "4700e4a4f3d3f7301087b2c8d1e034b421bc111c081ae37762f1662de4744519",
       "claim": "T4.2 Windows offline: real Claude and Codex local help and forced lease expiry live handoff pass on actual Ghostty and Alacritty; feature-off comparison passes; six strict A3 geometry differences remain open, v19 exceptions unchanged. U14 Windows fixture passes, real sessions and remaining manual checks pending. No new contract violation observed in tested scope; T4.2 remains unchecked.",
       "kind": "document",
       "location": {
@@ -972,9 +972,9 @@
     },
     {
       "id": "3fe2165c-47b0-4bcf-8a7b-4a24f14c18bf",
-      "observedAt": "2026-12-08T08:50:01.056Z",
-      "hash": "19614fbd14b93edb1bb0666ffac731cff07866709d78eb1c904fe793cf345396",
-      "claim": "A real PTY child reports TERM, COLORTERM, CODUX_GPUI, TERM_PROGRAM and CODUX_VT_BACKEND; the test checks the actual screen engine and feature-on or fallback expectations.",
+      "observedAt": "2026-12-09T09:55:00.000Z",
+      "hash": "c5fb557cc8754b99732ac780f51238899c0ab4505c5ec9549222b29806d40a25",
+      "claim": "A real PTY child reports TERM, COLORTERM, CODUX_GPUI, TERM_PROGRAM, CODUX_VT_BACKEND and KITTY_WINDOW_ID; the test checks the actual screen engine and feature-on or fallback expectations.",
       "kind": "source-code",
       "location": {
         "path": "crates/codux-runtime-live/src/terminal_pty/tests/manager.rs"
@@ -1072,8 +1072,8 @@
     },
     {
       "id": "01c4870c-1c88-4245-b188-1b17f0de1cc4",
-      "observedAt": "2026-12-09T03:29:28.138Z",
-      "hash": "b2686cbd0b70d5d13e4cc29a979991f9fb5a664cb2d66d6edf9faa94d682aecf",
+      "observedAt": "2026-12-09T09:55:00.000Z",
+      "hash": "1c640a986ce0f757a58e747546063097fda0a98dfeeccb80333f8867e629b3be",
       "claim": "The supervisor loop catches a panic while handling one message and logs it, so terminal status updates keep flowing instead of freezing on the last state.",
       "kind": "source-code",
       "location": {
@@ -1082,9 +1082,9 @@
     },
     {
       "id": "5aa77ada-1e85-4710-8eaa-ce1fd62c6d21",
-      "observedAt": "2026-12-09T06:02:37.393705Z",
-      "hash": "d7f430a6691f05c24becfaf9e9fdff6f7e1d1f398c91a7934a3bfcce8430bab1",
-      "claim": "Engine-agnostic Kitty graphics subset: direct base64 only, a=t/T/p/d, f=24/32/100, chunked transfers, z-index placements, 32 images / 64 MiB / 128 placements budget. File, temp-file and shared-memory media are never opened and the protocol is never answered.",
+      "observedAt": "2026-12-09T09:45:00.000Z",
+      "hash": "544f42bdabec144182cf0aebf06116322a7c37344e49a67dac84aa8371c70c01",
+      "claim": "Engine-agnostic Kitty graphics subset: direct base64 only, a=t/T/p/d, f=24/32/100, chunked transfers, z-index placements, 32 images / 64 MiB / 128 placements budget. Placements size themselves in cells with c/r (a single axis keeps the source aspect ratio), crop with the x/y/w/h pixel source rectangle and offset inside the anchor cell with X/Y; virtual and relative placements are dropped. File, temp-file and shared-memory media are never opened and the protocol is never answered.",
       "kind": "source-code",
       "location": {
         "path": "crates/codux-terminal-core/src/headless_screen/kitty_graphics.rs"
@@ -1092,9 +1092,9 @@
     },
     {
       "id": "f81e6f02-fc18-459b-a4f8-5dac1d2a47cd",
-      "observedAt": "2026-12-09T06:02:37.393705Z",
-      "hash": "e640b41263069604728a1047600daec910ea0b9a5a608fa4b7f7b0edfbcefef7",
-      "claim": "Kitty placements paint as overlays at native pixel size clipped to their cell box; iTerm2 images keep the aspect-fit box.",
+      "observedAt": "2026-12-09T09:45:00.000Z",
+      "hash": "d3077ef8d5c9911d467d3b5bebfd9e251b356e94f82c76045d215f80852fc432",
+      "claim": "Kitty placements paint as overlays clipped to their cell box: a placement without c/r draws its source rectangle at native pixel size, c/r stretches the source rectangle over the whole box; iTerm2 images keep the aspect-fit box.",
       "kind": "source-code",
       "location": {
         "path": "apps/desktop/src/terminal/element.rs"
@@ -1142,9 +1142,9 @@
     },
     {
       "id": "105d3904-6b8d-4fde-a2eb-d75b0d63547a",
-      "observedAt": "2026-12-09T06:02:37.393705Z",
-      "hash": "b1eae15bb7d687c3d24b331e786abc91eee472c33665feb68632012591d10015",
-      "claim": "Kitty graphics subset, desktop overlay rendering, remote image protocol with budgets and placeholders, known limits and verification results.",
+      "observedAt": "2026-12-09T09:45:00.000Z",
+      "hash": "1338e0e9c47f4c397e932a1a922a21d754bf00cce6290dd6678b526664900745",
+      "claim": "Kitty graphics subset with cell-sized and cropped placements, desktop overlay rendering, remote image protocol with budgets and placeholders, the environment capability advertisement, known limits and verification results.",
       "kind": "document",
       "location": {
         "path": "docs/spec/changes/add-kitty-graphics-rendering-2026-12-09/README.md"
@@ -1178,6 +1178,36 @@
       "kind": "source-code",
       "location": {
         "path": "apps/wrapper-helper/tests/blackboard_cli.rs"
+      }
+    },
+    {
+      "id": "b2f1c0de-4a1e-4d7a-9f3c-6c1d2e5a7b41",
+      "observedAt": "2026-12-09T09:45:00.000Z",
+      "hash": "bc69d1d6892f8629728e1f9876bf4209621784d75fdf6ffbb23aa8e935bf4e57",
+      "claim": "The exact pi-tui sequences survive the interception layer end to end: a=T with q=2, C=1 and c/r in cells, the chunked m=1/m=0 form, and the scrollback a=p re-placement that keeps the display controls.",
+      "kind": "source-code",
+      "location": {
+        "path": "crates/codux-terminal-core/tests/kitty_graphics_inline_images.rs"
+      }
+    },
+    {
+      "id": "c7a4d9b2-58e3-4f61-8a2d-9b7c3e4f1d52",
+      "observedAt": "2026-12-09T09:45:00.000Z",
+      "hash": "083888ad912021e400fce37fe22b9de318e7f5406c375fe916251344cbeb5f85",
+      "claim": "Placement JSON carries the pixel source rectangle, cell offsets and the scale fit, and a host that omits the fields still parses as a whole-image contain placement.",
+      "kind": "source-code",
+      "location": {
+        "path": "apps/mobile/test/terminal_image_placement_test.dart"
+      }
+    },
+    {
+      "id": "d9e6b3a1-72c4-4b58-9e37-1f5a8c2d6b03",
+      "observedAt": "2026-12-09T09:45:00.000Z",
+      "hash": "6ad9e3b07b728fc6faf9a9bb1504aaebf8dbff298a10d7c8738dae193bd7d4a0",
+      "claim": "The Dart snapshot model exposes image placements with the pixel source rectangle, cell offsets and a display fit of contain, pixel or scale, plus one-time image blobs.",
+      "kind": "source-code",
+      "location": {
+        "path": "apps/mobile/plugin/codux_protocol_ffi/lib/codux_protocol_ffi.dart"
       }
     }
   ],

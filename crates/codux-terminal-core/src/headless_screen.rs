@@ -185,7 +185,13 @@ pub struct TerminalScreenImage {
     pub format: TerminalImageFormat,
     pub pixel_width: u32,
     pub pixel_height: u32,
-    /// Pixel offset inside the anchor cell (kitty `x` / `y`).
+    /// Source rectangle inside the image, in pixels (kitty `x` / `y` / `w` /
+    /// `h`). The whole image for inline images without a crop.
+    pub source_x: u32,
+    pub source_y: u32,
+    pub source_width: u32,
+    pub source_height: u32,
+    /// Pixel offset inside the anchor cell (kitty `X` / `Y`).
     pub offset_x: u32,
     pub offset_y: u32,
     /// Paint order; negative paints below the text.
@@ -204,6 +210,10 @@ impl PartialEq for TerminalScreenImage {
             && self.format == other.format
             && self.pixel_width == other.pixel_width
             && self.pixel_height == other.pixel_height
+            && self.source_x == other.source_x
+            && self.source_y == other.source_y
+            && self.source_width == other.source_width
+            && self.source_height == other.source_height
             && self.offset_x == other.offset_x
             && self.offset_y == other.offset_y
             && self.z_index == other.z_index
@@ -2241,6 +2251,10 @@ impl TerminalScreenWorker {
                     format: TerminalImageFormat::Encoded,
                     pixel_width: image.pixel_width,
                     pixel_height: image.pixel_height,
+                    source_x: 0,
+                    source_y: 0,
+                    source_width: image.pixel_width,
+                    source_height: image.pixel_height,
                     offset_x: 0,
                     offset_y: 0,
                     z_index: 0,

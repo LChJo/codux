@@ -193,6 +193,10 @@ struct RenderImagePlacement {
     format: &'static str,
     pixel_width: u32,
     pixel_height: u32,
+    source_x: u32,
+    source_y: u32,
+    source_width: u32,
+    source_height: u32,
     offset_x: u32,
     offset_y: u32,
     z_index: i32,
@@ -222,6 +226,7 @@ fn image_fit_name(fit: crate::TerminalImageFit) -> &'static str {
     match fit {
         crate::TerminalImageFit::Contain => "contain",
         crate::TerminalImageFit::Pixel => "pixel",
+        crate::TerminalImageFit::Scale => "scale",
     }
 }
 
@@ -290,6 +295,10 @@ impl RemoteTerminalOutputRouter {
                 format: image_format_name(image.format),
                 pixel_width: image.pixel_width,
                 pixel_height: image.pixel_height,
+                source_x: image.source_x,
+                source_y: image.source_y,
+                source_width: image.source_width,
+                source_height: image.source_height,
                 offset_x: image.offset_x,
                 offset_y: image.offset_y,
                 z_index: image.z_index,

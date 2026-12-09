@@ -6,11 +6,13 @@
 //!
 //! Supported subset: direct (base64) transmission only, `a=t` / `a=T` /
 //! `a=p` / `a=d`, chunked transfers (`m=1`), `f=24` / `f=32` / `f=100`,
-//! placement keys `i` `I` `p` `z` `x` `y` `w` `h`. File, temporary-file and
-//! shared-memory media are never opened. Cropping (`c`/`r`), virtual and
-//! relative placements, animation frames and capability queries are dropped
-//! silently: the protocol is never answered, so a program that probes for
-//! support never sees a terminal that claims unimplemented capabilities.
+//! placement keys `i` `I` `p` `z` `x` `y` `w` `h` `X` `Y` `c` `r`. File,
+//! temporary-file and shared-memory media are never opened. `x`/`y`/`w`/`h`
+//! crop a source rectangle in pixels, `X`/`Y` offset inside the anchor cell
+//! and `c`/`r` size the placement in cells. Virtual (`U`) and relative
+//! (`P`/`Q`/`H`/`V`) placements, animation frames and capability queries are
+//! dropped silently: the protocol is never answered, so a program that probes
+//! for support never sees a terminal that claims unimplemented capabilities.
 
 use std::sync::Arc;
 
@@ -55,8 +57,11 @@ pub enum TerminalImageFit {
     #[default]
     Contain,
     /// Draw at native pixel size from the box origin, clipped to the box
-    /// (kitty placement: no reserved rows, no cursor movement).
+    /// (kitty placement without `c`/`r`: no reserved rows, no cursor movement).
     Pixel,
+    /// Stretch the source rectangle over the whole cell box (kitty placement
+    /// with `c` and/or `r`).
+    Scale,
 }
 
 /// Grid and cursor state a command needs when it completes.
@@ -90,11 +95,16 @@ struct KittyPlacement {
     col: usize,
     rows: usize,
     cols: usize,
+    source_x: u32,
+    source_y: u32,
+    source_width: u32,
+    source_height: u32,
     offset_x: u32,
     offset_y: u32,
     z_index: i32,
     alt_screen: bool,
     sequence: u64,
+    fit: TerminalImageFit,
 }
 
 struct KittyTransfer {
@@ -354,11 +364,11 @@ impl KittyGraphics {
     }
 
     fn place(&mut self, image_id: u64, keys: &[(String, String)], ctx: &KittyContext) {
-        // Cropping, virtual placements and relative placements change what
-        // would be drawn; showing the uncropped image would be misleading.
+        // Virtual and relative placements move the image somewhere the grid
+        // cannot express; showing it at the cursor instead would mislead.
         if keys
             .iter()
-            .any(|(key, _)| matches!(key.as_str(), "c" | "r" | "U" | "P" | "H" | "V"))
+            .any(|(key, _)| matches!(key.as_str(), "U" | "P" | "Q" | "H" | "V"))
         {
             return;
         }
@@ -372,15 +382,45 @@ impl KittyGraphics {
         if ctx.cursor_col >= ctx.cols {
             return;
         }
+        // `x`/`y`/`w`/`h` crop a source rectangle in pixels. An empty or
+        // out-of-bounds rectangle is not something to guess at.
+        let source_x = number(keys, "x").unwrap_or(0);
+        let source_y = number(keys, "y").unwrap_or(0);
+        if source_x >= image.pixel_width || source_y >= image.pixel_height {
+            return;
+        }
+        let source_width = number(keys, "w")
+            .unwrap_or(image.pixel_width)
+            .min(image.pixel_width - source_x);
+        let source_height = number(keys, "h")
+            .unwrap_or(image.pixel_height)
+            .min(image.pixel_height - source_y);
+        if source_width == 0 || source_height == 0 {
+            return;
+        }
         let cell_width = ctx.cell_width.max(1);
         let cell_height = ctx.cell_height.max(1);
-        let cols = match number(keys, "w") {
-            Some(cells) if cells > 0 => cells as usize,
-            _ => image.pixel_width.div_ceil(cell_width) as usize,
-        };
-        let rows = match number(keys, "h") {
-            Some(cells) if cells > 0 => cells as usize,
-            _ => image.pixel_height.div_ceil(cell_height) as usize,
+        // `c`/`r` size the placement in cells; with only one of them the other
+        // follows from the source rectangle's aspect ratio, like kitty.
+        let cell_cols = number(keys, "c").filter(|cells| *cells > 0);
+        let cell_rows = number(keys, "r").filter(|rows| *rows > 0);
+        let (cols, rows, fit) = match (cell_cols, cell_rows) {
+            (None, None) => (
+                source_width.div_ceil(cell_width) as usize,
+                source_height.div_ceil(cell_height) as usize,
+                TerminalImageFit::Pixel,
+            ),
+            (Some(cols), Some(rows)) => (cols as usize, rows as usize, TerminalImageFit::Scale),
+            (Some(cols), None) => (
+                cols as usize,
+                aspect_cells(source_width, source_height, cols, cell_width, cell_height, true),
+                TerminalImageFit::Scale,
+            ),
+            (None, Some(rows)) => (
+                aspect_cells(source_width, source_height, rows, cell_width, cell_height, false),
+                rows as usize,
+                TerminalImageFit::Scale,
+            ),
         };
         let sequence = self.next_sequence;
         self.next_sequence += 1;
@@ -391,13 +431,18 @@ impl KittyGraphics {
             col: ctx.cursor_col,
             rows: rows.clamp(1, MAX_ROWS),
             cols: cols.clamp(1, ctx.cols.max(1)),
-            offset_x: number(keys, "x").unwrap_or(0),
-            offset_y: number(keys, "y").unwrap_or(0),
+            source_x,
+            source_y,
+            source_width,
+            source_height,
+            offset_x: number(keys, "X").unwrap_or(0),
+            offset_y: number(keys, "Y").unwrap_or(0),
             z_index: value(keys, "z")
                 .and_then(|raw| raw.parse::<i32>().ok())
                 .unwrap_or(0),
             alt_screen: ctx.alt_screen,
             sequence,
+            fit,
         });
         self.enforce_budget();
     }
@@ -529,14 +574,49 @@ impl KittyGraphics {
                     format,
                     pixel_width,
                     pixel_height,
+                    source_x: placement.source_x,
+                    source_y: placement.source_y,
+                    source_width: placement.source_width,
+                    source_height: placement.source_height,
                     offset_x: placement.offset_x,
                     offset_y: placement.offset_y,
                     z_index: placement.z_index,
-                    fit: TerminalImageFit::Pixel,
+                    fit: placement.fit,
                 }
             })
             .collect()
     }
+}
+
+/// Cells the other axis needs so the source rectangle keeps its aspect ratio
+/// when only one of `c` / `r` is given. `horizontal` means the given cell count
+/// spans the width.
+fn aspect_cells(
+    source_width: u32,
+    source_height: u32,
+    cells: u32,
+    cell_width: u32,
+    cell_height: u32,
+    horizontal: bool,
+) -> usize {
+    let (source_across, source_along, cell_across, cell_along) = if horizontal {
+        (
+            u64::from(source_width),
+            u64::from(source_height),
+            u64::from(cell_width),
+            u64::from(cell_height),
+        )
+    } else {
+        (
+            u64::from(source_height),
+            u64::from(source_width),
+            u64::from(cell_height),
+            u64::from(cell_width),
+        )
+    };
+    // Pixels the other axis covers at the scale that fits `cells` across.
+    let pixels = source_along * u64::from(cells) * cell_across;
+    (pixels.div_ceil(source_across * cell_along)).max(1) as usize
 }
 
 fn parse_control(control: &[u8]) -> Vec<(String, String)> {
@@ -676,14 +756,103 @@ mod tests {
         for sequence in [
             format!("\x1b_Ga=T,t=f,i=1;{PNG}\x1b\\"),
             format!("\x1b_Ga=T,t=s,i=1;{PNG}\x1b\\"),
-            format!("\x1b_Ga=T,f=100,c=2,r=2,i=1;{PNG}\x1b\\"),
             format!("\x1b_Ga=T,f=100,U=1,i=1;{PNG}\x1b\\"),
+            format!("\x1b_Ga=T,f=100,P=1,Q=1,i=1;{PNG}\x1b\\"),
+            format!("\x1b_Ga=T,f=100,H=1,V=1,i=1;{PNG}\x1b\\"),
             format!("\x1b_Ga=q,i=1;{PNG}\x1b\\"),
             format!("\x1b_Ga=T,f=99,i=1;{PNG}\x1b\\"),
+            // An empty source rectangle has nothing to draw.
+            format!("\x1b_Ga=T,f=100,x=4,i=1;{PNG}\x1b\\"),
+            format!("\x1b_Ga=T,f=100,w=0,i=1;{PNG}\x1b\\"),
         ] {
             feed(&mut kitty, sequence.as_bytes(), &ctx);
         }
         assert!(kitty.viewport(10, 6, 0, false).is_empty());
+    }
+
+    #[test]
+    fn cell_sized_placement_scales_the_source_rectangle() {
+        let mut kitty = KittyGraphics::new();
+        let ctx = context();
+        // The sequence pi-tui emits: display size in cells, no cursor move.
+        feed(
+            &mut kitty,
+            format!("\x1b_Ga=T,f=100,q=2,C=1,c=4,r=2,i=1;{PNG}\x1b\\").as_bytes(),
+            &ctx,
+        );
+        let visible = kitty.viewport(10, 6, 0, false);
+        assert_eq!(visible.len(), 1);
+        let image = &visible[0];
+        assert_eq!((image.cols, image.rows), (4, 2));
+        assert_eq!(image.fit, TerminalImageFit::Scale);
+        assert_eq!(
+            (image.source_x, image.source_y, image.source_width, image.source_height),
+            (0, 0, 1, 1),
+            "an undeclared source rectangle is the whole image"
+        );
+    }
+
+    #[test]
+    fn source_rectangle_crops_in_pixels_and_one_axis_keeps_the_aspect_ratio() {
+        let mut kitty = KittyGraphics::new();
+        let ctx = context();
+        let payload = general_purpose::STANDARD.encode([7u8; 8 * 4 * 4]);
+        // 8x4 RGBA cropped to its right half, displayed four cells wide.
+        feed(
+            &mut kitty,
+            format!("\x1b_Ga=T,f=32,s=8,v=4,x=4,w=4,h=4,c=4,i=1;{payload}\x1b\\").as_bytes(),
+            &ctx,
+        );
+        let visible = kitty.viewport(10, 6, 0, false);
+        assert_eq!(visible.len(), 1);
+        let image = &visible[0];
+        assert_eq!(
+            (image.source_x, image.source_y, image.source_width, image.source_height),
+            (4, 0, 4, 4)
+        );
+        // 4 cells wide at 10px per cell scales the 4x4 crop to 40x40px, which
+        // is two 20px rows.
+        assert_eq!((image.cols, image.rows), (4, 2));
+        assert_eq!(image.fit, TerminalImageFit::Scale);
+
+        // Only rows: the width follows from the crop's aspect ratio.
+        let mut tall = KittyGraphics::new();
+        feed(
+            &mut tall,
+            format!("\x1b_Ga=T,f=32,s=8,v=4,r=2,i=2;{payload}\x1b\\").as_bytes(),
+            &ctx,
+        );
+        let visible = tall.viewport(10, 6, 0, false);
+        assert_eq!(visible.len(), 1);
+        // 2 rows (40px) for a 4px-high source is a 10x scale: 8px wide becomes
+        // 80px, which is eight 10px columns.
+        assert_eq!((visible[0].cols, visible[0].rows), (8, 2));
+
+        // No cell size at all keeps the native pixel mapping.
+        let mut native = KittyGraphics::new();
+        feed(
+            &mut native,
+            format!("\x1b_Ga=T,f=32,s=8,v=4,w=4,h=4,i=3;{payload}\x1b\\").as_bytes(),
+            &ctx,
+        );
+        let visible = native.viewport(10, 6, 0, false);
+        assert_eq!(visible.len(), 1);
+        assert_eq!((visible[0].cols, visible[0].rows), (1, 1));
+        assert_eq!(visible[0].fit, TerminalImageFit::Pixel);
+    }
+
+    #[test]
+    fn cell_offsets_use_upper_case_keys() {
+        let mut kitty = KittyGraphics::new();
+        let ctx = context();
+        feed(
+            &mut kitty,
+            format!("\x1b_Ga=T,f=100,X=3,Y=5,c=2,r=1,i=1;{PNG}\x1b\\").as_bytes(),
+            &ctx,
+        );
+        let visible = kitty.viewport(10, 6, 0, false);
+        assert_eq!(visible.len(), 1);
+        assert_eq!((visible[0].offset_x, visible[0].offset_y), (3, 5));
     }
 
     #[test]

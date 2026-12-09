@@ -355,6 +355,11 @@ pub fn terminal_environment(
     values.insert("DMUX_ORIGINAL_PATH".to_string(), path);
     values.insert("TERM".to_string(), "xterm-256color".to_string());
     values.insert("COLORTERM".to_string(), "truecolor".to_string());
+    // Both VT backends render Kitty graphics through the shared interception
+    // layer, so tools that decide image support from the environment can see
+    // it. TERM_PROGRAM keeps naming the real engine; this only advertises the
+    // graphics protocol the terminal actually implements.
+    values.insert("KITTY_WINDOW_ID".to_string(), "1".to_string());
     values.insert("CODEX_COLOR".to_string(), "1".to_string());
     values.insert("CODUX_GPUI".to_string(), "1".to_string());
     // Default Claude Code to its classic renderer (conversation stays in the
@@ -460,13 +465,20 @@ pub(super) fn apply_terminal_backend_environment(
     };
     // Windows environment names are case-insensitive. Drop inherited program
     // versions too, since they might describe the outer terminal application.
+    // An inherited KITTY_WINDOW_ID describes that outer window, not this one.
     values.retain(|key, _| {
-        !["TERM_PROGRAM", "TERM_PROGRAM_VERSION", "CODUX_VT_BACKEND"]
-            .iter()
-            .any(|reserved| key.eq_ignore_ascii_case(reserved))
+        ![
+            "TERM_PROGRAM",
+            "TERM_PROGRAM_VERSION",
+            "CODUX_VT_BACKEND",
+            "KITTY_WINDOW_ID",
+        ]
+        .iter()
+        .any(|reserved| key.eq_ignore_ascii_case(reserved))
     });
     values.insert("TERM_PROGRAM".into(), name.into());
     values.insert("CODUX_VT_BACKEND".into(), name.into());
+    values.insert("KITTY_WINDOW_ID".into(), "1".into());
 }
 
 fn prepare_blackboard_context(values: &mut HashMap<String, String>) {

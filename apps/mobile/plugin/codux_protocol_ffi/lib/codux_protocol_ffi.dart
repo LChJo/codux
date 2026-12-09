@@ -1024,6 +1024,10 @@ class TerminalScreenImagePlacement {
     this.format = 'encoded',
     this.pixelWidth = 0,
     this.pixelHeight = 0,
+    this.sourceX = 0,
+    this.sourceY = 0,
+    this.sourceWidth = 0,
+    this.sourceHeight = 0,
     this.offsetX = 0,
     this.offsetY = 0,
     this.zIndex = 0,
@@ -1040,13 +1044,23 @@ class TerminalScreenImagePlacement {
   final String format;
   final int pixelWidth;
   final int pixelHeight;
+
+  /// Source rectangle inside the image, in pixels (kitty `x`/`y`/`w`/`h`).
+  /// A zero width or height means the whole image.
+  final int sourceX;
+  final int sourceY;
+  final int sourceWidth;
+  final int sourceHeight;
+
+  /// Pixel offset inside the anchor cell (kitty `X`/`Y`).
   final int offsetX;
   final int offsetY;
 
   /// Paint order; negative paints below the text.
   final int zIndex;
 
-  /// `contain` (reserved cell box) or `pixel` (kitty overlay).
+  /// `contain` (reserved cell box), `pixel` (kitty overlay at native size) or
+  /// `scale` (kitty overlay stretched over the cell box).
   final String fit;
 
   factory TerminalScreenImagePlacement.fromJson(Map<String, dynamic> json) {
@@ -1059,6 +1073,10 @@ class TerminalScreenImagePlacement {
       format: '${json['format'] ?? 'encoded'}',
       pixelWidth: _jsonInt(json['pixelWidth']),
       pixelHeight: _jsonInt(json['pixelHeight']),
+      sourceX: _jsonInt(json['sourceX']),
+      sourceY: _jsonInt(json['sourceY']),
+      sourceWidth: _jsonInt(json['sourceWidth']),
+      sourceHeight: _jsonInt(json['sourceHeight']),
       offsetX: _jsonInt(json['offsetX']),
       offsetY: _jsonInt(json['offsetY']),
       zIndex: _jsonInt(json['zIndex']),

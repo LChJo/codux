@@ -226,27 +226,42 @@ impl TerminalImagePaint {
                     size: fitted,
                 }
             }
-            TerminalImageFit::Pixel => {
-                // Kitty placements draw at their own pixel size, mapped through
-                // the nominal cell the engine used for the span, and are clipped
-                // to the placement's cell box.
+            TerminalImageFit::Pixel | TerminalImageFit::Scale => {
+                // Kitty placements are overlays: no rows are reserved, so the
+                // image is clipped to its cell box. `Pixel` maps image pixels
+                // through the nominal cell the engine sized the span with;
+                // `Scale` stretches the source rectangle over the whole box.
+                // `paint_image` has no source rectangle, so the whole image is
+                // scaled and shifted, and the box mask does the cropping.
                 let cell_w: f32 = renderer.cell_width.into();
                 let cell_h: f32 = renderer.cell_height.into();
                 let unit_x = cell_w / TERMINAL_CELL_WIDTH_PX as f32;
                 let unit_y = cell_h / TERMINAL_CELL_HEIGHT_PX as f32;
-                let offset_x = unit_x * self.image.offset_x as f32;
-                let offset_y = unit_y * self.image.offset_y as f32;
-                let width = (unit_x * px_width).min((cell_w * self.cols as f32 - offset_x).max(1.0));
-                let height =
-                    (unit_y * px_height).min((cell_h * self.rows as f32 - offset_y).max(1.0));
+                let source_x = (self.image.source_x as f32).min(px_width - 1.0).max(0.0);
+                let source_y = (self.image.source_y as f32).min(px_height - 1.0).max(0.0);
+                let source_width = (self.image.source_width as f32)
+                    .min(px_width - source_x)
+                    .max(1.0);
+                let source_height = (self.image.source_height as f32)
+                    .min(px_height - source_y)
+                    .max(1.0);
+                let (scale_x, scale_y) = if self.image.fit == TerminalImageFit::Scale {
+                    (
+                        f32::from(box_size.width) / source_width,
+                        f32::from(box_size.height) / source_height,
+                    )
+                } else {
+                    (unit_x, unit_y)
+                };
                 let bounds = Bounds {
                     origin: Point {
-                        x: box_origin.x + px(offset_x),
-                        y: box_origin.y + px(offset_y),
+                        x: box_origin.x + px(unit_x * self.image.offset_x as f32 - source_x * scale_x),
+                        y: box_origin.y
+                            + px(unit_y * self.image.offset_y as f32 - source_y * scale_y),
                     },
                     size: Size {
-                        width: px(width),
-                        height: px(height),
+                        width: px(px_width * scale_x),
+                        height: px(px_height * scale_y),
                     },
                 };
                 window.with_content_mask(

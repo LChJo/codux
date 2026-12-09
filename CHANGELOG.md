@@ -9,6 +9,11 @@ All notable changes to this project will be documented in this file.
 - Terminal panes are now named by position ("左1", "右1", "左2", "右2"; "上1"/"下1" for a single column) until a program running in the pane sets its own OSC title, at which point that title becomes the pane name. The "T04 · " ordinal prefix is gone from pane headers, the terminal list, the send-to-terminal menu, trigger rows and blackboard terminal labels; the ordinal is kept only for ordering.
 - Blackboard terminal bindings record the live pane name, so entries and summaries are filed under the same title the pane shows.
 
+### Fixed
+
+- Terminal inline images now actually appear for tools that speak the Kitty graphics protocol. Placements that size themselves in cells (`c`/`r`, which pi and most tools always send) were silently dropped; they now scale the image into the requested cell box, `x`/`y`/`w`/`h` crop a source rectangle in pixels as the protocol specifies, and `X`/`Y` offset inside the anchor cell. Desktop and mobile both draw the cropped, scaled result.
+- New terminal processes advertise Kitty graphics support through `KITTY_WINDOW_ID`, so tools that decide image support from the environment stop concluding that Codux cannot show images. `TERM_PROGRAM` and `CODUX_VT_BACKEND` still name the real VT engine.
+
 ## [2.1.7] - 2026-12-08
 
 ### Added

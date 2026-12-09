@@ -127,6 +127,7 @@ fn terminal_backend_environment_fixture() {
         "TERM_PROGRAM",
         "CODUX_VT_BACKEND",
         "TERM_PROGRAM_VERSION",
+        "KITTY_WINDOW_ID",
     ];
     let values = vars.map(|key| std::env::var(key).unwrap_or_default());
     writeln!(std::io::stdout(), "BACKEND_ENV={}|END", values.join("|")).unwrap();
@@ -165,7 +166,7 @@ fn terminal_process_declares_actual_backend_environment() {
         {
             config.shell = Some("/bin/sh".into());
             config.command = Some(
-                "printf 'BACKEND_ENV=%s|%s|%s|%s|%s|%s|END\\n' \"$TERM\" \"$COLORTERM\" \"$CODUX_GPUI\" \"$TERM_PROGRAM\" \"$CODUX_VT_BACKEND\" \"${TERM_PROGRAM_VERSION:-}\"; sleep 30".into(),
+                "printf 'BACKEND_ENV=%s|%s|%s|%s|%s|%s|%s|END\\n' \"$TERM\" \"$COLORTERM\" \"$CODUX_GPUI\" \"$TERM_PROGRAM\" \"$CODUX_VT_BACKEND\" \"${TERM_PROGRAM_VERSION:-}\" \"$KITTY_WINDOW_ID\"; sleep 30".into(),
             );
         }
         let (session, output) = manager
@@ -176,7 +177,9 @@ fn terminal_process_declares_actual_backend_environment() {
             VtBackendKind::Alacritty => "alacritty",
             VtBackendKind::Ghostty => "ghostty",
         };
-        let expected = format!("BACKEND_ENV=xterm-256color|truecolor|1|{name}|{name}||END");
+        // The child sees the real engine name and the Kitty graphics
+        // advertisement, and no stale program version.
+        let expected = format!("BACKEND_ENV=xterm-256color|truecolor|1|{name}|{name}||1|END");
         let text = recv_until_contains(&output, &expected, Duration::from_secs(8));
         manager.kill_and_wait(session.id(), Duration::from_secs(3)).unwrap();
         assert!(
