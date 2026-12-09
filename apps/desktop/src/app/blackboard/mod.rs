@@ -31,6 +31,8 @@ pub(in crate::app) struct BlackboardWorkspace {
     image_paths: HashMap<(String, String), String>,
     image_loading: HashSet<(String, String)>,
     image_errors: HashSet<(String, String)>,
+    /// Last title pushed to each terminal's blackboard binding.
+    synced_terminal_titles: HashMap<String, String>,
     pub web: web::BlackboardWeb,
 }
 impl Default for BlackboardWorkspace {
@@ -57,6 +59,7 @@ impl Default for BlackboardWorkspace {
             image_paths: HashMap::new(),
             image_loading: HashSet::new(),
             image_errors: HashSet::new(),
+            synced_terminal_titles: HashMap::new(),
             web: web::BlackboardWeb::default(),
         }
     }
@@ -414,20 +417,72 @@ impl CoduxApp {
     fn board_terminal_label(&self, id: &str) -> String {
         self.board_snapshot()
             .and_then(|s| s.terminals.iter().find(|t| t.terminal_id == id))
-            .map(|binding| self.terminal_numbered_label(id, &binding.title))
+            .map(|binding| self.terminal_label(id, &binding.title))
             .unwrap_or_else(|| id.to_string())
     }
-    pub(in crate::app) fn terminal_numbered_label(&self, id: &str, title: &str) -> String {
-        let title = self.terminal_current_title(id, title);
-        let binding = self
-            .blackboard
-            .snapshots
-            .values()
-            .flat_map(|s| &s.terminals)
-            .find(|t| t.terminal_id == id);
-        binding
-            .map(|b| format!("T{:02} · {}", b.ordinal, title))
-            .unwrap_or(title)
+    /// Display label for a terminal: its live title when the pane is known,
+    /// otherwise the recorded title. The T-number ordinal is no longer part of
+    /// the label; the binding keeps it for ordering only.
+    pub(in crate::app) fn terminal_label(&self, id: &str, title: &str) -> String {
+        self.terminal_current_title(id, title)
+    }
+    /// Record the live title of every pane on its blackboard binding so entries,
+    /// summaries and the send-to-terminal menu are filed under the same name the
+    /// pane shows. Only changed titles of terminals the blackboard already knows
+    /// are pushed; a pane without a binding yet is retried on the next pass.
+    pub(in crate::app) fn sync_terminal_binding_titles(&mut self, cx: &mut Context<Self>) {
+        let known = self
+            .board_snapshot()
+            .map(|snapshot| {
+                snapshot
+                    .terminals
+                    .iter()
+                    .map(|terminal| terminal.terminal_id.clone())
+                    .collect::<HashSet<_>>()
+            })
+            .unwrap_or_default();
+        if known.is_empty() {
+            return;
+        }
+        let titles = self
+            .main_terminal()
+            .map(|tab| {
+                tab.panes
+                    .iter()
+                    .filter_map(|slot| slot.terminal_id.clone())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default()
+            .into_iter()
+            .chain(
+                self.collapsed_terminal_panes
+                    .iter()
+                    .filter_map(|slot| slot.terminal_id.clone()),
+            )
+            .filter(|id| known.contains(id))
+            .filter_map(|id| {
+                let title = self.terminal_current_title(&id, "");
+                (!title.trim().is_empty()).then_some((id, title))
+            })
+            .collect::<Vec<_>>();
+        for (id, title) in titles {
+            if self.blackboard.synced_terminal_titles.get(&id) == Some(&title) {
+                continue;
+            }
+            self.blackboard
+                .synced_terminal_titles
+                .insert(id.clone(), title.clone());
+            self.blackboard_mutate("terminal.title", json!({"terminalId": id, "title": title}), cx);
+        }
+    }
+    /// Position names ("左1"/"右1") of the main terminal panes, in pane order.
+    pub(in crate::app) fn terminal_position_labels(&self) -> Vec<Option<String>> {
+        let pane_count = self.main_terminal().map_or(0, |tab| tab.panes.len());
+        super::terminal_state::terminal_pane_position_labels(
+            self.state.terminal_layout.split_tree.as_ref(),
+            pane_count,
+            &self.state.settings.language,
+        )
     }
     pub(in crate::app) fn terminal_current_title(&self, id: &str, fallback: &str) -> String {
         if let Some(definition) = self
@@ -438,13 +493,15 @@ impl CoduxApp {
         {
             return definition.title.clone();
         }
-        let slot = self
-            .main_terminal()
-            .and_then(|tab| {
-                tab.panes
-                    .iter()
-                    .find(|slot| slot.terminal_id.as_deref() == Some(id))
-            })
+        let main_slot = self.main_terminal().and_then(|tab| {
+            tab.panes
+                .iter()
+                .enumerate()
+                .find(|(_, slot)| slot.terminal_id.as_deref() == Some(id))
+        });
+        let position_labels = self.terminal_position_labels();
+        let slot = main_slot
+            .map(|(_, slot)| slot)
             .or_else(|| {
                 self.collapsed_terminal_panes
                     .iter()
@@ -453,10 +510,14 @@ impl CoduxApp {
         if let Some(slot) = slot {
             let ai_titles =
                 terminal_ai_titles_by_terminal_id(&self.state.ai_runtime_state.sessions);
+            let position_label = main_slot
+                .and_then(|(index, _)| position_labels.get(index))
+                .and_then(Option::as_deref);
             return terminal_pane_display_title(
                 slot,
                 &ai_titles,
                 self.terminal_osc_titles.get(id).map(String::as_str),
+                position_label,
                 &self.state.settings.language,
             )
             .0;

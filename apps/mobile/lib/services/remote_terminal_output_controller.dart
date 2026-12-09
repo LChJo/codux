@@ -85,6 +85,10 @@ class RemoteTerminalOutputController {
   /// the renderer can skip re-decoding a snapshot that has not mutated.
   int renderGeneration(String sessionId) => _router.renderGeneration(sessionId);
 
+  /// Ask the host router to re-send every image blob for [sessionId]; used
+  /// when the viewer dropped its decoded image cache.
+  void requestImages(String sessionId) => _router.requestImages(sessionId);
+
   void resizeScreen(String sessionId, {required int cols, required int rows}) =>
       _router.resizeScreen(sessionId, cols: cols, rows: rows);
 

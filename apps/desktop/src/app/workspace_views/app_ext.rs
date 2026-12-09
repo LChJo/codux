@@ -263,9 +263,12 @@ impl CoduxApp {
                             .as_deref()
                             .is_some_and(|id| self.terminal_search_open.contains(id));
                         TerminalPaneViewSnapshot {
+                            // The pane header shows the terminal's own title: the TUI
+                            // OSC title once a program sets one, otherwise the pane's
+                            // position name ("左1"/"右1").
                             title: terminal_id
                                 .as_deref()
-                                .map(|id| self.terminal_numbered_label(id, &slot.title))
+                                .map(|id| self.terminal_label(id, &slot.title))
                                 .unwrap_or_else(|| slot.title.clone()),
                             active: terminal_id.as_deref()
                                 == Some(self.state.terminal_layout.active_terminal_id.as_str()),

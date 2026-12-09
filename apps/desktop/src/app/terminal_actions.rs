@@ -632,6 +632,12 @@ impl CoduxApp {
         }
 
         let pane_count = self.terminals[tab_index].panes.len();
+        // Resolve the label while the pane is still in the layout: the float
+        // window keeps it as a static title.
+        let float_label = self.terminal_label(
+            &terminal_id,
+            &self.terminals[tab_index].panes[pane_index].title,
+        );
         let top_ratios = terminal_top_ratios_for_panes(
             self.state.terminal_layout.top_ratios.clone(),
             pane_count,
@@ -654,7 +660,7 @@ impl CoduxApp {
         let tab_view_id = self.terminals[tab_index].id;
         let mut slot = self.terminals[tab_index].panes.remove(pane_index);
         slot.terminal_id = Some(terminal_id);
-        let title = slot.title.clone();
+        let title = float_label;
         if slot.pane.is_none() {
             let pty_config = self.terminal_pty_config_for_slot(&slot);
             match TerminalPane::spawn_with_pty_config(

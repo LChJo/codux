@@ -442,6 +442,9 @@ impl CoduxApp {
             None => self.terminal_osc_titles.remove(terminal_id).is_some(),
         };
         if changed {
+            // A program just set (or cleared) its title: record the new name on
+            // the pane's blackboard binding and refresh the terminal rows.
+            self.sync_terminal_binding_titles(cx);
             self.invalidate_task_column(cx);
         }
     }

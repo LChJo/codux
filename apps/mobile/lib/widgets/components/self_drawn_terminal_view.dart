@@ -13,6 +13,7 @@ import '../../services/terminal_editing_controller.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/terminal_theme.dart';
 import 'terminal_builtin_glyphs.dart';
+import 'terminal_image_store.dart';
 
 /// Fallback for glyphs the primary font lacks. The bundled monochrome
 /// `TerminalSymbols` (a Noto Sans Symbols 2 subset) comes first so terminal
@@ -105,6 +106,9 @@ class _SelfDrawnTerminalViewState extends State<SelfDrawnTerminalView>
   final FocusNode _focusNode = FocusNode();
 
   TerminalScreenSnapshot? _snapshot;
+  // Decoded images for the placements in `_snapshot`; bytes arrive once per
+  // image and decode asynchronously.
+  final TerminalImageStore _images = TerminalImageStore();
   int _appliedGen = -1;
   double _cellWidth = 0;
   double _cellHeight = 0;
@@ -216,6 +220,7 @@ class _SelfDrawnTerminalViewState extends State<SelfDrawnTerminalView>
           snapshot = widget.controller.screenSnapshot(sessionId);
         }
         _snapshot = snapshot;
+        _adoptImages(snapshot, sessionId);
         _appliedGen = widget.controller.renderGeneration(sessionId);
         // Sync the host PTY to this session's viewport after the frame (so a
         // repaint/TUI app paints at the mobile row count, not the host's old
@@ -269,6 +274,7 @@ class _SelfDrawnTerminalViewState extends State<SelfDrawnTerminalView>
     _fling.dispose();
     _autoScrollTimer?.cancel();
     _blinkTimer?.cancel();
+    _images.dispose();
     super.dispose();
   }
 
@@ -365,6 +371,19 @@ class _SelfDrawnTerminalViewState extends State<SelfDrawnTerminalView>
 
   // ---- snapshot / grid -----------------------------------------------------
 
+  /// Feed the snapshot's image blobs to the decoder and, once per missing
+  /// image, ask the host router to send the bytes again.
+  void _adoptImages(TerminalScreenSnapshot? snapshot, String? sessionId) {
+    _images.ingest(snapshot);
+    if (sessionId == null) return;
+    if (_images.takeResendRequests().isEmpty) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || widget.sessionId != sessionId) return;
+      widget.controller.requestImages(sessionId);
+      _refresh(force: true);
+    });
+  }
+
   void _refresh({bool force = false}) {
     final sessionId = widget.sessionId;
     if (sessionId == null) {
@@ -375,6 +394,7 @@ class _SelfDrawnTerminalViewState extends State<SelfDrawnTerminalView>
     if (!force && gen == _appliedGen) return;
     final snapshot = widget.controller.screenSnapshot(sessionId);
     _appliedGen = gen;
+    _adoptImages(snapshot, sessionId);
     final previousText = _selectedText();
     final hadSelection = _selAnchor != null;
     if (mounted) {
@@ -1050,6 +1070,7 @@ class _SelfDrawnTerminalViewState extends State<SelfDrawnTerminalView>
                       fontSize: widget.fontSize,
                       fontFamily: _fontFamily,
                       glyphCache: _glyphCache,
+                      imageStore: _images,
                       selectionStart: selStart,
                       selectionEnd: selEnd,
                       focused: _focusNode.hasFocus,
@@ -1078,12 +1099,13 @@ class _TerminalGridPainter extends CustomPainter {
     required this.fontSize,
     required this.fontFamily,
     required this.glyphCache,
+    this.imageStore,
     this.selectionStart,
     this.selectionEnd,
     this.focused = true,
     this.cursorBlinkOn = true,
     this.bottomShift = 0,
-  });
+  }) : super(repaint: imageStore?.revision);
 
   final TerminalScreenSnapshot? snapshot;
   final double cellWidth;
@@ -1092,6 +1114,7 @@ class _TerminalGridPainter extends CustomPainter {
   final double fontSize;
   final String fontFamily;
   final Map<String, ui.Paragraph> glyphCache;
+  final TerminalImageStore? imageStore;
   final ({int row, int col})? selectionStart;
   final ({int row, int col})? selectionEnd;
   final bool focused;
@@ -1142,6 +1165,8 @@ class _TerminalGridPainter extends CustomPainter {
       }
     }
 
+    _paintImages(canvas, snapshot, belowText: true);
+
     for (final entry in rows.entries) {
       entry.value.sort((left, right) => left.col.compareTo(right.col));
       _paintBuiltinGraphics(canvas, entry.value);
@@ -1177,9 +1202,96 @@ class _TerminalGridPainter extends CustomPainter {
       }
     }
 
+    _paintImages(canvas, snapshot, belowText: false);
     _paintSelection(canvas, snapshot);
     _paintCursor(canvas, snapshot);
     canvas.restore();
+  }
+
+  /// Nominal cell size the shared engine uses to turn image pixels into a cell
+  /// span; must match `TERMINAL_CELL_WIDTH_PX` / `TERMINAL_CELL_HEIGHT_PX` in
+  /// `codux-terminal-core`.
+  static const double _nominalCellWidth = 10;
+  static const double _nominalCellHeight = 20;
+
+  void _paintImages(
+    Canvas canvas,
+    TerminalScreenSnapshot snapshot, {
+    required bool belowText,
+  }) {
+    final store = imageStore;
+    if (store == null || snapshot.images.isEmpty) return;
+    final ordered = <(int, TerminalScreenImagePlacement)>[
+      for (var index = 0; index < snapshot.images.length; index++)
+        (index, snapshot.images[index]),
+    ]..sort((left, right) {
+        final byZ = left.$2.zIndex.compareTo(right.$2.zIndex);
+        return byZ != 0 ? byZ : left.$1.compareTo(right.$1);
+      });
+
+    for (final (_, image) in ordered) {
+      if (belowText ? image.zIndex >= 0 : image.zIndex < 0) continue;
+      final box = Rect.fromLTWH(
+        image.col * cellWidth,
+        image.row * cellHeight,
+        image.cols * cellWidth,
+        image.rows * cellHeight,
+      );
+      final decoded = store.imageFor(image.id);
+      if (decoded == null) {
+        // Bytes not delivered, still decoding, or undecodable: a placeholder
+        // keeps the layout honest without failing the frame.
+        canvas.drawRect(box, Paint()..color = const Color(0x22FFFFFF));
+        canvas.drawRect(
+          box.deflate(0.5),
+          Paint()
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 1
+            ..color = const Color(0x55FFFFFF),
+        );
+        continue;
+      }
+      final source = Rect.fromLTWH(
+        0,
+        0,
+        decoded.width.toDouble(),
+        decoded.height.toDouble(),
+      );
+      final Rect destination;
+      if (image.fit == 'pixel') {
+        final unitX = cellWidth / _nominalCellWidth;
+        final unitY = cellHeight / _nominalCellHeight;
+        destination = Rect.fromLTWH(
+          box.left + image.offsetX * unitX,
+          box.top + image.offsetY * unitY,
+          decoded.width * unitX,
+          decoded.height * unitY,
+        );
+      } else {
+        final scale = [
+          box.width / decoded.width,
+          box.height / decoded.height,
+          1.0,
+        ].reduce((left, right) => left < right ? left : right);
+        final width = decoded.width * scale;
+        final height = decoded.height * scale;
+        destination = Rect.fromLTWH(
+          box.left + (box.width - width) / 2,
+          box.top + (box.height - height) / 2,
+          width,
+          height,
+        );
+      }
+      canvas.save();
+      canvas.clipRect(box);
+      canvas.drawImageRect(
+        decoded,
+        source,
+        destination,
+        Paint()..filterQuality = FilterQuality.medium,
+      );
+      canvas.restore();
+    }
   }
 
   void _paintBuiltinGraphics(Canvas canvas, List<TerminalScreenCell> cells) {

@@ -889,7 +889,7 @@ impl CoduxApp {
                 .map(|t| {
                     (
                         t.terminal_id.clone(),
-                        state.terminal_numbered_label(&t.terminal_id, &t.title),
+                        state.terminal_label(&t.terminal_id, &t.title),
                     )
                 })
                 .collect::<Vec<_>>();

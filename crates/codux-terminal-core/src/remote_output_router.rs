@@ -13,6 +13,7 @@
 //! so there is no token indirection.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Mutex;
 
 use base64::{Engine as _, engine::general_purpose};
 use serde_json::{Value, json};
@@ -169,6 +170,71 @@ pub struct RemoteTerminalOutputRouter {
     /// re-decodes after a real mutation.
     render_gen: HashMap<String, u64>,
     next_render_gen: u64,
+    /// Per-session image id -> content fingerprint already handed to the local
+    /// viewer. Image bytes travel once; placements travel with every snapshot.
+    delivered_images: Mutex<HashMap<String, HashMap<u64, u64>>>,
+}
+
+/// Largest decoded image the remote viewer receives; anything bigger is drawn
+/// as a placeholder so one preview cannot stall the snapshot.
+const REMOTE_IMAGE_MAX_BYTES: usize = 4 * 1024 * 1024;
+/// Encoded image bytes handed over in a single snapshot.
+const REMOTE_IMAGE_BATCH_MAX_BYTES: usize = 8 * 1024 * 1024;
+
+/// Placement geometry for the local viewer; bytes travel separately.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RenderImagePlacement {
+    id: u64,
+    row: i32,
+    col: usize,
+    rows: usize,
+    cols: usize,
+    format: &'static str,
+    pixel_width: u32,
+    pixel_height: u32,
+    offset_x: u32,
+    offset_y: u32,
+    z_index: i32,
+    fit: &'static str,
+}
+
+/// Image bytes the viewer does not hold yet.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RenderImageBlob {
+    id: u64,
+    format: &'static str,
+    pixel_width: u32,
+    pixel_height: u32,
+    data: String,
+}
+
+fn image_format_name(format: crate::TerminalImageFormat) -> &'static str {
+    match format {
+        crate::TerminalImageFormat::Encoded => "encoded",
+        crate::TerminalImageFormat::Rgba => "rgba",
+        crate::TerminalImageFormat::Rgb => "rgb",
+    }
+}
+
+fn image_fit_name(fit: crate::TerminalImageFit) -> &'static str {
+    match fit {
+        crate::TerminalImageFit::Contain => "contain",
+        crate::TerminalImageFit::Pixel => "pixel",
+    }
+}
+
+/// Cheap content identity: image ids restart when a screen is cleared, so an
+/// id alone cannot decide whether the viewer already holds these bytes.
+fn image_fingerprint(image: &crate::TerminalScreenImage) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    image.data.len().hash(&mut hasher);
+    image.pixel_width.hash(&mut hasher);
+    image.pixel_height.hash(&mut hasher);
+    image.data.iter().take(64).copied().collect::<Vec<u8>>().hash(&mut hasher);
+    hasher.finish()
 }
 
 impl RemoteTerminalOutputRouter {
@@ -184,7 +250,77 @@ impl RemoteTerminalOutputRouter {
             gap_sessions: HashSet::new(),
             render_gen: HashMap::new(),
             next_render_gen: 0,
+            delivered_images: Mutex::new(HashMap::new()),
         }
+    }
+
+    fn forget_images(&self, session_id: &str) {
+        if let Ok(mut delivered) = self.delivered_images.lock() {
+            delivered.remove(session_id);
+        }
+    }
+
+    /// Ask the router to send every image blob for a session again; used by a
+    /// viewer that dropped its decoded cache.
+    pub fn request_images(&self, session_id: &str) {
+        self.forget_images(session_id);
+    }
+
+    /// Placements for the local viewer plus the bytes it does not hold yet.
+    fn remote_images(
+        &self,
+        session_id: &str,
+        images: &[crate::TerminalScreenImage],
+    ) -> (Vec<RenderImagePlacement>, Vec<RenderImageBlob>) {
+        let mut delivered = self
+            .delivered_images
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let sent = delivered.entry(session_id.to_string()).or_default();
+        let mut budget = REMOTE_IMAGE_BATCH_MAX_BYTES;
+        let mut placements = Vec::with_capacity(images.len());
+        let mut blobs = Vec::new();
+        for image in images {
+            placements.push(RenderImagePlacement {
+                id: image.id,
+                row: image.row,
+                col: image.col,
+                rows: image.rows,
+                cols: image.cols,
+                format: image_format_name(image.format),
+                pixel_width: image.pixel_width,
+                pixel_height: image.pixel_height,
+                offset_x: image.offset_x,
+                offset_y: image.offset_y,
+                z_index: image.z_index,
+                fit: image_fit_name(image.fit),
+            });
+            if image.data.len() > REMOTE_IMAGE_MAX_BYTES {
+                continue;
+            }
+            let fingerprint = image_fingerprint(image);
+            if sent.get(&image.id) == Some(&fingerprint) {
+                continue;
+            }
+            let encoded = general_purpose::STANDARD.encode(image.data.as_slice());
+            if encoded.len() > budget {
+                continue;
+            }
+            budget -= encoded.len();
+            sent.insert(image.id, fingerprint);
+            blobs.push(RenderImageBlob {
+                id: image.id,
+                format: image_format_name(image.format),
+                pixel_width: image.pixel_width,
+                pixel_height: image.pixel_height,
+                data: encoded,
+            });
+        }
+        if sent.len() > images.len() {
+            let live: HashSet<u64> = images.iter().map(|image| image.id).collect();
+            sent.retain(|id, _| live.contains(id));
+        }
+        (placements, blobs)
     }
 
     fn bump_render(&mut self, session_id: &str) {
@@ -208,13 +344,22 @@ impl RemoteTerminalOutputRouter {
             screen: crate::TerminalScreenSnapshot,
             selection_epoch: u64,
             selection_rebuild: u64,
+            /// Placement geometry; always present when the screen holds images.
+            #[serde(skip_serializing_if = "Vec::is_empty")]
+            images: Vec<RenderImagePlacement>,
+            /// Bytes for images the viewer does not hold yet.
+            #[serde(skip_serializing_if = "Vec::is_empty")]
+            image_blobs: Vec<RenderImageBlob>,
         }
         let screen = session.screen_snapshot();
         let (selection_epoch, selection_rebuild) = session.selection_identity();
+        let (images, image_blobs) = self.remote_images(session_id, &screen.images);
         serde_json::to_string(&RenderSnapshot {
             screen,
             selection_epoch,
             selection_rebuild,
+            images,
+            image_blobs,
         })
         .ok()
     }
@@ -349,6 +494,7 @@ impl RemoteTerminalOutputRouter {
         self.sequencer.remove(session_id);
         self.gap_sessions.remove(session_id);
         self.assembler.remove(session_id);
+        self.forget_images(session_id);
         if let Some(stale) = self.active_buffer_request_by_session.remove(session_id) {
             self.restore_buffer_request_ids
                 .remove(&buffer_request_key(session_id, &stale));
@@ -372,6 +518,7 @@ impl RemoteTerminalOutputRouter {
         self.sequencer.remove(session_id);
         self.gap_sessions.remove(session_id);
         self.render_gen.remove(session_id);
+        self.forget_images(session_id);
     }
 
     /// Evict least-recently-bound inactive sessions beyond `max_sessions`,
@@ -407,6 +554,9 @@ impl RemoteTerminalOutputRouter {
         for session in self.sessions.values_mut() {
             session.reset_transient(false);
         }
+        if let Ok(mut delivered) = self.delivered_images.lock() {
+            delivered.clear();
+        }
     }
 
     pub fn reset_session_transient(&mut self, session_id: &str, reset_sequence: bool) {
@@ -416,6 +566,7 @@ impl RemoteTerminalOutputRouter {
             self.gap_sessions.remove(session_id);
         }
         self.session(session_id).reset_transient(reset_sequence);
+        self.forget_images(session_id);
     }
 
     pub fn reset_all(&mut self) {
@@ -427,6 +578,9 @@ impl RemoteTerminalOutputRouter {
         self.assembler.reset();
         self.sequencer.reset();
         self.render_gen.clear();
+        if let Ok(mut delivered) = self.delivered_images.lock() {
+            delivered.clear();
+        }
     }
 
     pub fn active_buffer_request_id(&self, session_id: &str) -> Option<&str> {
@@ -1326,8 +1480,7 @@ mod tests {
     }
 
     #[test]
-    fn baseline_restores_structured_soft_wrap_metadata() {
-        let mut router = RemoteTerminalOutputRouter::new(65536, 65536);
+    fn baseline_restores_structured_soft_wrap_metadata() {        let mut router = RemoteTerminalOutputRouter::new(65536, 65536);
         router.bind_session("session-1", true);
         router.resize_screen("session-1", 10, 4);
 
@@ -1356,6 +1509,48 @@ mod tests {
         )
         .expect("snapshot json");
         assert_eq!(snapshot["wrappedRows"], json!([true, false, false, false]));
+    }
+
+    #[test]
+    fn image_placements_always_travel_and_bytes_travel_once() {
+        const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+        let mut router = RemoteTerminalOutputRouter::new(65536, 65536);
+        router.bind_session("session-1", false);
+        router.resize_screen("session-1", 20, 6);
+        router.accept(
+            &json!({
+                "type": "terminal.output",
+                "sessionId": "session-1",
+                "payload": {
+                    "data": format!("\x1b_Ga=T,f=100,i=1;{PNG}\x1b\\"),
+                    "bufferLength": 10,
+                    "outputSeq": 1,
+                },
+            }),
+            Some("session-1"),
+        );
+
+        let read = |router: &RemoteTerminalOutputRouter| -> Value {
+            serde_json::from_str(&router.screen_snapshot_json("session-1").expect("snapshot"))
+                .expect("snapshot json")
+        };
+
+        let first = read(&router);
+        assert_eq!(first["images"].as_array().map(Vec::len), Some(1));
+        assert_eq!(first["images"][0]["fit"], json!("pixel"));
+        assert_eq!(first["images"][0]["format"], json!("encoded"));
+        assert_eq!(first["imageBlobs"].as_array().map(Vec::len), Some(1));
+        assert_eq!(first["imageBlobs"][0]["data"], json!(PNG));
+
+        // The viewer already holds the bytes: placements only.
+        let second = read(&router);
+        assert_eq!(second["images"].as_array().map(Vec::len), Some(1));
+        assert!(second.get("imageBlobs").is_none());
+
+        // A viewer that dropped its decoded cache asks for them again.
+        router.request_images("session-1");
+        let third = read(&router);
+        assert_eq!(third["imageBlobs"].as_array().map(Vec::len), Some(1));
     }
 
     #[test]

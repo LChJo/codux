@@ -273,6 +273,77 @@ pub(in crate::app) fn top_terminal_id(owner_id: &str, index: usize) -> String {
     unique_terminal_id(owner_id)
 }
 
+/// Default pane names by position in the split tree. Side-by-side groups read
+/// left to right ("左1", "右1") and panes stacked inside one column read top to
+/// bottom ("左1", "左2"); a lone pane has no position name. Pane indices outside
+/// the tree stay `None`.
+pub(in crate::app) fn terminal_pane_position_labels(
+    tree: Option<&TerminalSplitNode>,
+    pane_count: usize,
+    language: &str,
+) -> Vec<Option<String>> {
+    let mut labels = vec![None; pane_count];
+    let Some(tree) = tree else {
+        return labels;
+    };
+    let locale = locale_from_language_setting(language);
+    let tr = |key: &str, fallback: &str| translate(&locale, key, fallback);
+    let columns = split_tree_columns(tree);
+    let column_count = columns.len();
+    for (column_index, column) in columns.iter().enumerate() {
+        let panes = split_tree_rows(column);
+        for (row_index, pane) in panes.iter().enumerate() {
+            let Some(label) = labels.get_mut(*pane) else {
+                continue;
+            };
+            let format = if column_count > 1 {
+                if column_index == 0 {
+                    tr("terminal.position.left_format", "Left %d")
+                } else if column_index + 1 == column_count {
+                    tr("terminal.position.right_format", "Right %d")
+                } else {
+                    tr("terminal.position.middle_format", "Middle %d")
+                }
+            } else if panes.len() > 1 {
+                if row_index == 0 {
+                    tr("terminal.position.top_format", "Top %d")
+                } else if row_index + 1 == panes.len() {
+                    tr("terminal.position.bottom_format", "Bottom %d")
+                } else {
+                    tr("terminal.position.middle_format", "Middle %d")
+                }
+            } else {
+                continue;
+            };
+            *label = Some(format.replace("%d", &(row_index + 1).to_string()));
+        }
+    }
+    labels
+}
+
+/// Columns of a split tree: cut the root along horizontal splits so every
+/// pane that is not separated left/right stays inside its own column.
+fn split_tree_columns(node: &TerminalSplitNode) -> Vec<&TerminalSplitNode> {
+    match node {
+        TerminalSplitNode::Split {
+            axis: SplitAxis::Horizontal,
+            children,
+            ..
+        } => children.iter().flat_map(split_tree_columns).collect(),
+        other => vec![other],
+    }
+}
+
+/// Pane indices inside one column, top to bottom.
+fn split_tree_rows(node: &TerminalSplitNode) -> Vec<usize> {
+    match node {
+        TerminalSplitNode::Leaf { pane } => vec![*pane],
+        TerminalSplitNode::Split { children, .. } => {
+            children.iter().flat_map(split_tree_rows).collect()
+        }
+    }
+}
+
 pub(in crate::app) fn structural_terminal_layout(
     mut layout: TerminalLayoutSummary,
 ) -> TerminalLayoutSummary {
@@ -1491,4 +1562,87 @@ fn collapsed_terminal_session_is_live(
         return true;
     }
     terminal_manager.output_snapshot(terminal_id).is_ok()
+}
+
+#[cfg(test)]
+mod position_label_tests {
+    use super::*;
+
+    fn leaf(pane: usize) -> TerminalSplitNode {
+        TerminalSplitNode::Leaf { pane }
+    }
+
+    fn split(axis: SplitAxis, children: Vec<TerminalSplitNode>) -> TerminalSplitNode {
+        TerminalSplitNode::Split {
+            axis,
+            ratios: vec![1.0 / children.len() as f64; children.len()],
+            children,
+        }
+    }
+
+    fn labels(tree: TerminalSplitNode, pane_count: usize) -> Vec<Option<String>> {
+        terminal_pane_position_labels(Some(&tree), pane_count, "simplifiedChinese")
+    }
+
+    #[test]
+    fn single_pane_has_no_position_name() {
+        assert_eq!(labels(leaf(0), 1), vec![None]);
+    }
+
+    #[test]
+    fn side_by_side_panes_are_left_and_right() {
+        let tree = split(SplitAxis::Horizontal, vec![leaf(0), leaf(1)]);
+        assert_eq!(
+            labels(tree, 2),
+            vec![Some("左1".to_string()), Some("右1".to_string())]
+        );
+    }
+
+    #[test]
+    fn stacked_panes_inside_a_column_are_numbered_within_their_side() {
+        let tree = split(
+            SplitAxis::Horizontal,
+            vec![
+                split(SplitAxis::Vertical, vec![leaf(0), leaf(1)]),
+                split(SplitAxis::Vertical, vec![leaf(2), leaf(3)]),
+            ],
+        );
+        assert_eq!(
+            labels(tree, 4),
+            vec![
+                Some("左1".to_string()),
+                Some("左2".to_string()),
+                Some("右1".to_string()),
+                Some("右2".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn single_column_uses_top_and_bottom() {
+        let tree = split(SplitAxis::Vertical, vec![leaf(0), leaf(1)]);
+        assert_eq!(
+            labels(tree, 2),
+            vec![Some("上1".to_string()), Some("下2".to_string())]
+        );
+    }
+
+    #[test]
+    fn three_columns_use_left_middle_right() {
+        let tree = split(SplitAxis::Horizontal, vec![leaf(0), leaf(1), leaf(2)]);
+        assert_eq!(
+            labels(tree, 3),
+            vec![
+                Some("左1".to_string()),
+                Some("中1".to_string()),
+                Some("右1".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn missing_tree_or_unknown_pane_has_no_position_name() {
+        assert_eq!(terminal_pane_position_labels(None, 2, "english"), vec![None, None]);
+        assert_eq!(labels(leaf(0), 2), vec![None, None]);
+    }
 }

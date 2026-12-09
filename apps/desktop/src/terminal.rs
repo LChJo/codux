@@ -7,7 +7,8 @@ use codux_runtime::terminal_pty::{
     TerminalPtyConfig, TerminalPtySession, terminal_viewport_local_owner,
 };
 use codux_terminal_core::{
-    HeadlessTerminalScreen, HeadlessTerminalSnapshotRequest, TerminalInputMode,
+    HeadlessTerminalScreen, HeadlessTerminalSnapshotRequest, TERMINAL_CELL_HEIGHT_PX,
+    TERMINAL_CELL_WIDTH_PX, TerminalImageFit, TerminalImageFormat, TerminalInputMode,
     TerminalScreenCellSnapshot, TerminalScreenColor, TerminalScreenCursorShape,
     TerminalScreenCursorSnapshot, TerminalScreenImage, TerminalScreenSnapshot,
     TerminalScreenUnderline, TerminalSelectionSpanKind,

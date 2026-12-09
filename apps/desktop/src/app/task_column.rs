@@ -382,6 +382,7 @@ impl CoduxApp {
         let labels = task_column_labels(&self.state.settings.language);
         let ai_titles = terminal_ai_titles_by_terminal_id(&self.state.ai_runtime_state.sessions);
         let active_terminal_id = self.active_terminal_runtime_id();
+        let position_labels = self.terminal_position_labels();
         let mut terminals = self
             .main_terminal()
             .map(|tab| {
@@ -397,12 +398,9 @@ impl CoduxApp {
                             slot,
                             &ai_titles,
                             osc_title.map(String::as_str),
+                            position_labels.get(index).and_then(Option::as_deref),
                             &labels.language,
                         );
-                        let title = terminal_id
-                            .as_deref()
-                            .map(|id| self.terminal_numbered_label(id, &title))
-                            .unwrap_or(title);
                         let lifecycle = terminal_id
                             .as_deref()
                             .and_then(|id| self.pane_agent_lifecycle.get(id))
@@ -433,13 +431,9 @@ impl CoduxApp {
                 slot,
                 &ai_titles,
                 osc_title.map(String::as_str),
+                None,
                 &labels.language,
             );
-            let title = slot
-                .terminal_id
-                .as_deref()
-                .map(|id| self.terminal_numbered_label(id, &title))
-                .unwrap_or(title);
             terminals.push(TaskTerminalRow {
                 terminal_id: slot.terminal_id.clone(),
                 pane_index: 0,

@@ -922,6 +922,8 @@ class TerminalScreenSnapshot {
     required this.cells,
     required this.cursor,
     this.inputMode = const TerminalScreenInputMode(),
+    this.images = const [],
+    this.imageBlobs = const [],
   });
 
   final String data;
@@ -954,8 +956,17 @@ class TerminalScreenSnapshot {
   /// is forwarded to the app as wheel / arrow input (TUIs like Claude Code).
   final TerminalScreenInputMode inputMode;
 
+  /// Image placements laid over the grid. Empty for a peer that sends none;
+  /// an unknown field is simply absent, so older hosts stay compatible.
+  final List<TerminalScreenImagePlacement> images;
+
+  /// Bytes for images this viewer does not hold yet (base64).
+  final List<TerminalScreenImageBlob> imageBlobs;
+
   factory TerminalScreenSnapshot.fromJson(Map<String, dynamic> json) {
     final cells = json['cells'];
+    final images = json['images'];
+    final blobs = json['imageBlobs'];
     return TerminalScreenSnapshot(
       data: '${json['data'] ?? ''}',
       cols: _jsonInt(json['cols']),
@@ -984,6 +995,103 @@ class TerminalScreenSnapshot {
               Map<String, dynamic>.from(json['inputMode'] as Map),
             )
           : const TerminalScreenInputMode(),
+      images: [
+        if (images is List)
+          for (final image in images)
+            if (image is Map)
+              TerminalScreenImagePlacement.fromJson(
+                Map<String, dynamic>.from(image),
+              ),
+      ],
+      imageBlobs: [
+        if (blobs is List)
+          for (final blob in blobs)
+            if (blob is Map)
+              TerminalScreenImageBlob.fromJson(Map<String, dynamic>.from(blob)),
+      ],
+    );
+  }
+}
+
+/// Placement geometry of an image laid over the cell grid.
+class TerminalScreenImagePlacement {
+  const TerminalScreenImagePlacement({
+    required this.id,
+    required this.row,
+    required this.col,
+    required this.rows,
+    required this.cols,
+    this.format = 'encoded',
+    this.pixelWidth = 0,
+    this.pixelHeight = 0,
+    this.offsetX = 0,
+    this.offsetY = 0,
+    this.zIndex = 0,
+    this.fit = 'contain',
+  });
+
+  final int id;
+  final int row;
+  final int col;
+  final int rows;
+  final int cols;
+
+  /// `encoded`, `rgba` or `rgb`.
+  final String format;
+  final int pixelWidth;
+  final int pixelHeight;
+  final int offsetX;
+  final int offsetY;
+
+  /// Paint order; negative paints below the text.
+  final int zIndex;
+
+  /// `contain` (reserved cell box) or `pixel` (kitty overlay).
+  final String fit;
+
+  factory TerminalScreenImagePlacement.fromJson(Map<String, dynamic> json) {
+    return TerminalScreenImagePlacement(
+      id: _jsonInt(json['id']),
+      row: _jsonInt(json['row']),
+      col: _jsonInt(json['col']),
+      rows: _jsonInt(json['rows']),
+      cols: _jsonInt(json['cols']),
+      format: '${json['format'] ?? 'encoded'}',
+      pixelWidth: _jsonInt(json['pixelWidth']),
+      pixelHeight: _jsonInt(json['pixelHeight']),
+      offsetX: _jsonInt(json['offsetX']),
+      offsetY: _jsonInt(json['offsetY']),
+      zIndex: _jsonInt(json['zIndex']),
+      fit: '${json['fit'] ?? 'contain'}',
+    );
+  }
+}
+
+/// Image bytes the viewer does not hold yet.
+class TerminalScreenImageBlob {
+  const TerminalScreenImageBlob({
+    required this.id,
+    this.format = 'encoded',
+    this.pixelWidth = 0,
+    this.pixelHeight = 0,
+    required this.data,
+  });
+
+  final int id;
+  final String format;
+  final int pixelWidth;
+  final int pixelHeight;
+
+  /// Base64 of the encoded container or the raw pixels.
+  final String data;
+
+  factory TerminalScreenImageBlob.fromJson(Map<String, dynamic> json) {
+    return TerminalScreenImageBlob(
+      id: _jsonInt(json['id']),
+      format: '${json['format'] ?? 'encoded'}',
+      pixelWidth: _jsonInt(json['pixelWidth']),
+      pixelHeight: _jsonInt(json['pixelHeight']),
+      data: '${json['data'] ?? ''}',
     );
   }
 }
@@ -1861,6 +1969,11 @@ final _outputRouterResizeScreen = _dylib
       Void Function(Pointer<Void>, Pointer<Utf8>, Int64, Int64),
       void Function(Pointer<Void>, Pointer<Utf8>, int, int)
     >('codux_output_router_resize_screen');
+final _outputRouterRequestImages = _dylib
+    .lookupFunction<
+      Void Function(Pointer<Void>, Pointer<Utf8>),
+      void Function(Pointer<Void>, Pointer<Utf8>)
+    >('codux_output_router_request_images');
 final _outputRouterScrollScreenPixels = _dylib
     .lookupFunction<
       Void Function(Pointer<Void>, Pointer<Utf8>, Double, Double),
@@ -2037,6 +2150,13 @@ class RemoteOutputRouter {
     if (decoded is! Map) return null;
     return TerminalScreenSnapshot.fromJson(Map<String, dynamic>.from(decoded));
   }
+
+  /// Ask the router to send every image blob for this session again; used
+  /// when the viewer dropped its decoded cache.
+  void requestImages(String sessionId) => _withSession(
+    sessionId,
+    (ptr) => _outputRouterRequestImages(_liveHandle(), ptr),
+  );
 
   void resizeScreen(String sessionId, {required int cols, required int rows}) {
     _withSession(

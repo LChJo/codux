@@ -256,7 +256,7 @@ try {{
         assert_eq!(report["ok"],true,"{report}");
         assert_eq!(report["project"],"host-project-id");
         assert_eq!(report["rules"],true);
-        assert!(report["label"].as_str().unwrap().starts_with("T01"));
+        assert_eq!(report["label"].as_str().unwrap(),"Remote task");
         let notes=client.board(&project,"list",json!({"component":"notes"})).await;
         assert_eq!(notes.as_array().unwrap().len(),2);
         assert!(notes.as_array().unwrap().iter().any(|row| row["id"]==report["entry"]["id"] && row["terminalId"]=="qa-remote-terminal"));

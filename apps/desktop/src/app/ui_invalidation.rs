@@ -209,6 +209,9 @@ impl CoduxApp {
     }
 
     pub(in crate::app) fn invalidate_task_column(&mut self, cx: &mut Context<Self>) {
+        // Pane names can change with the layout, the OSC title or the AI session;
+        // keep the blackboard bindings recorded under the name the rows show.
+        self.sync_terminal_binding_titles(cx);
         self.invalidate_ui_region(cx, UiRegion::TaskColumn);
     }
 
@@ -242,6 +245,7 @@ impl CoduxApp {
             return;
         }
         // TaskColumn hosts the terminal list; layout/focus changes move its rows.
+        self.sync_terminal_binding_titles(cx);
         self.invalidate_ui(
             cx,
             [

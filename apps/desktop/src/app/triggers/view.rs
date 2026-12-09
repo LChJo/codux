@@ -599,7 +599,7 @@ impl CoduxApp {
                                     .truncate()
                                     .text_size(px(12.0))
                                     .font_weight(FontWeight::MEDIUM)
-                                    .child(self.terminal_numbered_label(&d.terminal_id, &d.title)),
+                                    .child(self.terminal_label(&d.terminal_id, &d.title)),
                             )
                             .on_click(cx.listener(move |app, _, window, cx| {
                                 app.edit_trigger(Some(&edit), window, cx)

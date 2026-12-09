@@ -112,8 +112,8 @@
     },
     {
       "id": "30ed9f76-3fd0-4d25-832e-26ec27981f36",
-      "observedAt": "2026-12-06T19:07:28.8130145Z",
-      "hash": "f509d673045becc7d89102bec81623b2954bccd1edbb0a2f4644a991eb56e22c",
+      "observedAt": "2026-12-09T06:02:37.393705Z",
+      "hash": "127438b96d6a99af552ff1ed6a44ddbeb2a00dd15690b8ebee52abb336df2a02",
       "claim": "Alacritty is the default platform-neutral headless terminal engine; Ghostty is optional and created on the same worker before any output. No process spawning.",
       "kind": "source-code",
       "location": {
@@ -662,8 +662,8 @@
     },
     {
       "id": "60502e12-0124-4da2-ad44-fe69b3eaf757",
-      "observedAt": "2026-12-06T16:27:50.497545Z",
-      "hash": "4ff69e802ab1271d0a2f03e0a9bc8d2dbee1df6b4e256b27778156f2e06bc031",
+      "observedAt": "2026-12-09T06:02:37.393705Z",
+      "hash": "127438b96d6a99af552ff1ed6a44ddbeb2a00dd15690b8ebee52abb336df2a02",
       "claim": "Alacritty baseline rebuild replays history without live side effects and reconciles the visible keyframe and wrapped rows.",
       "kind": "source-code",
       "location": {
@@ -692,8 +692,8 @@
     },
     {
       "id": "fa3de319-0229-4666-a6ee-6c561304100b",
-      "observedAt": "2026-12-06T16:27:50.497545Z",
-      "hash": "4ff69e802ab1271d0a2f03e0a9bc8d2dbee1df6b4e256b27778156f2e06bc031",
+      "observedAt": "2026-12-09T06:02:37.393705Z",
+      "hash": "127438b96d6a99af552ff1ed6a44ddbeb2a00dd15690b8ebee52abb336df2a02",
       "claim": "Keyframes restore an in-viewport cursor position independently of its visibility.",
       "kind": "source-code",
       "location": {
@@ -702,8 +702,8 @@
     },
     {
       "id": "a8acc4c5-699e-4caf-a49e-edc23908da3f",
-      "observedAt": "2026-12-06T09:05:05.478777Z",
-      "hash": "96ff62fc97d14854fda8a55a283700e0cb355e88906ee5e1decd11b288f6e032",
+      "observedAt": "2026-12-09T06:02:37.393705Z",
+      "hash": "a88c08ff15d1ad8b6730f28b453381305fc2bb158292f79807f6d9cf3d019196",
       "claim": "Selection endpoints and captured cells follow continuous retained-row growth using the local render identity; an unproven row mapping clears the selection and copy callback.",
       "kind": "source-code",
       "location": {
@@ -722,9 +722,9 @@
     },
     {
       "id": "8e6bb2f0-3d47-4ed8-9471-6eb47bab0f03",
-      "observedAt": "2026-12-06T09:05:05.478777Z",
-      "hash": "1c2a9961c6124fd9244b821ac1951c97b7d83de9bddebf6708cc66b6c9bb9538",
-      "claim": "The local FFI render snapshot supplies a row-coordinate epoch and proven-rebuild revision without changing the wire keyframe.",
+      "observedAt": "2026-12-09T06:02:37.393705Z",
+      "hash": "8b977e283377aace612f0602fa18a81957cad5888195c5222798082452d1ca24",
+      "claim": "The local FFI render snapshot supplies a row-coordinate epoch and proven-rebuild revision without changing the wire keyframe. The same snapshot carries image placements on every read and image bytes once per image, with per-image and per-snapshot byte budgets and an explicit re-request.",
       "kind": "source-code",
       "location": {
         "path": "crates/codux-terminal-core/src/remote_output_router.rs"
@@ -1078,6 +1078,76 @@
       "kind": "source-code",
       "location": {
         "path": "crates/codux-runtime-live/src/ai_runtime/supervisor.rs"
+      }
+    },
+    {
+      "id": "5aa77ada-1e85-4710-8eaa-ce1fd62c6d21",
+      "observedAt": "2026-12-09T06:02:37.393705Z",
+      "hash": "d7f430a6691f05c24becfaf9e9fdff6f7e1d1f398c91a7934a3bfcce8430bab1",
+      "claim": "Engine-agnostic Kitty graphics subset: direct base64 only, a=t/T/p/d, f=24/32/100, chunked transfers, z-index placements, 32 images / 64 MiB / 128 placements budget. File, temp-file and shared-memory media are never opened and the protocol is never answered.",
+      "kind": "source-code",
+      "location": {
+        "path": "crates/codux-terminal-core/src/headless_screen/kitty_graphics.rs"
+      }
+    },
+    {
+      "id": "f81e6f02-fc18-459b-a4f8-5dac1d2a47cd",
+      "observedAt": "2026-12-09T06:02:37.393705Z",
+      "hash": "e640b41263069604728a1047600daec910ea0b9a5a608fa4b7f7b0edfbcefef7",
+      "claim": "Kitty placements paint as overlays at native pixel size clipped to their cell box; iTerm2 images keep the aspect-fit box.",
+      "kind": "source-code",
+      "location": {
+        "path": "apps/desktop/src/terminal/element.rs"
+      }
+    },
+    {
+      "id": "2db55401-2593-47a9-866a-785d283dc9ac",
+      "observedAt": "2026-12-09T06:02:37.393705Z",
+      "hash": "a2bfc45d83aa55a0097b68dc18a2267bba4fc68a40cfbd860c0a618c8d0366d6",
+      "claim": "Raw RGBA/RGB payloads decode without a container, and images paint below the text for negative z-index and after the text runs otherwise.",
+      "kind": "source-code",
+      "location": {
+        "path": "apps/desktop/src/terminal/renderer.rs"
+      }
+    },
+    {
+      "id": "be3789ba-4aa9-405e-a543-d5fa90a10803",
+      "observedAt": "2026-12-09T06:02:37.393705Z",
+      "hash": "aa3c4dbfec6541d27516b5803b4a3c69f3eb075f03bb81b8b4e501f99e87c691",
+      "claim": "The output router exposes a request-images entry point so a viewer that dropped its decoded cache can ask for image bytes again.",
+      "kind": "source-code",
+      "location": {
+        "path": "crates/codux-protocol-ffi/src/output_router_exports.rs"
+      }
+    },
+    {
+      "id": "15589348-832b-4b7c-a9f1-ae61c98bd05f",
+      "observedAt": "2026-12-09T06:02:37.393705Z",
+      "hash": "ea248b9d263bcd46dae5c582076f7dca6ce1d69e5f27c416b4eeb861ea126d32",
+      "claim": "Decodes image blobs asynchronously, paints a placeholder when bytes are missing, oversized or undecodable, and asks for a missing image once per id.",
+      "kind": "source-code",
+      "location": {
+        "path": "apps/mobile/lib/widgets/components/terminal_image_store.dart"
+      }
+    },
+    {
+      "id": "15442c62-007e-47d1-b084-30331f5607e4",
+      "observedAt": "2026-12-09T06:02:37.393705Z",
+      "hash": "121a23f575020fb5b3b29c5a410c714f7cf0a0fc3d46687947d4ece0255b64fd",
+      "claim": "Covers resend-once, undecodable placeholder, raw RGBA decode and forgetting dropped images.",
+      "kind": "source-code",
+      "location": {
+        "path": "apps/mobile/test/terminal_image_store_test.dart"
+      }
+    },
+    {
+      "id": "105d3904-6b8d-4fde-a2eb-d75b0d63547a",
+      "observedAt": "2026-12-09T06:02:37.393705Z",
+      "hash": "b1eae15bb7d687c3d24b331e786abc91eee472c33665feb68632012591d10015",
+      "claim": "Kitty graphics subset, desktop overlay rendering, remote image protocol with budgets and placeholders, known limits and verification results.",
+      "kind": "document",
+      "location": {
+        "path": "docs/spec/changes/add-kitty-graphics-rendering-2026-12-09/README.md"
       }
     }
   ],

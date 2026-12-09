@@ -13,8 +13,9 @@ mod terminal_input;
 pub use buffer_assembler::{TerminalBufferAssembler, TerminalBufferAssemblyResult};
 pub use headless_screen::{
     HeadlessTerminalBaselineRequest, HeadlessTerminalBaselineSnapshot, HeadlessTerminalScreen,
-    HeadlessTerminalSnapshotRequest, TerminalHistoryExport,
-    TerminalPtyResponder, TerminalQueryColors, TerminalScreenCellSnapshot, TerminalScreenColor,
+    HeadlessTerminalSnapshotRequest, TERMINAL_CELL_HEIGHT_PX, TERMINAL_CELL_WIDTH_PX,
+    TerminalHistoryExport, TerminalImageFit, TerminalImageFormat, TerminalPtyResponder,
+    TerminalQueryColors, TerminalScreenCellSnapshot, TerminalScreenColor,
     TerminalScreenCursorShape, TerminalScreenCursorSnapshot, TerminalScreenEvent,
     TerminalScreenEventSink, TerminalScreenImage, TerminalScreenSnapshot, TerminalScreenUnderline,
     TerminalSelectionSpan, TerminalSelectionSpanKind, VtBackendKind, stack_scrolled_snapshots,

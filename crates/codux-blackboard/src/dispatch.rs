@@ -235,6 +235,17 @@ pub fn dispatch(
             )?;
             Ok(json!({"ok":true}))
         }
+        "terminal.title" => {
+            if actor.origin != Origin::User {
+                return Err("blackboard.component.read_only".into());
+            }
+            store.set_terminal_title(
+                project,
+                required(payload, "terminalId")?,
+                required(payload, "title")?,
+            )?;
+            Ok(json!({"ok":true}))
+        }
         _ => return Err("blackboard.operation.invalid".into()),
     };
     value.map_err(|e| e.to_string())

@@ -813,7 +813,9 @@ pub(in crate::app) fn restored_live_active_terminal_id(
 }
 
 // Shell prompts commonly set "user@host[:path]" or a bare cwd path as the OSC
-// title; both are prompt noise — drop them so the shell-name default shows.
+// title, and Windows conhost defaults it to the shell's exe path; all of that
+// is shell noise — drop it so the pane keeps its position name until a program
+// sets a real title.
 pub(super) fn normalized_terminal_osc_title(title: &str) -> Option<String> {
     let title = title.trim();
     if title.is_empty() {
@@ -824,6 +826,9 @@ pub(super) fn normalized_terminal_osc_title(title: &str) -> Option<String> {
         return None;
     }
     if title.starts_with('/') || title.starts_with('~') {
+        return None;
+    }
+    if title.to_ascii_lowercase().ends_with(".exe") {
         return None;
     }
     Some(title.to_string())
@@ -914,6 +919,14 @@ mod osc_title_tests {
         assert_eq!(
             normalized_terminal_osc_title("dartvm"),
             Some("dartvm".to_string())
+        );
+        assert_eq!(
+            normalized_terminal_osc_title(r"C:\Program Files\PowerShell\7\pwsh.exe"),
+            None
+        );
+        assert_eq!(
+            normalized_terminal_osc_title("Joi - codux"),
+            Some("Joi - codux".to_string())
         );
     }
 }

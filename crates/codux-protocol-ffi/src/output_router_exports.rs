@@ -492,6 +492,16 @@ pub extern "C" fn codux_output_router_screen_snapshot_json(
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn codux_output_router_request_images(
+    router: *const FfiOutputRouter,
+    session_id: *const c_char,
+) {
+    if let (Some(router), Some(session_id)) = (router_ref(router), c_to_string(session_id)) {
+        router.request_images(&session_id);
+    }
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn codux_output_router_resize_screen(
     router: *mut FfiOutputRouter,
     session_id: *const c_char,

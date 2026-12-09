@@ -217,7 +217,7 @@ fn blackboard_environment_uses_root_project_and_carries_rules_without_a_memory_w
     };
     let env = terminal_environment("powershell", None, "board-env-terminal", &config, None);
     assert_eq!(env["CODUX_BLACKBOARD_PROJECT_ID"], "root");
-    assert!(env["CODUX_TERMINAL_LABEL"].starts_with("T01"));
+    assert_eq!(env["CODUX_TERMINAL_LABEL"], "Agent");
     let path = &env["CODUX_BLACKBOARD_CONTEXT_FILE"];
     assert_eq!(env["DMUX_AI_MEMORY_PROMPT_FILE"], *path);
     assert!(

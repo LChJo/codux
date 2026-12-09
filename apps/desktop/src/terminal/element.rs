@@ -209,19 +209,65 @@ impl TerminalImagePaint {
             (i32::from(image_size.width) as f32).max(1.0),
             (i32::from(image_size.height) as f32).max(1.0),
         );
-        let scale = (f32::from(box_size.width) / px_width)
-            .min(f32::from(box_size.height) / px_height)
-            .min(1.0);
-        let fitted = Size {
-            width: px(px_width * scale),
-            height: px(px_height * scale),
-        };
-        let bounds = Bounds {
-            origin: Point {
-                x: box_origin.x + (box_size.width - fitted.width) * 0.5,
-                y: box_origin.y + (box_size.height - fitted.height) * 0.5,
-            },
-            size: fitted,
+        let bounds = match self.image.fit {
+            TerminalImageFit::Contain => {
+                let scale = (f32::from(box_size.width) / px_width)
+                    .min(f32::from(box_size.height) / px_height)
+                    .min(1.0);
+                let fitted = Size {
+                    width: px(px_width * scale),
+                    height: px(px_height * scale),
+                };
+                Bounds {
+                    origin: Point {
+                        x: box_origin.x + (box_size.width - fitted.width) * 0.5,
+                        y: box_origin.y + (box_size.height - fitted.height) * 0.5,
+                    },
+                    size: fitted,
+                }
+            }
+            TerminalImageFit::Pixel => {
+                // Kitty placements draw at their own pixel size, mapped through
+                // the nominal cell the engine used for the span, and are clipped
+                // to the placement's cell box.
+                let cell_w: f32 = renderer.cell_width.into();
+                let cell_h: f32 = renderer.cell_height.into();
+                let unit_x = cell_w / TERMINAL_CELL_WIDTH_PX as f32;
+                let unit_y = cell_h / TERMINAL_CELL_HEIGHT_PX as f32;
+                let offset_x = unit_x * self.image.offset_x as f32;
+                let offset_y = unit_y * self.image.offset_y as f32;
+                let width = (unit_x * px_width).min((cell_w * self.cols as f32 - offset_x).max(1.0));
+                let height =
+                    (unit_y * px_height).min((cell_h * self.rows as f32 - offset_y).max(1.0));
+                let bounds = Bounds {
+                    origin: Point {
+                        x: box_origin.x + px(offset_x),
+                        y: box_origin.y + px(offset_y),
+                    },
+                    size: Size {
+                        width: px(width),
+                        height: px(height),
+                    },
+                };
+                window.with_content_mask(
+                    Some(ContentMask {
+                        bounds: Bounds {
+                            origin: box_origin,
+                            size: box_size,
+                        },
+                    }),
+                    |window| {
+                        let _ = window.paint_image(
+                            bounds,
+                            Corners::default(),
+                            render.clone(),
+                            0,
+                            false,
+                        );
+                    },
+                );
+                return;
+            }
         };
         let _ = window.paint_image(bounds, Corners::default(), render, 0, false);
     }

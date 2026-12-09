@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- Terminal panes are now named by position ("左1", "右1", "左2", "右2"; "上1"/"下1" for a single column) until a program running in the pane sets its own OSC title, at which point that title becomes the pane name. The "T04 · " ordinal prefix is gone from pane headers, the terminal list, the send-to-terminal menu, trigger rows and blackboard terminal labels; the ordinal is kept only for ordering.
+- Blackboard terminal bindings record the live pane name, so entries and summaries are filed under the same title the pane shows.
+
 ## [2.1.7] - 2026-12-08
 
 ### Added

@@ -356,3 +356,24 @@ fn concurrent_writers_do_not_lose_notes_or_reuse_ordinals() {
     assert_eq!(ordinals.len(), 8);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn terminal_title_updates_binding_label_without_touching_ordinal() {
+    let (store, dir) = store();
+    let binding = store.register_terminal("p", "pane", "term", "Split 2").unwrap();
+    assert_eq!(binding.label(), "Split 2");
+    let revision = store.snapshot("p").unwrap().revision;
+    store.set_terminal_title("p", "term", "Joi - codux").unwrap();
+    let updated = store.terminal("p", "term").unwrap();
+    assert_eq!(updated.label(), "Joi - codux");
+    assert_eq!(updated.ordinal, binding.ordinal);
+    assert!(store.snapshot("p").unwrap().revision > revision);
+    // An unchanged title is not a revision bump.
+    let revision = store.snapshot("p").unwrap().revision;
+    store.set_terminal_title("p", "term", "Joi - codux").unwrap();
+    assert_eq!(store.snapshot("p").unwrap().revision, revision);
+    assert!(store.set_terminal_title("p", "term", "  ").is_err());
+    assert!(store.set_terminal_title("p", "missing", "x").is_err());
+    drop(store);
+    let _ = std::fs::remove_dir_all(&dir);
+}

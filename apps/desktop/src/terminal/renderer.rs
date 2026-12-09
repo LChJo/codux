@@ -317,10 +317,11 @@ impl TerminalRenderer {
             }
         });
 
-        // Inline images anchored like cells; the top may sit above the
-        // visible range (negative display row), clipped at paint time.
+        // Images anchored like cells; the top may sit above the visible range
+        // (negative display row), clipped at paint time. Kitty z-index orders
+        // placements; equal z keeps arrival order (stable sort).
         let base_line = content.line_for_display_row(0);
-        let images = content
+        let mut images: Vec<TerminalImagePaint> = content
             .images
             .iter()
             .filter_map(|placement| {
@@ -336,6 +337,7 @@ impl TerminalRenderer {
                 })
             })
             .collect();
+        images.sort_by_key(|image| image.image.z_index);
 
         TerminalPaintState {
             bounds,
@@ -670,14 +672,30 @@ impl TerminalRenderer {
         (fg, bg)
     }
 
-    /// Decode an inline image to the GPU-ready BGRA form once, keyed by the
-    /// engine's image id.
+    /// Decode an image to the GPU-ready BGRA form once, keyed by the engine's
+    /// image id.
     fn render_image(&self, image: &TerminalScreenImage) -> Option<Arc<RenderImage>> {
         let mut cache = self.cache.lock();
         if let Some(render) = cache.images.get(&image.id) {
             return Some(render.clone());
         }
-        let mut decoded = image::load_from_memory(&image.data).ok()?.into_rgba8();
+        let mut decoded = match image.format {
+            TerminalImageFormat::Encoded => image::load_from_memory(&image.data).ok()?.into_rgba8(),
+            TerminalImageFormat::Rgba => {
+                image::RgbaImage::from_raw(
+                    image.pixel_width,
+                    image.pixel_height,
+                    image.data.as_ref().clone(),
+                )?
+            }
+            TerminalImageFormat::Rgb => {
+                let mut rgba = Vec::with_capacity(image.data.len() / 3 * 4);
+                for pixel in image.data.chunks_exact(3) {
+                    rgba.extend_from_slice(&[pixel[0], pixel[1], pixel[2], 255]);
+                }
+                image::RgbaImage::from_raw(image.pixel_width, image.pixel_height, rgba)?
+            }
+        };
         for pixel in decoded.chunks_exact_mut(4) {
             pixel.swap(0, 2);
         }
@@ -763,7 +781,7 @@ impl TerminalRenderer {
         for rect in &state.background_rects {
             rect.paint(self, state.origin, window);
         }
-        if !state.images.is_empty() {
+        if state.images.iter().any(|image| image.image.z_index < 0) {
             // Clip: an image scrolled half off the top must not bleed above
             // the terminal area.
             window.with_content_mask(
@@ -771,7 +789,7 @@ impl TerminalRenderer {
                     bounds: state.bounds,
                 }),
                 |window| {
-                    for image in &state.images {
+                    for image in state.images.iter().filter(|image| image.image.z_index < 0) {
                         image.paint(self, state.origin, window);
                     }
                 },
@@ -785,6 +803,18 @@ impl TerminalRenderer {
         }
         for text_run in &state.text_runs {
             text_run.paint(self, state.origin, window, cx);
+        }
+        if state.images.iter().any(|image| image.image.z_index >= 0) {
+            window.with_content_mask(
+                Some(ContentMask {
+                    bounds: state.bounds,
+                }),
+                |window| {
+                    for image in state.images.iter().filter(|image| image.image.z_index >= 0) {
+                        image.paint(self, state.origin, window);
+                    }
+                },
+            );
         }
         if let Some(cursor) = &state.cursor {
             cursor.paint(self, state.origin, window, cx);

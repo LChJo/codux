@@ -17,6 +17,10 @@ use crate::TerminalInputMode;
 
 #[cfg(feature = "ghostty-vt")]
 mod ghostty_engine;
+mod kitty_graphics;
+
+pub use kitty_graphics::{TerminalImageFit, TerminalImageFormat};
+use kitty_graphics::{KITTY_PREFIX, KittyContext, KittyGraphics};
 
 /// Receives reply bytes the VT engine writes back to the PTY in response
 /// to queries (DSR/CPR, DECRQM, DA, kitty keyboard, XTVERSION, ...).
@@ -43,8 +47,10 @@ fn next_selection_epoch() -> u64 {
 }
 
 const PROCESS_CHUNK_BYTES: usize = 64 * 1024;
-const TERMINAL_CELL_WIDTH_PX: u32 = 10;
-const TERMINAL_CELL_HEIGHT_PX: u32 = 20;
+/// Nominal cell size the engine uses to turn image pixels into a cell span.
+/// Renderers map it onto their real cell metrics.
+pub const TERMINAL_CELL_WIDTH_PX: u32 = 10;
+pub const TERMINAL_CELL_HEIGHT_PX: u32 = 20;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -163,8 +169,8 @@ fn osc_color_payload((red, green, blue): (u8, u8, u8)) -> String {
     format!("rgb:{red:02x}{red:02x}/{green:02x}{green:02x}/{blue:02x}{blue:02x}")
 }
 
-/// An inline image laid over the cell grid. Equality ignores the pixel data
-/// (the id is unique per decoded image), keeping snapshot comparison cheap.
+/// An image laid over the cell grid. Equality ignores the pixel data (the id
+/// is unique per stored image), keeping snapshot comparison cheap.
 #[derive(Clone, Debug)]
 pub struct TerminalScreenImage {
     pub id: u64,
@@ -173,8 +179,19 @@ pub struct TerminalScreenImage {
     pub col: usize,
     pub rows: usize,
     pub cols: usize,
-    /// Original encoded bytes (PNG/JPEG/GIF/WebP...).
+    /// Encoded bytes (`Encoded`) or row-major pixels (`Rgba` / `Rgb`).
     pub data: Arc<Vec<u8>>,
+    /// How `data` is encoded.
+    pub format: TerminalImageFormat,
+    pub pixel_width: u32,
+    pub pixel_height: u32,
+    /// Pixel offset inside the anchor cell (kitty `x` / `y`).
+    pub offset_x: u32,
+    pub offset_y: u32,
+    /// Paint order; negative paints below the text.
+    pub z_index: i32,
+    /// How pixels map into the reserved cell box.
+    pub fit: TerminalImageFit,
 }
 
 impl PartialEq for TerminalScreenImage {
@@ -184,6 +201,13 @@ impl PartialEq for TerminalScreenImage {
             && self.col == other.col
             && self.rows == other.rows
             && self.cols == other.cols
+            && self.format == other.format
+            && self.pixel_width == other.pixel_width
+            && self.pixel_height == other.pixel_height
+            && self.offset_x == other.offset_x
+            && self.offset_y == other.offset_y
+            && self.z_index == other.z_index
+            && self.fit == other.fit
     }
 }
 
@@ -922,6 +946,8 @@ struct TerminalScreenWorker {
     /// In-flight OSC 1337 capture spanning feed chunks.
     image_capture: Option<TerminalImageCapture>,
     next_image_id: u64,
+    /// Kitty graphics images and placements (engine-agnostic subset).
+    kitty: KittyGraphics,
 }
 
 struct StoredInlineImage {
@@ -931,6 +957,8 @@ struct StoredInlineImage {
     rows: usize,
     cols: usize,
     alt_screen: bool,
+    pixel_width: u32,
+    pixel_height: u32,
     data: Arc<Vec<u8>>,
 }
 
@@ -1694,6 +1722,22 @@ impl TerminalScreenWorker {
             images: Vec::new(),
             image_capture: None,
             next_image_id: 0,
+            kitty: KittyGraphics::new(),
+        }
+    }
+
+    /// Grid and cursor state a kitty command needs when it completes.
+    fn kitty_context(&self) -> KittyContext {
+        let (cols, rows) = self.engine.size();
+        let (line, col) = self.engine.cursor_buffer_position();
+        KittyContext {
+            cursor_line: line.max(0) as usize,
+            cursor_col: col,
+            alt_screen: self.engine.input_mode().alternate_screen,
+            cols,
+            rows,
+            cell_width: TERMINAL_CELL_WIDTH_PX,
+            cell_height: TERMINAL_CELL_HEIGHT_PX,
         }
     }
 
@@ -1728,6 +1772,14 @@ impl TerminalScreenWorker {
                 return;
             }
         }
+        if self.kitty.capturing() {
+            let ctx = self.kitty_context();
+            index = self.kitty.continue_capture(data, 0, &ctx);
+            start = index;
+            if self.kitty.capturing() {
+                return;
+            }
+        }
         while index < data.len() {
             if data[index..].starts_with(MARK) {
                 self.engine.advance(&data[start..index]);
@@ -1746,6 +1798,17 @@ impl TerminalScreenWorker {
                 if self.image_capture.is_some() {
                     return;
                 }
+            } else if data[index..].starts_with(KITTY_PREFIX) {
+                // Kitty graphics: the payload never reaches the VT parser, so
+                // both engines behave the same and store nothing twice.
+                self.engine.advance(&data[start..index]);
+                self.kitty.begin_capture();
+                let ctx = self.kitty_context();
+                index = self.kitty.continue_capture(data, index + KITTY_PREFIX.len(), &ctx);
+                start = index;
+                if self.kitty.capturing() {
+                    return;
+                }
             } else {
                 index += 1;
             }
@@ -1754,7 +1817,10 @@ impl TerminalScreenWorker {
         let mut held = data.len();
         for candidate in data.len().saturating_sub(IMAGE.len() - 1).max(start)..data.len() {
             let suffix = &data[candidate..];
-            if MARK.starts_with(suffix) || IMAGE.starts_with(suffix) {
+            if MARK.starts_with(suffix)
+                || IMAGE.starts_with(suffix)
+                || KITTY_PREFIX.starts_with(suffix)
+            {
                 held = candidate;
                 break;
             }
@@ -1880,6 +1946,8 @@ impl TerminalScreenWorker {
             rows,
             cols,
             alt_screen: self.engine.input_mode().alternate_screen,
+            pixel_width: dimensions.width as u32,
+            pixel_height: dimensions.height as u32,
             data: Arc::new(data),
         });
         self.enforce_image_budget();
@@ -2090,6 +2158,7 @@ impl TerminalScreenWorker {
                     self.images.clear();
                     self.image_capture = None;
                     self.next_image_id = 0;
+                    self.kitty.clear();
                 }
                 TerminalScreenCommand::ClearKeepPrompt => self.engine.clear_keep_prompt(),
             }
@@ -2156,7 +2225,8 @@ impl TerminalScreenWorker {
         self.images
             .retain(|image| image.line < total_lines && (!image.alt_screen || alt_active));
         let viewport_top = (total_lines - rows.min(total_lines)) as i64 - display_offset as i64;
-        self.images
+        let mut images: Vec<TerminalScreenImage> = self
+            .images
             .iter()
             .filter(|image| image.alt_screen == alt_active)
             .filter_map(|image| {
@@ -2168,9 +2238,22 @@ impl TerminalScreenWorker {
                     rows: image.rows,
                     cols: image.cols,
                     data: image.data.clone(),
+                    format: TerminalImageFormat::Encoded,
+                    pixel_width: image.pixel_width,
+                    pixel_height: image.pixel_height,
+                    offset_x: 0,
+                    offset_y: 0,
+                    z_index: 0,
+                    fit: TerminalImageFit::Contain,
                 })
             })
-            .collect()
+            .collect();
+        // Kitty placements come last; the renderer sorts by z-index.
+        images.extend(
+            self.kitty
+                .viewport(total_lines, rows, display_offset, alt_active),
+        );
+        images
     }
 }
 
@@ -3372,6 +3455,54 @@ mod tests {
         assert_eq!(after.map(|cell| cell.row), Some(2));
         // The base64 payload never reached the grid.
         assert!(!snap.data.contains("iVBOR"));
+    }
+
+    #[test]
+    fn kitty_graphics_images_overlay_without_reserving_rows() {
+        fixture_kitty_graphics_images_overlay_without_reserving_rows(HeadlessTerminalScreen::new);
+    }
+
+    #[cfg(feature = "ghostty-vt")]
+    #[test]
+    fn ghostty_interception_kitty_graphics_images_overlay_without_reserving_rows() {
+        fixture_kitty_graphics_images_overlay_without_reserving_rows(
+            super::ghostty_core_tests::ghostty,
+        );
+    }
+
+    fn fixture_kitty_graphics_images_overlay_without_reserving_rows(
+        new_screen: impl Fn(usize, usize, usize) -> HeadlessTerminalScreen,
+    ) {
+        const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+        let mut screen = new_screen(20, 6, 100);
+        screen.process(b"before\r\n");
+        let sequence = format!("\x1b_Ga=T,f=100,i=1;{PNG}\x1b\\");
+        // Split across feeds to exercise the capture carry.
+        let (head, tail) = sequence.as_bytes().split_at(12);
+        screen.process(head);
+        screen.process(tail);
+        screen.process(b"after");
+
+        let snap = screen.snapshot();
+        assert_eq!(snap.images.len(), 1);
+        let image = &snap.images[0];
+        assert_eq!(image.row, 1, "image anchors at the emitting cursor row");
+        assert_eq!((image.cols, image.rows), (1, 1));
+        assert_eq!(image.fit, TerminalImageFit::Pixel);
+        assert!(image.id >= (1 << 32), "kitty ids stay disjoint from OSC 1337");
+        // Kitty placements overlay the grid: no rows are reserved, so the
+        // following text stays on the emitting row.
+        let after = snap.cells.iter().find(|cell| cell.text == "a");
+        assert_eq!(after.map(|cell| cell.row), Some(1));
+        // The base64 payload never reached the grid.
+        assert!(!snap.data.contains("iVBOR"));
+
+        // Non-direct media never opens anything and stores nothing.
+        screen.process(format!("\x1b_Ga=T,t=f,f=100,i=2;{PNG}\x1b\\").as_bytes());
+        assert_eq!(screen.snapshot().images.len(), 1);
+
+        screen.process(b"\x1b_Ga=d,d=a\x1b\\");
+        assert!(screen.snapshot().images.is_empty());
     }
 
     #[test]
@@ -4602,7 +4733,8 @@ mod ghostty_core_tests {
         let payload = Arc::new(vec![0; 16 * 1024 * 1024]);
         for id in 0..5 {
             worker.images.push(StoredInlineImage {
-                id, line: 0, col: 0, rows: 1, cols: 1, alt_screen: false, data: payload.clone(),
+                id, line: 0, col: 0, rows: 1, cols: 1, alt_screen: false,
+                pixel_width: 1, pixel_height: 1, data: payload.clone(),
             });
             worker.enforce_image_budget();
             assert_eq!(worker.images.len(), (id as usize + 1).min(4));

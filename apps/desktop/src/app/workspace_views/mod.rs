@@ -235,27 +235,14 @@ fn terminal_ai_tool_title(tool: &str) -> String {
     tool.to_string()
 }
 
-// Local terminals spawn the user's login shell; its basename ("zsh") is the
-// default label when nothing set a meaningful title.
-fn default_shell_display_name() -> Option<&'static str> {
-    static NAME: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
-    NAME.get_or_init(|| {
-        if cfg!(windows) {
-            return Some("powershell".to_string());
-        }
-        let shell = std::env::var("SHELL").ok()?;
-        let name = std::path::Path::new(shell.trim()).file_stem()?;
-        let name = name.to_string_lossy().trim().to_string();
-        if name.is_empty() { None } else { Some(name) }
-    })
-    .as_deref()
-}
-
-// Title precedence: AI tool (+model subtitle) > custom pane label > shell OSC title > shell name > default label.
+// Title precedence: AI tool (+model subtitle) > custom pane label > TUI/shell
+// OSC title > pane position ("左1"/"右1") > default label. The position name is
+// the default until a program running in the pane sets its own OSC title.
 pub(in crate::app) fn terminal_pane_display_title(
     slot: &TerminalPaneSlot,
     ai_titles: &HashMap<String, (String, Option<String>)>,
     osc_title: Option<&str>,
+    position_label: Option<&str>,
     language: &str,
 ) -> (String, Option<String>) {
     if let Some((title, subtitle)) = slot
@@ -266,47 +253,34 @@ pub(in crate::app) fn terminal_pane_display_title(
         return (title.clone(), subtitle.clone());
     }
     let title = slot.title.trim();
-    if !title.is_empty() && !terminal_slot_title_is_generic(title, language) {
+    if !title.is_empty() && !terminal_slot_title_is_generic(title) {
         return (title.to_string(), None);
     }
     if let Some(osc_title) = osc_title.map(str::trim).filter(|title| !title.is_empty()) {
-        return (friendly_osc_title(osc_title), None);
+        return (osc_title.to_string(), None);
     }
-    if let Some(shell) = default_shell_display_name() {
-        return (shell.to_string(), None);
-    }
-    if !title.is_empty() {
-        return (title.to_string(), None);
+    if let Some(position) = position_label.map(str::trim).filter(|label| !label.is_empty()) {
+        return (position.to_string(), None);
     }
     let locale = locale_from_language_setting(language);
     (translate(&locale, "terminal.title", "Terminal"), None)
 }
 
-// Auto-minted pane labels ("Terminal %d"/"Split %d", localized) are placeholders, not user titles.
-fn terminal_slot_title_is_generic(title: &str, language: &str) -> bool {
-    let locale = locale_from_language_setting(language);
-    [
-        translate(&locale, "terminal.default_format", "Terminal %d"),
-        translate(&locale, "terminal.split.default_format", "Split %d"),
-        "Terminal %d".to_string(),
-        "Split %d".to_string(),
-    ]
-    .iter()
-    .any(|format| title_matches_numbered_format(title, format))
-}
-
-// Windows conhost defaults the console title to the shell's exe path; show just the exe stem (cmd, pwsh, ...).
-fn friendly_osc_title(title: &str) -> String {
-    if !title.to_ascii_lowercase().ends_with(".exe") {
-        return title.to_string();
-    }
-    // Backslash-split by hand so remote Windows titles also map when viewed from macOS.
-    let normalized = title.replace('\\', "/");
-    std::path::Path::new(&normalized)
-        .file_stem()
-        .and_then(|stem| stem.to_str())
-        .unwrap_or(title)
-        .to_string()
+// Auto-minted pane labels ("Terminal %d"/"Split %d") are placeholders, not user
+// titles. They are checked against every shipped locale because a pane minted
+// under one language keeps its stored label after the UI language changes.
+fn terminal_slot_title_is_generic(title: &str) -> bool {
+    const LOCALES: [&str; 10] = [
+        "en", "zh-Hans", "zh-Hant", "ja", "ko", "de", "fr", "es", "pt-BR", "ru",
+    ];
+    LOCALES.iter().any(|locale| {
+        [
+            translate(locale, "terminal.default_format", "Terminal %d"),
+            translate(locale, "terminal.split.default_format", "Split %d"),
+        ]
+        .iter()
+        .any(|format| title_matches_numbered_format(title, format))
+    })
 }
 
 fn title_matches_numbered_format(title: &str, format: &str) -> bool {

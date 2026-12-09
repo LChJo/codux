@@ -91,8 +91,10 @@ pub struct TerminalBinding {
     pub carried_rules: Vec<Entry>,
 }
 impl TerminalBinding {
+    /// Display label: the terminal's own title. `ordinal` orders bindings and
+    /// is deliberately not part of the label.
     pub fn label(&self) -> String {
-        format!("T{:02} · {}", self.ordinal, self.title)
+        self.title.clone()
     }
 }
 

@@ -574,6 +574,30 @@ impl Store {
         }
         Ok(())
     }
+    pub fn set_terminal_title(&self, project: &str, id: &str, title: &str) -> R<()> {
+        let title = title.trim();
+        if title.is_empty() {
+            return Err("blackboard.terminal.title_required".into());
+        }
+        let conn = self.connect()?;
+        let changed = conn
+            .execute(
+                "UPDATE terminals SET title=?3 WHERE project_id=?1 AND terminal_id=?2 AND title!=?3",
+                params![project, id, title],
+            )
+            .map_err(err)?;
+        if changed == 0 && Self::terminal_conn(&conn, project, id)?.is_none() {
+            return Err("blackboard.terminal.not_found".into());
+        }
+        if changed > 0 {
+            conn.execute(
+                "UPDATE projects SET revision=revision+1 WHERE project_id=?1",
+                [project],
+            )
+            .map_err(err)?;
+        }
+        Ok(())
+    }
     pub fn finish_automatic(&self, project: &str, id: &str, generation: u64) -> R<()> {
         let conn = self.connect()?;
         conn.execute("UPDATE terminals SET automatic=0 WHERE project_id=?1 AND terminal_id=?2 AND automatic_generation=?3",params![project,id,generation]).map_err(err)?;
