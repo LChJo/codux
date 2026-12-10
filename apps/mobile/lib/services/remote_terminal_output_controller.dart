@@ -27,6 +27,7 @@ class RemoteTerminalOutputEffect {
     this.baselineScreenKeyframe,
     this.error,
     this.degraded = false,
+    this.screenOnly = false,
   });
 
   factory RemoteTerminalOutputEffect.fromJson(Map<String, dynamic> json) {
@@ -41,6 +42,7 @@ class RemoteTerminalOutputEffect {
       baselineScreenKeyframe: json['baselineScreenKeyframe'] as bool?,
       error: json['error'] as String?,
       degraded: json['degraded'] == true,
+      screenOnly: json['screenOnly'] == true,
     );
   }
 
@@ -57,6 +59,10 @@ class RemoteTerminalOutputEffect {
   /// The host refused to prove this baseline. The session keeps an empty
   /// screen plus live output instead of going permanently blank.
   final bool degraded;
+
+  /// The host could not prove the retained history but sent its exact current
+  /// screen, which is already installed. Only the history is missing.
+  final bool screenOnly;
 }
 
 /// Consumer-side terminal output controller. The orchestration state machine

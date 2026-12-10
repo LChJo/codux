@@ -189,6 +189,37 @@ impl<T> RemotePtySession<T> {
         Ok(())
     }
 
+    /// Install a screen-scoped baseline: the host's exact current grid and
+    /// nothing else. No history travels with it, so everything this viewer
+    /// retained is dropped instead of being merged with unprovable rows.
+    pub(crate) fn install_proven_screen(
+        &mut self, keyframe: &str, wraps: &[bool],
+        end: usize, sequence: TerminalSequence, cols: usize, rows: usize, instance: &str,
+    ) -> Result<(), &'static str> {
+        if cols == 0 || rows == 0 || keyframe.is_empty() || wraps.len() != rows {
+            return Err("Terminal screen baseline is malformed");
+        }
+        if self.verified_history_instance.as_deref().is_some_and(|old| old != instance)
+            || self.buffer_end.is_some_and(|old| old > end)
+        {
+            return Err("Terminal screen instance or watermark mismatch");
+        }
+        // The host grid is authoritative. Adopt its geometry before replaying
+        // the keyframe so a viewer that has not resized yet still installs it.
+        self.history_screen.resize(cols, rows);
+        self.history_screen.rebuild_from_baseline(b"", keyframe.as_bytes(), wraps);
+        self.selection_rebuild += 1;
+        // No retained rows survive, so no row identity can be proven.
+        self.proven_selection_epoch = None;
+        self.content.clear();
+        self.buffer_length = 0;
+        self.buffer_end = Some(end);
+        self.sequence = sequence;
+        self.verified_history_instance = Some(instance.to_owned());
+        self.reset_transient(false);
+        Ok(())
+    }
+
     pub fn replace_from_baseline(
         &mut self,
         content: &str,

@@ -816,6 +816,18 @@ impl RemoteResourceSubscriptionTarget {
     }
 }
 
+/// What a proven baseline may install on the viewer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TerminalHistoryScope {
+    /// Proven compact primary history plus the current grid keyframe.
+    #[default]
+    Full,
+    /// The exact current grid only. The retained history could not be proven,
+    /// so no history travels and none may be installed.
+    Screen,
+}
+
 /// V1 attests compact primary history from one atomic baseline, not raw replay.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -835,6 +847,9 @@ pub struct TerminalHistoryProof {
     pub primary_origin_complete: bool,
     pub line_limit_truncated: Option<bool>,
     pub char_limit_truncated: Option<bool>,
+    /// Absent on older proofs, which are always full-scope.
+    #[serde(default)]
+    pub history_scope: TerminalHistoryScope,
 }
 
 pub const TERMINAL_HISTORY_PROOF_VERSION: u64 = 1;
@@ -865,12 +880,66 @@ pub fn validate_terminal_history_proof(
     {
         return Err("Terminal history integrity proof binding mismatch");
     }
-    if !proof.primary_origin_complete || proof.line_limit_truncated != Some(false)
-        || proof.char_limit_truncated != Some(false)
-    {
-        return Err("Terminal history origin or compact export is not complete");
+    match proof.history_scope {
+        TerminalHistoryScope::Full => {
+            if !proof.primary_origin_complete || proof.line_limit_truncated != Some(false)
+                || proof.char_limit_truncated != Some(false)
+            {
+                return Err("Terminal history origin or compact export is not complete");
+            }
+        }
+        TerminalHistoryScope::Screen => {
+            // A screen-scoped baseline carries the current grid and nothing
+            // else; history that could not be proven must never ride along.
+            if proof.buffer_length != 0
+                || proof.margin_rows != 0
+                || proof.margin_rows_below != 0
+                || payload["data"].as_str() != Some("")
+                || payload["chunked"] == true
+            {
+                return Err("Screen-scoped terminal history must carry no history data");
+            }
+        }
     }
     Ok(proof)
+}
+
+/// The exact current grid can still be proven even when the retained history
+/// cannot: the keyframe, its wrapped rows and the proof come from one atomic
+/// baseline of the same PTY instance and request generation.
+fn screen_recoverable(window: &RemoteTerminalBufferWindow) -> bool {
+    window.history_proof.as_ref().is_some_and(|proof| {
+        proof.version == TERMINAL_HISTORY_PROOF_VERSION
+            && proof.history_scope == TerminalHistoryScope::Full
+            && !proof.session_id.is_empty()
+            && !proof.session_instance_id.is_empty()
+            && !proof.baseline_id.is_empty()
+            && proof.request_id.as_str() == window.request_id.as_deref().unwrap_or_default()
+            && !proof.request_id.is_empty()
+            && proof.cols > 0
+            && proof.rows > 0
+            && proof.margin_rows == 0
+            && proof.margin_rows_below == 0
+            && proof.output_seq >= 0
+            && window.output_seq == Some(proof.output_seq)
+            && window.buffer_end == Some(proof.buffer_end)
+            && window.screen_data.as_ref().is_some_and(|data| !data.is_empty())
+            && window.screen_wrapped_rows.as_ref().is_some_and(|rows| rows.len() == proof.rows)
+    })
+}
+
+/// Downgrade a baseline whose history is unprovable to the current grid alone.
+fn downgrade_to_screen_scope(window: &mut RemoteTerminalBufferWindow) {
+    window.data.clear();
+    window.offset = 0;
+    window.total_characters = 0;
+    window.has_previous = false;
+    window.truncated = false;
+    window.tail = true;
+    if let Some(proof) = window.history_proof.as_mut() {
+        proof.history_scope = TerminalHistoryScope::Screen;
+        proof.buffer_length = 0;
+    }
 }
 
 /// An unnegotiated or unproved tail must never carry renderable history.
@@ -884,7 +953,15 @@ pub fn protect_terminal_history(window: &mut RemoteTerminalBufferWindow, peer_ve
             && window.screen_wrapped_rows.as_ref().is_some_and(|rows| rows.len() == proof.rows)
             && proof.margin_rows == 0 && proof.margin_rows_below == 0
     });
-    if peer_version != Some(TERMINAL_HISTORY_PROOF_VERSION) || !valid || window.baseline_failed {
+    let negotiated = peer_version == Some(TERMINAL_HISTORY_PROOF_VERSION);
+    if negotiated && !window.baseline_failed && !valid && screen_recoverable(window) {
+        // Refusing outright left a re-attaching viewer with an empty screen.
+        // The current grid is exact even when the retained history is not, so
+        // ship the keyframe alone and let the viewer keep live output.
+        downgrade_to_screen_scope(window);
+        return;
+    }
+    if !negotiated || !valid || window.baseline_failed {
         window.baseline_failed = true;
         window.tail = true;
         window.data.clear();
@@ -1319,6 +1396,15 @@ fn terminal_buffer_payload(
     if window.baseline_failed {
         payload["baselineFailed"] = json!(true);
         payload["baselineError"] = json!(terminal_history_refusal_reason(window));
+    } else if window
+        .history_proof
+        .as_ref()
+        .is_some_and(|proof| proof.history_scope == TerminalHistoryScope::Screen)
+    {
+        // Not a failure: the grid is installable. The notice explains why the
+        // history behind it is missing.
+        payload["historyScope"] = json!("screen");
+        payload["historyNotice"] = json!(terminal_history_refusal_reason(window));
     }
     if let Some(request_id) = window.request_id.as_deref() {
         payload["requestId"] = json!(request_id);
@@ -1403,7 +1489,7 @@ mod tests {
             cols: 20, rows: 4, margin_rows: 0, margin_rows_below: 0,
             buffer_end: 10, buffer_length: 7, output_seq: 1,
             primary_origin_complete: true, line_limit_truncated: Some(false),
-            char_limit_truncated: Some(false),
+            char_limit_truncated: Some(false), history_scope: TerminalHistoryScope::Full,
         };
         let payload = json!({"historyProof":proof,"requestId":"req","bufferEnd":10,
             "bufferLength":7,"outputSeq":1,"startOffset":0,"tail":true,
@@ -1422,6 +1508,95 @@ mod tests {
         let mut missing = payload.clone();
         missing.as_object_mut().unwrap().remove("historyProof");
         assert!(validate_terminal_history_proof("session", "req", &missing).is_err());
+    }
+
+    #[test]
+    fn screen_scoped_proof_carries_the_grid_and_no_history() {
+        let proof = TerminalHistoryProof {
+            version: 1, session_id: "session".into(), session_instance_id: "instance".into(),
+            request_id: "req".into(), baseline_id: "unique".into(),
+            cols: 20, rows: 4, margin_rows: 0, margin_rows_below: 0,
+            buffer_end: 10, buffer_length: 0, output_seq: 1,
+            primary_origin_complete: false, line_limit_truncated: Some(false),
+            char_limit_truncated: Some(false), history_scope: TerminalHistoryScope::Screen,
+        };
+        let payload = json!({"historyProof":proof,"requestId":"req","bufferEnd":10,
+            "bufferLength":0,"outputSeq":1,"startOffset":0,"tail":true,
+            "hasPrevious":false,"truncated":false,"buffer":true,"data":""});
+        assert!(validate_terminal_history_proof("session", "req", &payload).is_ok());
+        // A screen-scoped proof may never smuggle history, chunks or a stacked
+        // viewport keyframe.
+        for (key, value) in [
+            ("data", json!("history")), ("bufferLength", json!(7)),
+            ("chunked", json!(true)),
+        ] {
+            let mut bad = payload.clone();
+            bad[key] = value;
+            assert!(validate_terminal_history_proof("session", "req", &bad).is_err(), "{key}");
+        }
+        let mut stacked = payload.clone();
+        stacked["historyProof"]["marginRows"] = json!(2);
+        assert!(validate_terminal_history_proof("session", "req", &stacked).is_err());
+
+        // An older proof without the field stays full-scope.
+        let mut legacy = payload.clone();
+        legacy["historyProof"].as_object_mut().unwrap().remove("historyScope");
+        legacy["historyProof"]["primaryOriginComplete"] = json!(true);
+        legacy["historyProof"]["bufferLength"] = json!(0);
+        assert!(validate_terminal_history_proof("session", "req", &legacy).is_ok());
+    }
+
+    #[test]
+    fn protect_downgrades_unprovable_history_to_the_current_grid() {
+        let proof = |origin: bool| TerminalHistoryProof {
+            version: 1, session_id: "session".into(), session_instance_id: "instance".into(),
+            request_id: "req".into(), baseline_id: "unique".into(),
+            cols: 20, rows: 2, margin_rows: 0, margin_rows_below: 0,
+            buffer_end: 10, buffer_length: 7, output_seq: 3,
+            primary_origin_complete: origin, line_limit_truncated: Some(false),
+            char_limit_truncated: Some(false), history_scope: TerminalHistoryScope::Full,
+        };
+        let window = |origin: bool| RemoteTerminalBufferWindow {
+            data: "history".into(), screen_data: Some("\x1b[Hscreen".into()),
+            screen_wrapped_rows: Some(vec![false, false]), offset: 0, total_characters: 7,
+            buffer_end: Some(10), truncated: false, output_seq: Some(3),
+            request_id: Some("req".into()), tail: true, has_previous: false,
+            baseline_failed: false, history_proof: Some(proof(origin)),
+        };
+
+        let mut unprovable = window(false);
+        protect_terminal_history(&mut unprovable, Some(1));
+        assert!(!unprovable.baseline_failed);
+        assert!(unprovable.data.is_empty());
+        assert_eq!(unprovable.total_characters, 0);
+        assert_eq!(unprovable.screen_data.as_deref(), Some("\x1b[Hscreen"));
+        let proof = unprovable.history_proof.as_ref().expect("proof");
+        assert_eq!(proof.history_scope, TerminalHistoryScope::Screen);
+        assert_eq!(proof.buffer_length, 0);
+        // The raw watermark survives so live frames keep their continuity.
+        assert_eq!(unprovable.buffer_end, Some(10));
+        let payload = &terminal_buffer_payloads(&unprovable, 3, Some(4096))[0];
+        assert_eq!(payload["historyScope"], "screen");
+        assert!(payload["historyNotice"].as_str().is_some());
+        assert!(payload.get("baselineFailed").is_none());
+        assert_eq!(payload["screenData"], "\x1b[Hscreen");
+
+        // A usable keyframe is required; without one the refusal stands.
+        let mut keyframe_less = window(false);
+        keyframe_less.screen_data = None;
+        protect_terminal_history(&mut keyframe_less, Some(1));
+        assert!(keyframe_less.baseline_failed);
+
+        // Wrapped rows that disagree with the proven geometry are not a grid.
+        let mut mismatched = window(false);
+        mismatched.screen_wrapped_rows = Some(vec![false]);
+        protect_terminal_history(&mut mismatched, Some(1));
+        assert!(mismatched.baseline_failed);
+
+        // An unnegotiated peer is never offered even a screen.
+        let mut legacy_peer = window(false);
+        protect_terminal_history(&mut legacy_peer, None);
+        assert!(legacy_peer.baseline_failed && legacy_peer.screen_data.is_none());
     }
 
     #[test]

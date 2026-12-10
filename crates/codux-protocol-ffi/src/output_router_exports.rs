@@ -294,8 +294,18 @@ impl FfiOutputRouter {
             return self.reject_history(session, "Terminal history geometry mismatch");
         }
         let data = assembled["data"].as_str().unwrap_or_default();
-        let mut effects: Vec<Value> = match self.router.install_proven_history(session, active, data, keyframe, &wraps,
-            proof.buffer_end, proof.output_seq, proof.cols, proof.rows, &proof.session_instance_id) {
+        let screen_only = proof.history_scope == codux_protocol::TerminalHistoryScope::Screen;
+        if screen_only && !data.is_empty() {
+            return self.reject_history(session, "Screen-scoped terminal history carried data");
+        }
+        let installed = if screen_only {
+            self.router.install_proven_screen(session, active, keyframe, &wraps,
+                proof.buffer_end, proof.output_seq, proof.cols, proof.rows, &proof.session_instance_id)
+        } else {
+            self.router.install_proven_history(session, active, data, keyframe, &wraps,
+                proof.buffer_end, proof.output_seq, proof.cols, proof.rows, &proof.session_instance_id)
+        };
+        let mut effects: Vec<Value> = match installed {
             Ok(effects) => effects.iter().map(|effect| effect.to_json()).collect(),
             Err(error) => return self.reject_history(session, error),
         };
@@ -307,6 +317,15 @@ impl FfiOutputRouter {
             if next <= end { continue; }
             end = next;
             effects.extend(self.router.accept(&message, active).iter().map(|e| e.to_json()));
+        }
+        if screen_only {
+            // The screen is installed and usable; only the history behind it
+            // is missing. Report that without failing the session.
+            effects.push(json!({
+                "kind":"historyRecoveryFailed", "sessionId":session, "degraded":true, "screenOnly":true,
+                "error": payload["historyNotice"].as_str()
+                    .unwrap_or("Terminal history recovery unavailable: baseline missing, unsupported or incomplete"),
+            }));
         }
         effects
     }
@@ -648,6 +667,7 @@ mod history_proof_tests {
                 buffer_end: raw_end, buffer_length: length, output_seq: 1,
                 primary_origin_complete: sample.primary_origin_complete,
                 line_limit_truncated: Some(history.line_limit_truncated), char_limit_truncated: Some(history.char_limit_truncated),
+                history_scope: Default::default(),
             }),
             data: history.data, screen_data: Some(screen.data), screen_wrapped_rows: Some(screen.wrapped_rows),
             offset: 0, total_characters: length, buffer_end: Some(raw_end), truncated: false,
@@ -781,6 +801,67 @@ mod history_proof_tests {
         let mut dirty = refused.clone();
         dirty["requestId"] = json!("again");
         dirty["data"] = json!("unproven");
+        let effects = accept(router, dirty);
+        assert!(has_effect(&effects, "historyRecoveryFailed"));
+        assert!(effects.as_array().unwrap().iter().all(|effect| effect["degraded"] != true));
+        codux_output_router_free(router);
+    }
+
+    #[test]
+    fn mobile_screen_only_baseline_installs_the_current_grid() {
+        let router = codux_output_router_new(200000, 200000);
+        start(router, "req");
+        let payload = json!({
+            "buffer": true, "tail": true, "requestId": "req",
+            "data": "", "offset": 0, "startOffset": 0, "bufferLength": 0,
+            "truncated": false, "hasPrevious": false,
+            "outputSeq": 5, "bufferEnd": 40,
+            "historyScope": "screen",
+            "historyNotice": "Terminal history recovery unavailable: the host VT backend cannot prove retained history origin",
+            "screenData": "\u{1b}[2J\u{1b}[HSCREEN-ONLY",
+            "screenWrappedRows": [false, false, false, false],
+            "historyProof": {
+                "version": 1, "sessionId": "s", "sessionInstanceId": "instance",
+                "requestId": "req", "baselineId": "baseline", "cols": 20, "rows": 4,
+                "marginRows": 0, "marginRowsBelow": 0, "bufferEnd": 40, "bufferLength": 0,
+                "outputSeq": 5, "primaryOriginComplete": false,
+                "lineLimitTruncated": false, "charLimitTruncated": false,
+                "historyScope": "screen",
+            },
+        });
+        let effects = accept(router, payload.clone());
+        assert!(has_effect(&effects, "markBufferReceived"));
+        let notice = effects.as_array().unwrap().iter()
+            .find(|effect| effect["kind"] == "historyRecoveryFailed")
+            .expect("the missing history is still reported");
+        assert_eq!(notice["degraded"], true);
+        assert_eq!(notice["screenOnly"], true);
+        assert!(notice["error"].as_str().unwrap().contains("cannot prove retained history origin"));
+
+        // The host grid is authoritative and installed, at the host geometry.
+        let snapshot: Value = serde_json::from_str(
+            &router_ref(router).unwrap().screen_snapshot_json("s").unwrap()
+        ).unwrap();
+        let text: String = snapshot["cells"].as_array().unwrap().iter()
+            .map(|cell| cell["text"].as_str().unwrap_or_default()).collect();
+        assert!(text.contains("SCREEN-ONLY"), "the host grid is installed: {text}");
+        assert_eq!(snapshot["cols"], 20);
+        assert_eq!(snapshot["rows"], 4);
+        // No history travelled, so none may be installed.
+        assert!(router_ref(router).unwrap().content("s").is_none());
+
+        // Live output keeps flowing on top of the installed screen.
+        accept(router, json!({"data":"LIVE","outputSeq":6,"bufferEnd":44}));
+        assert!(router_ref(router).unwrap().content("s").unwrap().contains("LIVE"));
+
+        // A screen-scoped baseline that smuggles history stays a hard rejection.
+        start(router, "again");
+        let mut dirty = payload.clone();
+        dirty["requestId"] = json!("again");
+        dirty["historyProof"]["requestId"] = json!("again");
+        dirty["data"] = json!("unproven");
+        dirty["bufferLength"] = json!(8);
+        dirty["historyProof"]["bufferLength"] = json!(8);
         let effects = accept(router, dirty);
         assert!(has_effect(&effects, "historyRecoveryFailed"));
         assert!(effects.as_array().unwrap().iter().all(|effect| effect["degraded"] != true));

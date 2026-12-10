@@ -342,6 +342,12 @@ impl TerminalRecovery {
             Ok(proof) => proof,
             Err(message) => { self.fail(message, forward); return; }
         };
+        if proof.history_scope == codux_protocol::TerminalHistoryScope::Screen {
+            // This viewer keeps its retained history and cannot merge a
+            // screen-only baseline with it, so it stays a reported failure.
+            self.fail("Hosted recovery received a screen-only baseline; this viewer requires proven history", forward);
+            return;
+        }
         let snapshot_id = payload["snapshotId"].as_str().map(str::to_owned);
         if self.history_proof.as_ref().is_some_and(|previous| previous != &proof || self.snapshot_id != snapshot_id) {
             self.fail("Hosted recovery mixed baseline proofs", forward);
@@ -2660,6 +2666,29 @@ mod tests {
         recovery.poll_ack(&forward);
         assert!(rx.try_recv().unwrap().baseline.unwrap().is_err());
         assert!(rx.try_recv().is_err(), "no prefix of an inconsistent held batch may escape");
+    }
+
+    #[test]
+    fn terminal_output_recovery_refuses_a_screen_only_baseline() {
+        let mut recovery = TerminalRecovery::new("req");
+        let (tx, rx) = mpsc::channel();
+        let forward: RuntimeTerminalFrameForwarder = Box::new(move |frame| tx.send(frame).unwrap());
+        let mut payload = proven_history(json!({
+            "buffer":true,"tail":true,"requestId":"req","data":"",
+            "screenData":"key","bufferEnd":7,"outputSeq":1
+        }));
+        payload["historyScope"] = json!("screen");
+        payload["historyProof"]["historyScope"] = json!("screen");
+        payload["historyProof"]["primaryOriginComplete"] = json!(false);
+        recovery.accept("session-1", payload, &forward);
+        let frame = rx.try_recv().unwrap();
+        let error = match frame.baseline.unwrap() {
+            Ok(_) => panic!("a screen-only baseline is not installable here"),
+            Err(error) => error,
+        };
+        assert!(error.contains("screen-only"), "{error}");
+        assert!(frame.bytes.is_empty());
+        assert!(rx.try_recv().is_err(), "nothing is installed or forwarded");
     }
 
     #[test]

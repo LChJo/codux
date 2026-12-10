@@ -201,6 +201,21 @@ extension _HomePageTerminal on HomeController {
         case RemoteTerminalOutputEffectKind.historyRecoveryFailed:
           final sessionId = effect.sessionId;
           if (sessionId == null) break;
+          if (effect.screenOnly) {
+            // The host sent its exact current screen without the history it
+            // could not prove, and that screen is already installed. Retries
+            // stay allowed: a later baseline refreshes the screen instead of
+            // re-reading a history that was never installable.
+            if (sessionId == _sessionId && mounted) {
+              CoduxLog.warn(
+                '[codux-flutter-terminal] screen-only baseline session=$sessionId error=${effect.error ?? ''}',
+              );
+              _showSnack(
+                effect.error ?? 'Terminal history is unavailable; showing the current screen',
+              );
+            }
+            break;
+          }
           _terminalBindingCoordinator.markHistoryRecoveryFailed(sessionId);
           _terminalBufferRetry.resetSession(sessionId);
           _viewportOwnerRefreshAfterBaseline.remove(sessionId);

@@ -58,11 +58,15 @@ fn t41_host_baseline_and_viewport_handoff() {
             assert_ne!(payload["baselineFailed"], true);
             assert!(payload["screenData"].as_str().unwrap().contains("T41-HOST-BASE"));
         } else {
-            assert_eq!(payload["baselineFailed"], true);
+            // A backend that cannot prove the retained origin still has an
+            // exact current grid, so it ships the screen alone.
+            assert_ne!(payload["baselineFailed"], true);
+            assert_eq!(payload["historyScope"], "screen");
             assert_eq!(payload["data"], "");
-            assert!(payload.get("screenData").is_none());
+            assert_eq!(payload["bufferLength"], 0);
+            assert!(payload["screenData"].as_str().unwrap().contains("T41-HOST-BASE"));
         }
-        println!("T41 real host {expected:?} wire baseline origin={} failed={}", payload["historyProof"]["primaryOriginComplete"], payload["baselineFailed"]);
+        println!("T41 real host {expected:?} wire baseline origin={} scope={} failed={}", payload["historyProof"]["primaryOriginComplete"], payload["historyScope"], payload["baselineFailed"]);
 
         let initial = terminals.viewport_state(&id).unwrap();
         let envelope = |kind: &str, payload: Value| RemoteEnvelope {
@@ -311,8 +315,15 @@ fn session_terminal_baseline_auto_claims_and_targets_only_subscribed_split() {
 
     let active_baseline = active_baseline.expect("active split receives a correlated response");
     assert_eq!(active_baseline["requestId"], "active-request");
-    assert_eq!(active_baseline["baselineFailed"], true);
-    assert!(active_baseline.get("screenData").is_none());
+    // The request claimed and resized the viewport first, which makes the
+    // retained history unprovable; the exact current grid still ships.
+    assert_ne!(active_baseline["baselineFailed"], true);
+    assert_eq!(active_baseline["historyScope"], "screen");
+    assert_eq!(active_baseline["data"], "");
+    assert!(
+        active_baseline["screenData"].as_str().is_some_and(|screen| screen.contains("active split")),
+        "the active split keeps its current screen",
+    );
     let projected = runtime.terminal_buffer_window(&session_a, 0,
         viewport_buffer_options(200000, Some("projection"), true, 72, 18)).unwrap();
     assert!(

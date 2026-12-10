@@ -114,6 +114,7 @@ impl TerminalBaselineSnapshot {
             primary_origin_complete: self.integrity.primary_origin_complete,
             line_limit_truncated: export.map(|e| e.line_limit_truncated),
             char_limit_truncated: export.map(|e| e.char_limit_truncated),
+            history_scope: codux_protocol::TerminalHistoryScope::Full,
         }
     }
 

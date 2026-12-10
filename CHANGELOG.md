@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- A phone that re-attaches to a terminal now shows the host's current screen instead of a blank one when the retained history cannot be proven. Claiming the viewport resizes the host PTY, and a resize, clear or scrollback shrink permanently makes the retained history unprovable, so recovery was refused outright and the session showed nothing. The host now sends its exact current grid with no history, the viewer installs that screen and keeps receiving live output, and the missing history is reported with the host's own reason.
+- When a host does refuse a baseline outright, the session keeps rendering live output and shows the host's refusal reason instead of going blank.
+
 ## [2.1.11] - 2026-12-09
 
 ### Changed

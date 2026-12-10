@@ -126,6 +126,7 @@ fn hosted_new_pane_preserves_live_marker_when_next_frame_erases_at_host_cursor()
                     buffer_end: 27, buffer_length: std::str::from_utf8(&history).unwrap().chars().count(),
                     output_seq: 1, primary_origin_complete: true,
                     line_limit_truncated: Some(false), char_limit_truncated: Some(false),
+                    history_scope: Default::default(),
                 }),
                 screen_data: key.data, wrapped_rows: key.wrapped_rows, buffer_end: 27, has_previous: false,
             })),

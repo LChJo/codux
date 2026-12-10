@@ -627,6 +627,30 @@ impl RemoteTerminalOutputRouter {
         Ok(effects)
     }
 
+    /// Install a screen-scoped baseline after the wire adapter validated its
+    /// proof: the host's current grid only, with every retained row dropped.
+    pub fn install_proven_screen(
+        &mut self, session_id: &str, active_session_id: Option<&str>,
+        keyframe: &str, wraps: &[bool], end: usize, sequence: TerminalSequence,
+        cols: usize, rows: usize, instance: &str,
+    ) -> Result<Vec<RemoteTerminalOutputEffect>, &'static str> {
+        self.session(session_id).install_proven_screen(keyframe, wraps, end, sequence, cols, rows, instance)?;
+        self.active_buffer_request_by_session.remove(session_id);
+        self.remove_restore_request(session_id);
+        self.gap_sessions.remove(session_id);
+        self.assembler.remove(session_id);
+        self.sequencer.observe(session_id, true, Some(sequence), Some(0), true);
+        self.bump_render(session_id);
+        let mut effects = Vec::new();
+        if active_session_id == Some(session_id) {
+            effects.push(RemoteTerminalOutputEffect::loading(false, RemoteTerminalBufferPhase::Requesting, None));
+            effects.push(RemoteTerminalOutputEffect::simple(RemoteTerminalOutputEffectKind::SessionUpdated, session_id));
+            effects.push(RemoteTerminalOutputEffect::mark_buffer_received(session_id, true));
+        }
+        effects.push(RemoteTerminalOutputEffect::ack(session_id, Some(sequence), Some(0)));
+        Ok(effects)
+    }
+
     pub fn reject_proven_history(&mut self, session_id: &str) {
         self.active_buffer_request_by_session.remove(session_id);
         self.remove_restore_request(session_id);

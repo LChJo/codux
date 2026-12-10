@@ -422,8 +422,8 @@
     },
     {
       "id": "c8cd308b-ee93-476e-8fce-d0186102c9cd",
-      "observedAt": "2026-11-18T04:22:07.990676Z",
-      "hash": "92707273528177be1d0506b27d850868d717eeb643996c9cd22eea2622b8a9fc",
+      "observedAt": "2026-12-10T16:11:25.304Z",
+      "hash": "f4ef1c3de8dff58002666ded91d62827015e0937af1dd03ee92b916904892746",
       "claim": "Regression coverage verifies legacy runtime tool settings are ignored and removed on save while global prompts and unrelated settings are preserved.",
       "kind": "source-code",
       "location": {
@@ -652,8 +652,8 @@
     },
     {
       "id": "6cfc084c-5ecf-4fb7-83aa-a1879ab67aa4",
-      "observedAt": "2026-12-05T22:40:47.521524Z",
-      "hash": "44786440083718508e2ee2f15eb867a6909c65488011b0e0ed88af268573e3a7",
+      "observedAt": "2026-12-10T16:11:25.304Z",
+      "hash": "fb0248772ce782016e2c666211006b73d0d43c9d98511fdbb2445d89dd42fa31",
       "claim": "The desktop hosted controller assembles request-scoped tail baseline chunks and reconciles held live frames against the atomic raw character watermark before forwarding a replacement frame.",
       "kind": "source-code",
       "location": {
@@ -722,8 +722,8 @@
     },
     {
       "id": "8e6bb2f0-3d47-4ed8-9471-6eb47bab0f03",
-      "observedAt": "2026-12-09T09:45:00.000Z",
-      "hash": "6aa313a4450a29371ded30459bb9682c750afbc693ccfdd5559e392ef75b3116",
+      "observedAt": "2026-12-10T16:11:25.304Z",
+      "hash": "2aa33bfa56b5ad74415cd44af5ae73ee16bda9281d06c50f5085b919aa111ade",
       "claim": "The local FFI render snapshot supplies a row-coordinate epoch and proven-rebuild revision without changing the wire keyframe. The same snapshot carries image placements on every read and image bytes once per image, with per-image and per-snapshot byte budgets and an explicit re-request. Placement geometry includes the pixel source rectangle, the cell offsets and the display fit.",
       "kind": "source-code",
       "location": {
@@ -732,8 +732,8 @@
     },
     {
       "id": "239ea190-259f-425a-b924-f509056d468a",
-      "observedAt": "2026-12-06T09:05:05.478777Z",
-      "hash": "4fad74d398743d42306f47a5a749bfac25e5b57fc18f4edd979328090fc05b12",
+      "observedAt": "2026-12-10T16:11:25.304Z",
+      "hash": "422597f8e7df81cb6713957eded0091facf9c5aba9b2ddfdbc07be63e00f8831",
       "claim": "Only a verified retained primary history prefix preserves the previous row-coordinate epoch across a baseline rebuild.",
       "kind": "source-code",
       "location": {
@@ -742,8 +742,8 @@
     },
     {
       "id": "4e3a0172-bd9a-456a-b534-aed144ab91e4",
-      "observedAt": "2026-12-06T09:40:47.383668Z",
-      "hash": "222428d93924060cf9ceea8858af01e9e7f2dd51b2bef4d91e6ab4fe89b23f76",
+      "observedAt": "2026-12-10T16:11:25.304Z",
+      "hash": "f971d11495d19bc56d867ebd30ff1b842fc80e82faa4931abb5ac950fd2da92b",
       "claim": "Explicit localhost smoke-loopback probes exercised formal serve pairing, authorization, host.info V1 and a real short PTY atomic history response through the dispatcher; the headless core installed the proof. Desktop controller same-run held-live remains unverified.",
       "kind": "document",
       "location": {
@@ -962,8 +962,8 @@
     },
     {
       "id": "13f7086a-c267-4a59-b4d1-840710ca3299",
-      "observedAt": "2026-12-08T08:50:01.056Z",
-      "hash": "c9c3f21e92b9ab6d567f904eb73936b6e49fddbe262a25a606d2d252e72a4089",
+      "observedAt": "2026-12-10T16:11:25.304Z",
+      "hash": "285ff363af4669e9b0824fac8d6303155fa91cfec9d3e0dd03d096196171366e",
       "claim": "The actual host VT engine is constructed before the PTY child starts; its identity is applied to the final environment, and the responder writer is bound before output is processed.",
       "kind": "source-code",
       "location": {
@@ -1112,8 +1112,8 @@
     },
     {
       "id": "be3789ba-4aa9-405e-a543-d5fa90a10803",
-      "observedAt": "2026-12-09T16:00:52.034Z",
-      "hash": "983c6bb670485a294a29a126f53adcc4bb5ef14355c3e13d66805af0d9a695b1",
+      "observedAt": "2026-12-10T16:11:25.304Z",
+      "hash": "dec227f0e5b74d873f4be54f1dff356b221b2384e70053f736c801c5fe39d5ae",
       "claim": "The output router exposes a request-images entry point so a viewer that dropped its decoded cache can ask for image bytes again.",
       "kind": "source-code",
       "location": {
@@ -1222,8 +1222,8 @@
     },
     {
       "id": "5adb258b-cc59-47b0-a75f-7b5eace79611",
-      "observedAt": "2026-12-09T16:00:52.034Z",
-      "hash": "983c6bb670485a294a29a126f53adcc4bb5ef14355c3e13d66805af0d9a695b1",
+      "observedAt": "2026-12-10T16:11:25.304Z",
+      "hash": "dec227f0e5b74d873f4be54f1dff356b221b2384e70053f736c801c5fe39d5ae",
       "claim": "The mobile FFI router degrades a host-declared baseline refusal to an empty screen plus live output, acknowledges the refused window, suppresses a futile resync and reports the host reason; only integrity violations stay hard rejections.",
       "kind": "source-code",
       "location": {
@@ -1232,8 +1232,8 @@
     },
     {
       "id": "fdfb8b78-b229-464c-b3c8-b276f7038387",
-      "observedAt": "2026-12-09T16:00:52.034Z",
-      "hash": "c2e03984013702c4d3793dac2e9621322c2010a686d0d734613ab9c40d599ec7",
+      "observedAt": "2026-12-10T16:11:25.304Z",
+      "hash": "395605efc91c098719e6d1ee9758c72634e479691c80df9351d8e38b5fdfabba",
       "claim": "A refused baseline carries a specific reason (missing proof, unprovable retained origin, truncated export) instead of one opaque sentence.",
       "kind": "source-code",
       "location": {
@@ -1248,6 +1248,66 @@
       "kind": "source-code",
       "location": {
         "path": "apps/mobile/lib/services/terminal_input_reliable_sender.dart"
+      }
+    },
+    {
+      "id": "fbd6b34f-0488-4160-a016-6bbaeb37a05f",
+      "observedAt": "2026-12-10T16:05:48.610Z",
+      "hash": "395605efc91c098719e6d1ee9758c72634e479691c80df9351d8e38b5fdfabba",
+      "claim": "A negotiated V1 baseline whose retained history cannot be proven is downgraded to a screen-scoped baseline carrying the exact current grid keyframe, zero history and the refusal notice; a missing keyframe, mismatched wrapped rows, a stacked viewport keyframe or an unnegotiated peer keeps the full refusal.",
+      "kind": "source-code",
+      "location": {
+        "path": "crates/codux-protocol/src/lib.rs"
+      }
+    },
+    {
+      "id": "56a175a0-f6d0-4cf1-9619-a1f35caef5d9",
+      "observedAt": "2026-12-10T16:05:48.610Z",
+      "hash": "422597f8e7df81cb6713957eded0091facf9c5aba9b2ddfdbc07be63e00f8831",
+      "claim": "A viewer installs a screen-scoped baseline as a fresh screen at the host geometry and drops every retained row; live output continues on the normal watermark checks.",
+      "kind": "source-code",
+      "location": {
+        "path": "crates/codux-terminal-core/src/remote_pty.rs"
+      }
+    },
+    {
+      "id": "8daceb7a-9671-4059-a23b-4f7e63527b42",
+      "observedAt": "2026-12-10T16:05:48.610Z",
+      "hash": "dec227f0e5b74d873f4be54f1dff356b221b2384e70053f736c801c5fe39d5ae",
+      "claim": "The mobile FFI accepts a screen-scoped baseline, installs the host grid, reports the missing history as degraded and screen-only, and keeps a hard rejection for a screen-scoped payload that carries data.",
+      "kind": "source-code",
+      "location": {
+        "path": "crates/codux-protocol-ffi/src/output_router_exports.rs"
+      }
+    },
+    {
+      "id": "4b64ec5f-c4cc-4481-910e-007ae38a981f",
+      "observedAt": "2026-12-10T16:05:48.610Z",
+      "hash": "fb0248772ce782016e2c666211006b73d0d43c9d98511fdbb2445d89dd42fa31",
+      "claim": "The desktop hosted controller refuses a screen-only baseline and keeps its existing screen, because it must preserve its own retained history.",
+      "kind": "source-code",
+      "location": {
+        "path": "apps/desktop/runtime/src/remote/controller.rs"
+      }
+    },
+    {
+      "id": "dc81a7b5-fea2-430e-ba65-9a40b0eb7c86",
+      "observedAt": "2026-12-10T16:05:48.610Z",
+      "hash": "7d8b3a6671f970d6b0d6cbeb74732583f4b2cbd4aa87bb1fd6f9501c272d1551",
+      "claim": "A screen-only baseline reports the missing history without blocking later baseline retries, so a later baseline can refresh the screen.",
+      "kind": "source-code",
+      "location": {
+        "path": "apps/mobile/lib/screens/home/state/terminal.dart"
+      }
+    },
+    {
+      "id": "59aed722-aa64-4830-8ec0-010c694f2f81",
+      "observedAt": "2026-12-10T16:05:48.610Z",
+      "hash": "7a2cd54296be3e8dc640eaa49833b491a5d408fe5c3b546c29749615f3409900",
+      "claim": "Screen-scoped baselines are part of the V1 terminal history recovery contract.",
+      "kind": "document",
+      "location": {
+        "path": "docs/protocol.md"
       }
     }
   ],

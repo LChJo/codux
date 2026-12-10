@@ -369,9 +369,36 @@ fn atomic_window_projection_and_peer_gate_keep_false_distinct_from_missing() {
     fixture.screen.lock().set_scrollback(2000);
     let mut shifted = window(fixture.sample(200000, None));
     protect_terminal_history(&mut shifted, Some(1));
-    let rejected = &terminal_buffer_payloads(&shifted, 7, Some(4096))[0];
+    // The retained history is unprovable, but the current grid is exact: the
+    // baseline downgrades to the screen alone instead of refusing outright.
+    let downgraded = &terminal_buffer_payloads(&shifted, 7, Some(4096))[0];
+    assert!(downgraded.get("baselineFailed").is_none());
+    assert_eq!(downgraded["historyScope"], "screen");
+    assert_eq!(downgraded["data"], "");
+    assert_eq!(downgraded["bufferLength"], 0);
+    assert_eq!(downgraded["historyProof"]["historyScope"], "screen");
+    assert_eq!(downgraded["historyProof"]["bufferLength"], 0);
+    assert_eq!(downgraded["historyProof"]["primaryOriginComplete"], false);
+    assert!(downgraded["screenData"].as_str().is_some_and(|data| !data.is_empty()));
+    assert_eq!(
+        downgraded["screenWrappedRows"].as_array().map(Vec::len),
+        downgraded["historyProof"]["rows"].as_u64().map(|rows| rows as usize),
+    );
+    assert!(
+        downgraded["historyNotice"].as_str().is_some_and(|notice| notice.contains("cannot prove retained history origin")),
+        "the notice keeps the real refusal reason",
+    );
+    assert!(codux_protocol::validate_terminal_history_proof("session", "req", downgraded).is_ok());
+
+    // Without a usable keyframe there is nothing installable, so the refusal
+    // stays a refusal.
+    let mut keyframe_less = window(fixture.sample(200000, None));
+    keyframe_less.screen_data = None;
+    protect_terminal_history(&mut keyframe_less, Some(1));
+    let rejected = &terminal_buffer_payloads(&keyframe_less, 7, Some(4096))[0];
     assert_eq!(rejected["baselineFailed"], true);
     assert_eq!(rejected["data"], "");
+    assert!(rejected.get("screenData").is_none());
     assert_eq!(rejected["historyProof"]["primaryOriginComplete"], false);
 }
 

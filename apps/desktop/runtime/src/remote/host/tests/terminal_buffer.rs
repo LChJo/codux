@@ -332,9 +332,13 @@ fn remote_terminal_buffer_window_tail_includes_target_viewport_keyframe() {
     let baseline = envelope.payload;
 
     assert_eq!(baseline["tail"], true);
-    assert_eq!(baseline["baselineFailed"], true);
+    // A 128-character export budget truncates the history, so only the exact
+    // current grid ships.
+    assert_ne!(baseline["baselineFailed"], true);
+    assert_eq!(baseline["historyScope"], "screen");
     assert_eq!(baseline["data"], "");
-    assert!(baseline.get("screenData").is_none());
+    assert_eq!(baseline["bufferLength"], 0);
+    assert!(baseline["screenData"].as_str().is_some_and(|screen| screen.contains("mobile keyframe")));
     let projection = runtime.terminal_buffer_window(&session_id, 0,
         viewport_buffer_options(128, Some("projection"), true, 72, 18)).unwrap();
     let screen_data = projection.screen_data.as_deref().expect("target viewport projection must carry keyframe");
@@ -429,9 +433,13 @@ fn terminal_resource_subscribe_baseline_keyframe_for_alt_screen() {
 
     assert_eq!(baseline["requestId"], "request-1");
     assert_eq!(baseline["tail"], true);
-    assert_eq!(baseline["baselineFailed"], true);
+    // An alternate-screen TUI has no provable primary history, but its grid is
+    // exact: the baseline carries the screen alone.
+    assert_ne!(baseline["baselineFailed"], true);
+    assert_eq!(baseline["historyScope"], "screen");
     assert_eq!(baseline["data"], "");
-    assert!(baseline.get("screenData").is_none());
+    assert_eq!(baseline["bufferLength"], 0);
+    assert!(baseline["screenData"].as_str().is_some_and(|screen| screen.contains("ALT_UI")));
     assert!(baseline["historyProof"]["lineLimitTruncated"].is_null());
     let projection = runtime.terminal_buffer_window(&session_id, 0,
         buffer_options(64, Some("projection"), true)).unwrap();

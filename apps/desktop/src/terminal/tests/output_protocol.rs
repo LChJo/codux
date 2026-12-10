@@ -539,6 +539,7 @@ fn hosted_verified_history_rejects_unknown_and_mismatched_origin_before_install(
         margin_rows: 0, margin_rows_below: 0, buffer_end: 100,
         buffer_length: history.chars().count(), output_seq: 1, primary_origin_complete: true,
         line_limit_truncated: Some(false), char_limit_truncated: Some(false),
+        history_scope: Default::default(),
     };
     assert!(state.apply_verified_hosted_baseline(history.as_bytes(), &baseline).is_err());
     baseline.history_proof = Some(proof.clone());
@@ -590,6 +591,7 @@ fn hosted_ghostty_client_rejects_truncated_long_history() {
             margin_rows: 0, margin_rows_below: 0, buffer_end: end,
             buffer_length: end, output_seq: 1, primary_origin_complete: true,
             line_limit_truncated: Some(false), char_limit_truncated: Some(false),
+            history_scope: Default::default(),
         }),
         screen_data: key.data, wrapped_rows: key.wrapped_rows,
         buffer_end: end, has_previous: false,
@@ -635,6 +637,7 @@ fn hosted_ghostty_client_accepts_exact_short_history() {
             margin_rows: 0, margin_rows_below: 0, buffer_end: end,
             buffer_length: end, output_seq: 1, primary_origin_complete: true,
             line_limit_truncated: Some(false), char_limit_truncated: Some(false),
+            history_scope: Default::default(),
         }),
         screen_data: key.data.clone(), wrapped_rows: key.wrapped_rows.clone(),
         buffer_end: end, has_previous: false,

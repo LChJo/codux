@@ -66,7 +66,8 @@ negotiation; host.info is discovery, not permission to accept an unproved reply.
   "outputSeq": 7,
   "primaryOriginComplete": true,
   "lineLimitTruncated": false,
-  "charLimitTruncated": false
+  "charLimitTruncated": false,
+  "historyScope": "full"
 }
 ```
 
@@ -106,6 +107,30 @@ is no fallback to the old history path. The new/new combination permits
 bounded, complete compact recovery when all checks pass. New/old and old/new
 refuse unknown history. Old/old remains unchanged, with its residual
 ambiguity; this protocol does not protect already deployed old/old peers.
+
+### Screen-scoped baselines
+
+A negotiated V1 baseline whose retained history cannot be proven — an
+unprovable origin after a resize, clear or scrollback shrink, a truncated
+compact export, an alternate-screen session, or a structural mismatch — is
+downgraded instead of refused whenever the current grid itself is still
+exact. The host sends the same correlated `terminal.output` buffer with
+`historyProof.historyScope: "screen"`, `bufferLength: 0`, empty `data`, no
+chunking, the unstacked physical `screenData` with its `screenWrappedRows`,
+the unchanged `bufferEnd`/`outputSeq` watermark, and a `historyNotice`
+carrying the refusal reason. The keyframe, wrapped rows and proof still come
+from one atomic baseline of the same PTY instance and request generation. A
+missing keyframe, a wrapped-row count that disagrees with `rows`, a stacked
+viewport keyframe or an unnegotiated peer keeps the full refusal.
+
+A controller installs a screen-scoped baseline as a fresh screen at the
+host's geometry and drops every row it retained: no history travelled, so
+none may be merged. Live output continues on top of it through the normal
+watermark checks, and the viewer reports the missing history without failing
+the session. A viewer that must preserve its own retained history (the
+desktop hosted pane) refuses a screen-scoped baseline and keeps its existing
+screen. Older controllers reject it as an unproved baseline, which is the
+behaviour they already had.
 
 ## Terminal Input Delivery
 

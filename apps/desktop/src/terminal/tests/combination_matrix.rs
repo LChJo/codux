@@ -48,6 +48,7 @@ fn baseline(
         primary_origin_complete: export.primary_origin_complete,
         line_limit_truncated: Some(history.line_limit_truncated),
         char_limit_truncated: Some(history.char_limit_truncated),
+        history_scope: Default::default(),
     };
     (
         history.data,
