@@ -13,15 +13,20 @@ export function readWindowsMetadata(root, target, ghostty) {
   const output = path.join(temp, "metadata.json");
   const fd = fs.openSync(output, "w");
   try {
-    const args = ["metadata", "--locked", "--offline", "--format-version", "1", "--filter-platform", target];
+    // `--locked` keeps Cargo.lock authoritative; the resolution itself must be
+    // allowed to fetch. Workspace metadata covers build and dev dependencies of
+    // every member, including crates the release build never downloads, so an
+    // offline run fails on a runner whose registry cache only holds what the
+    // build needed.
+    const args = ["metadata", "--locked", "--format-version", "1", "--filter-platform", target];
     if (ghostty) args.push("--features", "codux/ghostty-vt");
     const result = spawnSync("cargo", args, {
       cwd: root,
-      env: { ...process.env, CARGO_NET_OFFLINE: "true" },
+      env: { ...process.env },
       stdio: ["ignore", fd, "inherit"],
     });
     if (result.error) throw result.error;
-    if (result.status !== 0) throw new Error(`Offline cargo metadata failed: ${result.status}`);
+    if (result.status !== 0) throw new Error(`Cargo metadata failed: ${result.status}`);
     return JSON.parse(fs.readFileSync(output, "utf8"));
   } finally {
     fs.closeSync(fd);
