@@ -1,6 +1,6 @@
 [package]
 name = "codux-runtime"
-version = "2.1.11"
+version = "2.1.12"
 edition = "2024"
 
 [features]
