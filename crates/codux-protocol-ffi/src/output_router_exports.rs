@@ -15,6 +15,9 @@ pub struct FfiOutputRouter {
     router: RemoteTerminalOutputRouter,
     pending: HashMap<String, ProofRecovery>,
     rejected: HashSet<String>,
+    /// Sessions whose host explicitly refused to prove a baseline. They keep an
+    /// empty screen plus authoritative live output instead of dying forever.
+    degraded: HashSet<String>,
     max_buffer: usize,
     watermarks: HashMap<String, (usize, i64)>,
 }
@@ -88,25 +91,87 @@ impl FfiOutputRouter {
     fn reject_history(&mut self, session: &str, error: &str) -> Vec<Value> {
         self.pending.remove(session);
         self.rejected.insert(session.to_owned());
+        self.degraded.remove(session);
         self.router.reject_proven_history(session);
         vec![json!({"kind":"historyRecoveryFailed", "sessionId":session, "error":error})]
+    }
+
+    /// The host explicitly refused to prove this baseline. Degrade to an empty
+    /// screen plus live output instead of a permanently dead session: no
+    /// unproven history is ever rendered, but authoritative live frames keep
+    /// flowing and the host's real refusal reason reaches the viewer.
+    fn degrade_history(&mut self, session: &str, message: &Value, active: Option<&str>) -> Vec<Value> {
+        let payload = &message["payload"];
+        let Some(recovery) = self.pending.remove(session) else {
+            return self.reject_history(session, "Terminal history request expired");
+        };
+        // A refusal must never carry renderable history. Anything else stays a
+        // hard integrity rejection.
+        let refused_clean = payload["data"].as_str().is_some_and(str::is_empty)
+            && payload.get("screenData").and_then(Value::as_str).map(str::is_empty).unwrap_or(true)
+            && payload["chunked"] != true;
+        if !refused_clean {
+            return self.reject_history(session, "Refused terminal history carried renderable data");
+        }
+        let error = payload["baselineError"].as_str()
+            .unwrap_or("Host rejected terminal history recovery").to_owned();
+        // Seed the live watermark from the refused baseline so later frames
+        // keep their continuity checks.
+        if let (Some(end), Some(sequence)) = (
+            payload["bufferEnd"].as_u64().and_then(|end| usize::try_from(end).ok()),
+            payload["outputSeq"].as_i64(),
+        ) {
+            self.watermarks.insert(session.to_owned(), (end, sequence));
+        }
+        self.degraded.insert(session.to_owned());
+        let mut effects: Vec<Value> = self.router.accept(message, active)
+            .iter().map(|effect| effect.to_json()).collect();
+        for (_, held) in recovery.held {
+            effects.extend(self.router.accept(&held, active)
+                .iter().map(|effect| effect.to_json()).collect::<Vec<Value>>());
+        }
+        // The host already refused this baseline. A resync cannot succeed, and
+        // every attempt re-exports the whole history on the host.
+        effects.retain(|effect| effect["kind"] != "requestBaselineResync");
+        if active == Some(session) {
+            effects.push(json!({"kind":"sessionUpdated", "sessionId":session}));
+        }
+        effects.push(json!({
+            "kind":"historyRecoveryFailed", "sessionId":session, "error":error, "degraded":true,
+        }));
+        effects
+    }
+
+    /// Drop a live frame that cannot be proven continuous. A degraded session
+    /// has no repair path, so it keeps its screen instead of blacking out.
+    fn refuse_live(&mut self, session: &str, payload: &Value, error: &'static str) -> Vec<Value> {
+        if self.degraded.contains(session) {
+            return vec![json!({
+                "kind":"ack", "sessionId":session,
+                "outputSeq": payload["outputSeq"], "bufferLength": payload["bufferLength"],
+            })];
+        }
+        self.reject_history(session, error)
     }
 
     fn start_buffer_request(&mut self, session: &str, request: &str, require: bool, reset: bool, replace: bool) -> bool {
         if !self.router.start_buffer_request(session, request, require, reset, replace) { return false; }
         self.pending.insert(session.to_owned(), ProofRecovery::new(self.max_buffer));
         self.rejected.remove(session);
+        self.degraded.remove(session);
         true
     }
 
     fn bind_session(&mut self, session: &str, require: bool) {
         self.pending.remove(session);
+        self.degraded.remove(session);
         self.router.bind_session(session, require);
     }
 
     fn remove_session(&mut self, session: &str) {
         self.pending.remove(session);
         self.rejected.remove(session);
+        self.degraded.remove(session);
         self.watermarks.remove(session);
         self.router.remove_session(session);
     }
@@ -129,6 +194,7 @@ impl FfiOutputRouter {
     fn reset_all(&mut self) {
         self.pending.clear();
         self.rejected.clear();
+        self.degraded.clear();
         self.watermarks.clear();
         self.router.reset_all();
     }
@@ -138,6 +204,7 @@ impl FfiOutputRouter {
         for session in &evicted {
             self.pending.remove(session);
             self.rejected.remove(session);
+            self.degraded.remove(session);
             self.watermarks.remove(session);
         }
         evicted
@@ -170,10 +237,10 @@ impl FfiOutputRouter {
                     let (Some(next), Some(seq)) = (
                         payload["bufferEnd"].as_u64().and_then(|n| usize::try_from(n).ok()),
                         payload["outputSeq"].as_i64(),
-                    ) else { return self.reject_history(session, "Live output authority unavailable"); };
+                    ) else { return self.refuse_live(session, payload, "Live output authority unavailable"); };
                     if next <= previous { return Vec::new(); }
                     if seq <= sequence || next.checked_sub(data.chars().count()).is_none_or(|start| start > previous) {
-                        return self.reject_history(session, "Live output interval is discontinuous");
+                        return self.refuse_live(session, payload, "Live output interval is discontinuous");
                     }
                     self.watermarks.insert(session.to_owned(), (next, seq));
                 }
@@ -187,6 +254,10 @@ impl FfiOutputRouter {
             return self.reject_history(session, "Unrequested terminal history");
         };
         if payload["requestId"].as_str().is_some_and(|id| id != request) { return Vec::new(); }
+        // A host-declared refusal degrades instead of killing the session.
+        if payload["baselineFailed"] == true {
+            return self.degrade_history(session, message, active);
+        }
         let Some(recovery) = self.pending.get_mut(session) else {
             return self.reject_history(session, "Terminal history request expired");
         };
@@ -264,7 +335,8 @@ pub extern "C" fn codux_output_router_new(
     let max_cached = usize::try_from(max_cached_chars).unwrap_or(2_000_000);
     Box::into_raw(Box::new(FfiOutputRouter {
         router: RemoteTerminalOutputRouter::new(max_buffer, max_cached),
-        pending: HashMap::new(), rejected: HashSet::new(), max_buffer, watermarks: HashMap::new(),
+        pending: HashMap::new(), rejected: HashSet::new(), degraded: HashSet::new(),
+        max_buffer, watermarks: HashMap::new(),
     }))
 }
 
@@ -660,6 +732,58 @@ mod history_proof_tests {
         assert!(!has_effect(&effects, "ack"));
         assert_eq!(router_ref(router).unwrap().screen_snapshot_json("s").unwrap(), before);
         assert_eq!(router_ref(router).unwrap().content("s").unwrap(), before_content);
+        codux_output_router_free(router);
+    }
+
+    #[test]
+    fn mobile_host_refusal_degrades_to_live_output() {
+        let router = codux_output_router_new(200000, 200000);
+        start(router, "req");
+        let refused = json!({
+            "buffer": true, "tail": true, "requestId": "req",
+            "data": "", "offset": 0, "startOffset": 0, "bufferLength": 0,
+            "truncated": false, "hasPrevious": false,
+            "outputSeq": 5, "bufferEnd": 40,
+            "baselineFailed": true,
+            "baselineError": "Terminal history recovery unavailable: the host VT backend cannot prove retained history origin",
+            "historyProof": {
+                "version": 1, "sessionId": "s", "sessionInstanceId": "instance",
+                "requestId": "req", "baselineId": "baseline", "cols": 80, "rows": 24,
+                "marginRows": 0, "marginRowsBelow": 0, "bufferEnd": 40, "bufferLength": 0,
+                "outputSeq": 5, "primaryOriginComplete": false,
+                "lineLimitTruncated": false, "charLimitTruncated": false,
+            },
+        });
+        let effects = accept(router, refused.clone());
+        let failure = effects.as_array().unwrap().iter()
+            .find(|effect| effect["kind"] == "historyRecoveryFailed")
+            .expect("a host refusal must still be reported");
+        assert_eq!(failure["degraded"], true);
+        assert_eq!(
+            failure["error"],
+            "Terminal history recovery unavailable: the host VT backend cannot prove retained history origin"
+        );
+        // The host already refused; asking again only re-exports its history.
+        assert!(!has_effect(&effects, "requestBaselineResync"));
+
+        // Authoritative live output keeps flowing on the degraded session.
+        accept(router, json!({"data":"LIVE-1","outputSeq":6,"bufferEnd":46}));
+        assert!(router_ref(router).unwrap().content("s").unwrap().contains("LIVE-1"));
+
+        // A frame that cannot be proven continuous is dropped, never fatal.
+        let dropped = accept(router, json!({"data":"GAP","outputSeq":9,"bufferEnd":200}));
+        assert!(has_effect(&dropped, "ack"));
+        assert!(!has_effect(&dropped, "historyRecoveryFailed"));
+        assert!(router_ref(router).unwrap().content("s").unwrap().contains("LIVE-1"));
+
+        // A refusal that carries renderable history stays a hard rejection.
+        start(router, "again");
+        let mut dirty = refused.clone();
+        dirty["requestId"] = json!("again");
+        dirty["data"] = json!("unproven");
+        let effects = accept(router, dirty);
+        assert!(has_effect(&effects, "historyRecoveryFailed"));
+        assert!(effects.as_array().unwrap().iter().all(|effect| effect["degraded"] != true));
         codux_output_router_free(router);
     }
 

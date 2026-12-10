@@ -206,6 +206,11 @@ extension _HomePageTerminal on HomeController {
           _viewportOwnerRefreshAfterBaseline.remove(sessionId);
           if (sessionId == _sessionId && mounted) {
             _applyState(() => _setTerminalBufferLoading(false));
+            // A degraded session keeps rendering live output; only the missing
+            // history is reported, with the host's own reason.
+            CoduxLog.warn(
+              '[codux-flutter-terminal] history recovery failed session=$sessionId degraded=${effect.degraded} error=${effect.error ?? ''}',
+            );
             _showSnack(effect.error ?? 'Terminal history recovery failed');
           }
         case RemoteTerminalOutputEffectKind.requestBaselineResync:

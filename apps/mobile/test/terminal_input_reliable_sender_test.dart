@@ -5,38 +5,35 @@ import 'package:codux_flutter/services/terminal_input_reliable_sender.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
-  test(
-    'cancelling pending input after rejection preserves the session block',
-    () {
-      final sent = <RelayEnvelope>[];
-      final sender = TerminalInputReliableSender(
-        send: (message) {
-          sent.add(message);
-          return true;
+  test('a host rejection closes only the answered input', () {
+    final sent = <RelayEnvelope>[];
+    final sender = TerminalInputReliableSender(
+      send: (message) {
+        sent.add(message);
+        return true;
+      },
+    );
+    sender.onResult = (result) {
+      sender.clear(sessionId: result.sessionId, unblock: false);
+    };
+    sender.send(sessionId: 's', data: 'a', source: 'test');
+    sender.send(sessionId: 's', data: 'b', source: 'test');
+    sender.handleAck(
+      RelayEnvelope(
+        type: 'terminal.input.ack',
+        sessionId: 's',
+        payload: {
+          'inputId': (sent.first.payload as Map)['inputId'],
+          'status': 'rejected',
         },
-      );
-      sender.onResult = (result) {
-        sender.clear(sessionId: result.sessionId, unblock: false);
-      };
-      sender.send(sessionId: 's', data: 'a', source: 'test');
-      sender.send(sessionId: 's', data: 'b', source: 'test');
-      sender.handleAck(
-        RelayEnvelope(
-          type: 'terminal.input.ack',
-          sessionId: 's',
-          payload: {
-            'inputId': (sent.first.payload as Map)['inputId'],
-            'status': 'rejected',
-          },
-        ),
-      );
-      expect(sender.pendingCount, 0);
-      expect(sender.send(sessionId: 's', data: 'c', source: 'test'), isFalse);
-      sender.clear(sessionId: 's');
-      expect(sender.send(sessionId: 's', data: 'c', source: 'test'), isTrue);
-      sender.dispose();
-    },
-  );
+      ),
+    );
+    expect(sender.pendingCount, 0);
+    // The session stays usable: the refused input is never replayed, but new
+    // typing must not be blocked until a reconnect.
+    expect(sender.send(sessionId: 's', data: 'c', source: 'test'), isTrue);
+    sender.dispose();
+  });
 
   test('last attempt waits its full ACK window before becoming uncertain', () {
     final timers = <_FakeTimer>[];
@@ -139,7 +136,7 @@ void main() {
   });
 
   for (final status in ['rejected', 'uncertain']) {
-    test('$status ACK fails closed until session reset', () {
+    test('$status ACK keeps the session usable for new input', () {
       final results = <TerminalInputDeliveryResult>[];
       late RelayEnvelope sent;
       final sender = TerminalInputReliableSender(
@@ -169,9 +166,10 @@ void main() {
             : TerminalInputDeliveryStatus.uncertain,
       );
       expect(results.single.reason, 'failed');
-      expect(sender.send(sessionId: 's', data: 'b', source: 'key'), isFalse);
-      sender.clear(sessionId: 's');
-      expect(sender.send(sessionId: 's', data: 'c', source: 'key'), isTrue);
+      // The answered input is closed and never replayed; the host already
+      // decided, so the session must not stay blocked until a reconnect.
+      expect(sender.pendingCount, 0);
+      expect(sender.send(sessionId: 's', data: 'b', source: 'key'), isTrue);
       sender.dispose();
     });
   }

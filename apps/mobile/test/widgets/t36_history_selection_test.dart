@@ -245,11 +245,11 @@ void main() {
           view.controller,
           cancelled ? 'baseline' : 'resized',
         );
+        // A refused baseline is never installed as proven history. The host is
+        // still acknowledged so it stops retransmitting the refused window.
         expect(
           effects.where(
-            (e) =>
-                e.kind == RemoteTerminalOutputEffectKind.markBufferReceived ||
-                e.kind == RemoteTerminalOutputEffectKind.ack,
+            (e) => e.kind == RemoteTerminalOutputEffectKind.markBufferReceived,
           ),
           isEmpty,
         );

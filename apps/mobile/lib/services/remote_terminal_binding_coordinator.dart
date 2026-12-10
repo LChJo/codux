@@ -111,9 +111,17 @@ class RemoteTerminalBindingCoordinator {
     final cleanSessionId = sessionId.trim();
     if (cleanSessionId.isEmpty) return false;
     if (baseline && _historyRecoveryFailedSessions.contains(cleanSessionId)) {
-      // A new explicit bind or connection can retry. Repeated viewport or
-      // gap notifications cannot turn a negative proof into an endless retry.
-      if (const {'baseline-retry', 'stale-output-state', 'viewport-owner-refresh', 'sequence-gap'}.contains(reason)) {
+      // A new explicit bind or connection can retry. Repeated viewport, gap or
+      // input notifications cannot turn a negative proof into an endless retry
+      // that re-exports the whole history on the host.
+      if (const {
+        'baseline-retry',
+        'stale-output-state',
+        'viewport-owner-refresh',
+        'sequence-gap',
+        'input-rejected',
+        'input-uncertain',
+      }.contains(reason)) {
         return false;
       }
       _historyRecoveryFailedSessions.remove(cleanSessionId);

@@ -26,6 +26,7 @@ class RemoteTerminalOutputEffect {
     this.loading = false,
     this.baselineScreenKeyframe,
     this.error,
+    this.degraded = false,
   });
 
   factory RemoteTerminalOutputEffect.fromJson(Map<String, dynamic> json) {
@@ -39,6 +40,7 @@ class RemoteTerminalOutputEffect {
       loading: json['loading'] == true,
       baselineScreenKeyframe: json['baselineScreenKeyframe'] as bool?,
       error: json['error'] as String?,
+      degraded: json['degraded'] == true,
     );
   }
 
@@ -51,6 +53,10 @@ class RemoteTerminalOutputEffect {
   final bool loading;
   final bool? baselineScreenKeyframe;
   final String? error;
+
+  /// The host refused to prove this baseline. The session keeps an empty
+  /// screen plus live output instead of going permanently blank.
+  final bool degraded;
 }
 
 /// Consumer-side terminal output controller. The orchestration state machine

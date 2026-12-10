@@ -42,6 +42,8 @@ void main() {
       'stale-output-state',
       'viewport-owner-refresh',
       'sequence-gap',
+      'input-rejected',
+      'input-uncertain',
     ]) {
       expect(
         coordinator.subscribeSession(

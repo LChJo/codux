@@ -712,8 +712,8 @@
     },
     {
       "id": "e2e4980d-c285-4d2f-9723-ec88bb71e249",
-      "observedAt": "2026-12-06T09:05:05.478777Z",
-      "hash": "d754fffcc7aac9a35ee555f98d4355f9a7265e66a6f3c7319864b1143c2154bb",
+      "observedAt": "2026-12-09T16:00:52.034Z",
+      "hash": "afafa6d2a02c42e63f2b947712a073d134961afa8ca72d698139cc2beba8ff22",
       "claim": "The real mobile FFI and widget regressions use captured host envelopes to verify preserved history selection, scroll, live growth, rejection, cancellation, and safe invalidation.",
       "kind": "source-code",
       "location": {
@@ -1112,8 +1112,8 @@
     },
     {
       "id": "be3789ba-4aa9-405e-a543-d5fa90a10803",
-      "observedAt": "2026-12-09T06:02:37.393705Z",
-      "hash": "aa3c4dbfec6541d27516b5803b4a3c69f3eb075f03bb81b8b4e501f99e87c691",
+      "observedAt": "2026-12-09T16:00:52.034Z",
+      "hash": "983c6bb670485a294a29a126f53adcc4bb5ef14355c3e13d66805af0d9a695b1",
       "claim": "The output router exposes a request-images entry point so a viewer that dropped its decoded cache can ask for image bytes again.",
       "kind": "source-code",
       "location": {
@@ -1218,6 +1218,36 @@
       "kind": "document",
       "location": {
         "path": "docs/spec/changes/fix-inline-image-synchronized-frame-2026-12-09/README.md"
+      }
+    },
+    {
+      "id": "5adb258b-cc59-47b0-a75f-7b5eace79611",
+      "observedAt": "2026-12-09T16:00:52.034Z",
+      "hash": "983c6bb670485a294a29a126f53adcc4bb5ef14355c3e13d66805af0d9a695b1",
+      "claim": "The mobile FFI router degrades a host-declared baseline refusal to an empty screen plus live output, acknowledges the refused window, suppresses a futile resync and reports the host reason; only integrity violations stay hard rejections.",
+      "kind": "source-code",
+      "location": {
+        "path": "crates/codux-protocol-ffi/src/output_router_exports.rs"
+      }
+    },
+    {
+      "id": "fdfb8b78-b229-464c-b3c8-b276f7038387",
+      "observedAt": "2026-12-09T16:00:52.034Z",
+      "hash": "c2e03984013702c4d3793dac2e9621322c2010a686d0d734613ab9c40d599ec7",
+      "claim": "A refused baseline carries a specific reason (missing proof, unprovable retained origin, truncated export) instead of one opaque sentence.",
+      "kind": "source-code",
+      "location": {
+        "path": "crates/codux-protocol/src/lib.rs"
+      }
+    },
+    {
+      "id": "c942b803-ea0b-4acf-b21f-ee3b75285744",
+      "observedAt": "2026-12-09T16:00:52.034Z",
+      "hash": "8d87d7415f7cd42e7be25c79063aa1caeed3fe43f3d4feb6e5e1150cc421bc4e",
+      "claim": "A host-answered rejected or uncertain input closes only that input so the session stays typable; a transport send failure still blocks until reset.",
+      "kind": "source-code",
+      "location": {
+        "path": "apps/mobile/lib/services/terminal_input_reliable_sender.dart"
       }
     }
   ],

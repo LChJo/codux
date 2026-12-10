@@ -903,6 +903,22 @@ pub fn protect_terminal_history(window: &mut RemoteTerminalBufferWindow, peer_ve
     }
 }
 
+/// Why a refused baseline cannot be rendered. A viewer degrades to an empty
+/// screen plus live output, so the reason has to stay actionable instead of
+/// collapsing every cause into one opaque sentence.
+pub fn terminal_history_refusal_reason(window: &RemoteTerminalBufferWindow) -> &'static str {
+    let Some(proof) = window.history_proof.as_ref() else {
+        return "Terminal history recovery unavailable: the host did not prove this baseline";
+    };
+    if !proof.primary_origin_complete {
+        return "Terminal history recovery unavailable: the host VT backend cannot prove retained history origin";
+    }
+    if proof.line_limit_truncated != Some(false) || proof.char_limit_truncated != Some(false) {
+        return "Terminal history recovery unavailable: the host history export is truncated";
+    }
+    "Terminal history recovery unavailable: baseline missing, unsupported or incomplete"
+}
+
 pub struct RemoteTerminalBufferWindow {
     pub data: String,
     pub screen_data: Option<String>,
@@ -1302,7 +1318,7 @@ fn terminal_buffer_payload(
     }
     if window.baseline_failed {
         payload["baselineFailed"] = json!(true);
-        payload["baselineError"] = json!("Terminal history recovery unavailable: baseline missing, unsupported or incomplete");
+        payload["baselineError"] = json!(terminal_history_refusal_reason(window));
     }
     if let Some(request_id) = window.request_id.as_deref() {
         payload["requestId"] = json!(request_id);

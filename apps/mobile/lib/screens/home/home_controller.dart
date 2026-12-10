@@ -10,6 +10,12 @@ const int _terminalOutputAckSeqInterval = 4;
 const Duration _terminalBaselineResyncBackoff = Duration(milliseconds: 2500);
 const Duration _terminalOutputAckMinInterval = Duration(milliseconds: 500);
 
+/// Sender-side failure reasons that carry no host diagnosis worth showing.
+const Set<String> _internalInputFailureReasons = {
+  'ack-timeout',
+  'transport-send-failed',
+};
+
 class HomeController extends ChangeNotifier with WidgetsBindingObserver {
   // HomeController is an internal same-library store; the view type is private.
   // ignore: library_private_types_in_public_api
@@ -437,14 +443,21 @@ class HomeController extends ChangeNotifier with WidgetsBindingObserver {
       _terminalInputBatcher.reset();
       _terminalInputSender.clear(sessionId: result.sessionId, unblock: false);
       _terminalEditing.reset();
-      _showToast(
-        _t(
-          result.status == TerminalInputDeliveryStatus.rejected
-              ? 'terminal.inputRejected'
-              : 'terminal.inputUncertain',
-        ),
+      final base = _t(
+        result.status == TerminalInputDeliveryStatus.rejected
+            ? 'terminal.inputRejected'
+            : 'terminal.inputUncertain',
       );
-      _resubscribeVisibleTerminal(reason: 'input-${result.status.name}');
+      final reason = result.reason?.trim() ?? '';
+      final detail = _internalInputFailureReasons.contains(reason)
+          ? ''
+          : reason;
+      _showToast(detail.isEmpty ? base : '$base\n$detail');
+      // A rejection wrote nothing, so re-pulling the baseline cannot repair it.
+      // Only an uncertain write may need a fresh screen.
+      if (result.status != TerminalInputDeliveryStatus.rejected) {
+        _resubscribeVisibleTerminal(reason: 'input-${result.status.name}');
+      }
     };
     _terminalBindingCoordinator = RemoteTerminalBindingCoordinator(
       outputController: _terminalOutputController,

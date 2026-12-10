@@ -97,7 +97,9 @@ class TerminalInputReliableSender {
     }
     final status = payload['status'];
     if (status == 'uncertain') {
-      _blockedSessions.add(pending.sessionId);
+      // The host answered, so this input is finished and never replayed.
+      // Blocking the whole session would make the terminal unusable until a
+      // reconnect, so only the answered input is closed.
       _finish(
         pending,
         TerminalInputDeliveryStatus.uncertain,
@@ -106,7 +108,6 @@ class TerminalInputReliableSender {
     } else if (status == 'rejected' ||
         payload['ok'] == false ||
         payload['accepted'] == false) {
-      _blockedSessions.add(pending.sessionId);
       _finish(
         pending,
         TerminalInputDeliveryStatus.rejected,
@@ -118,7 +119,9 @@ class TerminalInputReliableSender {
   }
 
   /// The outgoing queue calls this when an asynchronously queued native send
-  /// fails. Stop retries and further input until the connection/session resets.
+  /// fails. The transport itself is broken, so stop retries and further input
+  /// until the connection/session resets. A host that merely answered
+  /// `rejected`/`uncertain` no longer blocks the session.
   void markSendFailed(String inputId, {String? reason}) {
     final pending = _pending[inputId];
     if (pending == null) return;

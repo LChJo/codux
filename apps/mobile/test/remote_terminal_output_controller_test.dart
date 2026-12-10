@@ -576,6 +576,52 @@ void main() {
     expect(c.bufferOffset(_session), 4);
   });
 
+  test('a host refusal degrades to live output with the real reason', () {
+    final c = _controller();
+    _start(c, request: 'bad');
+    final refused = RelayEnvelope(
+      type: 'terminal.output',
+      sessionId: _session,
+      payload: {
+        'buffer': true,
+        'tail': true,
+        'requestId': 'bad',
+        'data': '',
+        'offset': 0,
+        'startOffset': 0,
+        'bufferLength': 0,
+        'bufferEnd': 40,
+        'outputSeq': 5,
+        'truncated': false,
+        'hasPrevious': false,
+        'baselineFailed': true,
+        'baselineError':
+            'Terminal history recovery unavailable: the host VT backend cannot prove retained history origin',
+      },
+    );
+    final effects = _accept(c, refused);
+    final failure = effects.firstWhere(
+      (effect) =>
+          effect.kind == RemoteTerminalOutputEffectKind.historyRecoveryFailed,
+    );
+    expect(failure.degraded, isTrue);
+    expect(
+      failure.error,
+      'Terminal history recovery unavailable: the host VT backend cannot prove retained history origin',
+    );
+    // The host already refused; a resync would only re-export its history.
+    expect(
+      effects.any(
+        (effect) =>
+            effect.kind == RemoteTerminalOutputEffectKind.requestBaselineResync,
+      ),
+      isFalse,
+    );
+    // Live output from the authoritative host keeps rendering.
+    expect(_accept(c, _live('late', 6, end: 44)), isNotEmpty);
+    expect(c.cachedOutput(_session), contains('late'));
+  });
+
   for (final existing in [false, true]) {
     for (final kind in [
       'missing',
@@ -587,7 +633,6 @@ void main() {
       'watermark',
       'truncated',
       'previous',
-      'old-peer',
       'keyframe',
     ]) {
       if (!existing && kind == 'instance') continue;
@@ -617,11 +662,6 @@ void main() {
             payload['truncated'] = true;
           case 'previous':
             payload['hasPrevious'] = true;
-          case 'old-peer':
-            payload.remove('historyProof');
-            payload['baselineFailed'] = true;
-            payload['data'] = '';
-            payload.remove('screenData');
           case 'keyframe':
             payload.remove('screenData');
         }
