@@ -153,7 +153,6 @@ agent가 소비하는 모든 토큰은 워크스페이스에 사는 픽셀 펫�
 | 플랫폼 | 다운로드 |
 | :--- | :--- |
 | macOS · Apple Silicon | [⬇ `codux-macos-aarch64.dmg`](https://github.com/LChJo/codux/releases/latest/download/codux-macos-aarch64.dmg) |
-| macOS · Intel | [⬇ `codux-macos-x86_64.dmg`](https://github.com/LChJo/codux/releases/latest/download/codux-macos-x86_64.dmg) |
 | Windows 11 · x64 | [⬇ `codux-windows-x86_64-setup.exe`](https://github.com/LChJo/codux/releases/latest/download/codux-windows-x86_64-setup.exe) |
 
 macOS에서는 `.dmg`를 열고 Codux를 Applications로 드래그합니다. Windows에서는 설치 프로그램을 더블 클릭합니다. 그런 다음 프로젝트를 열고 AI CLI를 시작하면 됩니다.
@@ -179,7 +178,6 @@ Flags: `--beta` · `--version <x.y.z>` · `--dir <path>` · `--setup` · `--mirr
 | 플랫폼 | 다운로드 |
 | :--- | :--- |
 | macOS · Apple Silicon | [⬇ `codux-macos-aarch64`](https://github.com/LChJo/codux/releases/latest/download/codux-macos-aarch64) |
-| macOS · Intel | [⬇ `codux-macos-x86_64`](https://github.com/LChJo/codux/releases/latest/download/codux-macos-x86_64) |
 | Linux · arm64 | [⬇ `codux-linux-aarch64`](https://github.com/LChJo/codux/releases/latest/download/codux-linux-aarch64) |
 | Linux · x64 | [⬇ `codux-linux-x86_64`](https://github.com/LChJo/codux/releases/latest/download/codux-linux-x86_64) |
 | Windows · x64 | [⬇ `codux-windows-x86_64.exe`](https://github.com/LChJo/codux/releases/latest/download/codux-windows-x86_64.exe) |
