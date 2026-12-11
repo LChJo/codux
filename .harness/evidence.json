@@ -332,8 +332,8 @@
     },
     {
       "id": "9fb13b3b-cb43-4e11-8413-e2c78f180996",
-      "observedAt": "2026-11-18T05:47:29Z",
-      "hash": "cd70515c69012afcf39e0e6f03fe3e6f33d6c2aa16c00143cd8fa28ab9808ac3",
+      "observedAt": "2026-12-11T02:17:05.601Z",
+      "hash": "dc9dbf0e36799d6f631665cdb9f2c4b07d0d992b7505b16b7a81a6b842e89858",
       "claim": "A dedicated Windows Job Object terminates each PTY shell and its tracked descendants on close.",
       "kind": "source-code",
       "location": {
@@ -532,8 +532,8 @@
     },
     {
       "id": "e60ad127-b851-40aa-90dd-a5896abd923c",
-      "observedAt": "2026-12-09T15:54:43.640Z",
-      "hash": "561714806a1005407e99fda811a78c9e5bb369aa30fd94e8bf21e57e9ec73804",
+      "observedAt": "2026-12-11T02:17:05.601Z",
+      "hash": "fd656c2dfba30693109578dbcd3f39c412c686b45b6a1d58c4cd2008b4ff4ee8",
       "claim": "The fork release workflow builds and checks the complete desktop installer and Agent asset set from a version tag before publishing the GitHub release and channel manifests. Windows x64 release builds enable codux/ghostty-vt automatically.",
       "kind": "source-code",
       "location": {
@@ -942,8 +942,8 @@
     },
     {
       "id": "6d1b9d2d-37de-422d-a0a7-2b2a74ca7d9d",
-      "observedAt": "2026-12-08T06:20:22.472Z",
-      "hash": "ccda723b25262466532ab94beb158bc1e4ec960a29f95a3c3747ddb4679c26d5",
+      "observedAt": "2026-12-11T02:17:05.601Z",
+      "hash": "e3866beffdd0b5017700c9fb65b18e4dae1c21a289ba727cb033e4442467f38a",
       "claim": "Windows x64 release builds enable codux/ghostty-vt automatically.",
       "kind": "source-code",
       "location": {
