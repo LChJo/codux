@@ -140,11 +140,6 @@ function buildDownloadGuide() {
       usageZh: `Apple Silicon Mac 正式版本`,
     },
     {
-      name: `codux-macos-x86_64.dmg`,
-      usageEn: `Intel Mac stable release`,
-      usageZh: `Intel Mac 正式版本`,
-    },
-    {
       name: `codux-windows-x86_64-setup.exe`,
       usageEn: `Windows 64-bit installer`,
       usageZh: `Windows 64 位安装包`,
@@ -153,11 +148,6 @@ function buildDownloadGuide() {
       name: `codux-macos-aarch64`,
       usageEn: `Apple Silicon Mac headless agent`,
       usageZh: `Apple Silicon Mac 主机端`,
-    },
-    {
-      name: `codux-macos-x86_64`,
-      usageEn: `Intel Mac headless agent`,
-      usageZh: `Intel Mac 主机端`,
     },
     {
       name: `codux-linux-x86_64`,

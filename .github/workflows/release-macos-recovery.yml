@@ -7,14 +7,6 @@ on:
         description: Existing release tag on main
         required: true
         type: string
-      architecture:
-        description: Desktop and Agent architectures to recover
-        type: choice
-        default: all
-        options:
-          - all
-          - aarch64
-          - x86_64
       arm_runner:
         description: Runner for Apple Silicon artifacts
         type: choice
@@ -24,15 +16,6 @@ on:
           - macos-26
           - macos-26-intel
           - macos-15-intel
-      intel_runner:
-        description: Runner for Intel artifacts
-        type: choice
-        default: macos-26-intel
-        options:
-          - macos-26-intel
-          - macos-15-intel
-          - macos-26
-          - macos-15
 
 permissions:
   contents: read
@@ -51,8 +34,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        arch: ${{ fromJSON(inputs.architecture == 'all' && '["aarch64","x86_64"]' || format('["{0}"]', inputs.architecture)) }}
-    runs-on: ${{ matrix.arch == 'aarch64' && inputs.arm_runner || inputs.intel_runner }}
+        arch: [aarch64]
+    runs-on: ${{ inputs.arm_runner }}
     env:
       SOURCE_TAG: ${{ inputs.tag }}
       CARGO_BUILD_TARGET: ${{ format('{0}-apple-darwin', matrix.arch) }}

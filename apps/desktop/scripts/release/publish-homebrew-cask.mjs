@@ -13,9 +13,7 @@ const token = requiredEnv("HOMEBREW_TAP_TOKEN");
 const artifactsDir = process.env.RELEASE_ARTIFACTS_DIR || path.join(root, "release-artifacts");
 const tapRepo = requiredEnv("HOMEBREW_TAP_REPO");
 const armDmgPath = findFormalDmg(artifactsDir, "aarch64");
-const intelDmgPath = findFormalDmg(artifactsDir, "x86_64");
 const armSha256 = sha256File(armDmgPath);
-const intelSha256 = sha256File(intelDmgPath);
 const tapDir = fs.mkdtempSync(path.join(os.tmpdir(), "codux-homebrew-tap-"));
 
 try {
@@ -26,7 +24,6 @@ try {
     "apps/desktop/scripts/release/render-homebrew-cask.mjs",
     version,
     armSha256,
-    intelSha256,
     caskPath,
   ]);
 

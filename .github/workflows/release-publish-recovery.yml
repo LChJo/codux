@@ -54,7 +54,7 @@ jobs:
           recovery=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$MACOS_RUN_ID")
           jq -e '.status == "completed" and .conclusion == "success" and (.path | startswith(".github/workflows/release-macos-recovery.yml"))' <<< "$recovery"
           jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$MACOS_RUN_ID/jobs")
-          for arch in aarch64 x86_64; do
+          for arch in aarch64; do
             job=$(jq -er --arg name "macos ($arch)" '.jobs[] | select(.name == $name and .conclusion == "success") | .id' <<< "$jobs")
             gh run view "$MACOS_RUN_ID" --job "$job" --log > "$RUNNER_TEMP/macos-$arch.log"
             grep -F "Building $SOURCE_TAG at $sha" "$RUNNER_TEMP/macos-$arch.log"
@@ -89,8 +89,8 @@ jobs:
           RELEASE_REQUIRE_EXISTING: 'true'
         run: |
           for asset in \
-            codux-windows-x86_64-setup.exe codux-macos-aarch64.dmg codux-macos-x86_64.dmg \
-            codux-windows-x86_64.exe codux-macos-aarch64 codux-macos-x86_64 \
+            codux-windows-x86_64-setup.exe codux-macos-aarch64.dmg \
+            codux-windows-x86_64.exe codux-macos-aarch64 \
             codux-linux-x86_64 codux-linux-aarch64; do
             if [[ ! -s "$RELEASE_ARTIFACTS_DIR/$asset" ]]; then
               echo "::error::Release asset is missing or empty: $asset"
