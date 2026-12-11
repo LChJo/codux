@@ -26,6 +26,17 @@ if ($LASTEXITCODE -ne 0) {
 
 $releaseDir = Join-Path $RepoRoot "target\$Target\release"
 
+if ($Target -eq "x86_64-pc-windows-msvc") {
+    # The ghostty-vt build links against the pinned DLL at run time, and the
+    # packaging step verifies the copy next to the executable against the
+    # pinned SHA-256. Stage it here so every caller of this script packages
+    # the same verified DLL.
+    $pinnedDll = Join-Path $RepoRoot "apps\desktop\resources\ghostty\x64\ghostty-vt.dll"
+    if (Test-Path $pinnedDll) {
+        Copy-Item -Path $pinnedDll -Destination (Join-Path $releaseDir "ghostty-vt.dll") -Force
+    }
+}
+
 if (-not $SkipRun) {
     $exe = Join-Path $releaseDir "codux.exe"
     if (-not (Test-Path $exe)) {
