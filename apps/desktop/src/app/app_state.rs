@@ -85,6 +85,7 @@ pub struct CoduxApp {
     /// project/worktree switches and are reattached on demand when restored.
     pub(in crate::app) collapsed_terminal_panes: Vec<TerminalPaneSlot>,
     pub(in crate::app) terminal_pane_registry: HashMap<String, TerminalPane>,
+    pub(in crate::app) terminal_resume: super::terminal_resume::TerminalResumeState,
     /// terminal_id → shell OSC title, reported by pane title observers; snapshot
     /// builders read this map instead of the view entities (re-entrancy).
     pub(in crate::app) terminal_osc_titles: HashMap<String, String>,

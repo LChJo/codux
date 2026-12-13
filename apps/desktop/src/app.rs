@@ -145,6 +145,7 @@ mod status_bar;
 mod task_column;
 mod terminal_actions;
 mod terminal_float;
+mod terminal_resume;
 mod terminal_state;
 mod terminal_worktree_actions;
 #[cfg(test)]

@@ -560,6 +560,8 @@ fn terminal_pane(
     let add_id = SharedString::from(format!("terminal-pane-add-{index}"));
     let command_drop_entity = app_entity.clone();
     let start_entity = app_entity.clone();
+    let resume_entity = app_entity.clone();
+    let resume_id = slot.terminal_id.clone().filter(|_| slot.can_resume);
     let pane_view = slot.view.clone();
     let drop_terminal_id = slot.terminal_id.clone();
     // The search bar floats over the same top-right corner as the controls.
@@ -630,11 +632,45 @@ fn terminal_pane(
                         .gap_3()
                         .bg(theme::terminal_fill(color(theme::BG_TERMINAL)))
                         .text_color(color(theme::TEXT_DIM))
-                        .child(workspace_i18n(
-                            language,
-                            "terminal.not_started",
-                            "Terminal is not running",
-                        ))
+                        .child(match slot.resume_error {
+                            Some(error) => div()
+                                .max_w_full()
+                                .max_h(px(64.0))
+                                .overflow_hidden()
+                                .px_3()
+                                .text_color(cx.theme().danger)
+                                .child(error),
+                            None => div().child(workspace_i18n(
+                                language,
+                                "terminal.not_started",
+                                "Terminal is not running",
+                            )),
+                        })
+                        .when_some(resume_id, |pane, terminal_id| {
+                            pane.child(
+                                Button::new(SharedString::from(format!(
+                                    "terminal-pane-resume-{index}"
+                                )))
+                                    .primary()
+                                    .icon(HeroIconName::ArrowPath)
+                                    .child(workspace_i18n(
+                                        language,
+                                        "terminal.resume",
+                                        "Continue last session",
+                                    ))
+                                    .on_click(cx.listener(move |_view, _event, window, cx| {
+                                        let id = terminal_id.clone();
+                                        defer_terminal_workspace_app_update(
+                                            resume_entity.clone(),
+                                            window,
+                                            cx,
+                                            move |app, window, cx| {
+                                                app.continue_terminal_work(index, &id, window, cx);
+                                            },
+                                        );
+                                    })),
+                            )
+                        })
                         .child(
                             Button::new(start_id)
                                 .secondary()

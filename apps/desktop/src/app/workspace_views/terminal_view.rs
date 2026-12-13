@@ -37,6 +37,8 @@ pub(super) struct TerminalPaneViewSnapshot {
     pub(super) view: Option<gpui::Entity<TerminalView>>,
     pub(super) search_open: bool,
     pub(super) can_stop: bool,
+    pub(super) can_resume: bool,
+    pub(super) resume_error: Option<String>,
 }
 
 impl PartialEq for TerminalPaneViewSnapshot {
@@ -46,6 +48,8 @@ impl PartialEq for TerminalPaneViewSnapshot {
             || self.title != other.title
             || self.active != other.active
             || self.can_stop != other.can_stop
+            || self.can_resume != other.can_resume
+            || self.resume_error != other.resume_error
         {
             return false;
         }

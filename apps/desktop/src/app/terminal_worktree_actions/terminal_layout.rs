@@ -259,6 +259,14 @@ impl CoduxApp {
                 // early return below, so a terminal is never stuck "attaching".
                 for id in &attaching_ids {
                     app.terminal_attach_in_flight.remove(id);
+                    if app.terminal_resume.available(id) {
+                        let result = results.iter().find(|(terminal, _)| terminal == id);
+                        let failure = match result {
+                            Some((_, result)) => result.as_ref().err().map(String::as_str),
+                            None => Some("Terminal startup interrupted"),
+                        };
+                        app.finish_resume_attach(id, failure, cx);
+                    }
                 }
                 let ok_count = results.iter().filter(|(_, result)| result.is_ok()).count();
                 let trace_error = results.iter().find_map(|(terminal_id, result)| {

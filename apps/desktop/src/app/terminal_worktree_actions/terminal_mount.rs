@@ -321,6 +321,7 @@ impl CoduxApp {
     }
 
     pub(in crate::app) fn remove_registered_terminal_pane(&mut self, terminal_id: &str) -> bool {
+        self.terminal_resume.forget(terminal_id);
         self.terminal_pane_registry.remove(terminal_id);
         self.terminal_osc_titles.remove(terminal_id);
         self.terminal_search_open.remove(terminal_id);
@@ -348,6 +349,7 @@ impl CoduxApp {
             .get(&terminal_id)
             .is_none_or(|registered| registered.view.entity_id() != pane.view.entity_id());
         if new_view {
+            self.terminal_resume.forget(&terminal_id);
             let (actual, reason) = pane.view.read(cx).vt_backend_report(cx);
             if let Some(reason) = reason {
                 let message = self

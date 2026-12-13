@@ -276,6 +276,13 @@ impl CoduxApp {
                                 && terminal_id
                                     .as_deref()
                                     .is_some_and(|id| !self.terminal_attach_in_flight.contains(id)),
+                            can_resume: slot.pane.is_none()
+                                && terminal_id
+                                    .as_deref()
+                                    .is_some_and(|id| self.terminal_resume.available(id)),
+                            resume_error: terminal_id
+                                .as_deref()
+                                .and_then(|id| self.terminal_resume.errors.get(id).cloned()),
                             terminal_id,
                             view: slot.pane.as_ref().map(|pane| pane.view.clone()),
                             search_open,

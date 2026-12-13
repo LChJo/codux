@@ -16,6 +16,19 @@ const CHILD: &str = "CODUX_T36_NATIVE_CHILD";
 const ROOT: &str = "CODUX_T36_NATIVE_ROOT";
 const MARKER: &str = "T36-DISK-MARKER";
 
+// Drive the same runtime event path as an agent without requiring credentials
+// or reaching a provider from the isolated child process.
+fn announce_session(service: &RuntimeService, id: &str, tool: &str, session: &str) {
+    let bridge = service.ai_runtime_bridge();
+    let terminal = bridge.registry().snapshot().into_iter().find(|t| t.terminal_id == id).unwrap();
+    bridge.submit_hook_event(serde_json::from_value(serde_json::json!({
+        "kind": "sessionStarted", "terminalID": id, "terminalInstanceID": terminal.terminal_instance_id,
+        "projectID": terminal.project_id, "projectName": "T36 A", "projectPath": terminal.cwd,
+        "sessionTitle": "Fixture", "tool": tool, "aiSessionID": session,
+        "updatedAt": chrono::Utc::now().timestamp_millis() as f64 / 1000.0
+    })).unwrap()).unwrap();
+}
+
 #[test]
 fn terminal_vt_lifecycle_native() {
     if let Some(phase) = std::env::var_os(CHILD) {
@@ -45,6 +58,12 @@ fn terminal_vt_lifecycle_native() {
         fs::create_dir_all(root.join(dir)).unwrap();
     }
     println!("fixture={}", root.display());
+    // Keep worktree discovery inside the fixture even when the test binary
+    // lives under the Codux checkout.
+    for project in ["project-a", "project-b"] {
+        assert!(Command::new("git").args(["init", "--quiet"])
+            .current_dir(root.join(project)).status().unwrap().success());
+    }
     let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap());
     let cmd = system.join("System32").join("cmd.exe");
     for hive in ["HKCU", "HKLM"] {
@@ -260,6 +279,7 @@ fn run_child(root: PathBuf, restoring: bool) {
         theme::apply_component_theme(&state.settings.theme, &state.settings.theme_color, None, cx);
         let mut app = CoduxApp::new_settings_window_from_state(state, runtime, service.clone());
         app.window_mode = AppWindowMode::Main;
+        app.terminal_resume = terminal_resume::TerminalResumeState::load(&support);
         app.terminal_manager = manager.clone();
         service.set_terminal_query_colors(app.terminal_config_from_settings().colors.query_colors());
         let plan = terminal_restore_plan_for_language(&app.state.terminal_layout, &app.state.terminal_runtime, "english", None);
@@ -309,7 +329,26 @@ fn run_child(root: PathBuf, restoring: bool) {
                     assert!(app.main_terminal().unwrap().panes.iter().all(|s| s.restored_output_tail.is_empty() && s.restored_output_bytes == 0), "layout-only boot must not supply output history");
                     println!("restored ids={expected:?}; dormant; output tails={:?}", app.main_terminal().unwrap().panes.iter().map(|s| s.restored_output_tail.len()).collect::<Vec<_>>());
                     assert!(manager.list().is_empty());
+                    assert!(expected.iter().all(|id| app.terminal_resume.available(id)));
                 });
+                // cmd finds the isolated project's CLI fixtures first. A failed
+                // resume must return to the dormant pane before a normal start.
+                fs::write(root.join("project-a/claude.cmd"), "@echo off\r\necho %* > failed.txt\r\necho Session not found\r\nexit /b 1\r\n").unwrap();
+                fs::write(root.join("project-a/codex.cmd"), "@echo off\r\necho %* >> resumed.txt\r\nexit /b 0\r\n").unwrap();
+                window.update(cx, |_, w, cx| app.update(cx, |app, cx| {
+                    app.continue_terminal_work(0, &expected[0], w, cx);
+                    assert!(app.terminal_resume.errors.is_empty(), "resume preflight: {:?} {:?}", app.terminal_resume.errors, app.current_terminal_launch_context().map(|c| (c.project_id,c.project_path)));
+                })).unwrap();
+                let deadline = Instant::now() + Duration::from_secs(12);
+                while !cx.update(|cx| app.read(cx).terminal_resume.errors.contains_key(&expected[0])) {
+                    assert!(Instant::now() < deadline, "resume failure did not reset pane: {:?}", manager.snapshot(&expected[0]));
+                    timer.timer(Duration::from_millis(50)).await;
+                }
+                let failure = cx.update(|cx| app.read(cx).terminal_resume.errors[&expected[0]].clone());
+                assert!(failure.contains("Session not found") && !failure.contains("previous-a"), "{failure}");
+                assert_eq!(fs::read_to_string(root.join("project-a/failed.txt")).unwrap().trim(), "--resume previous-a");
+                assert!(cx.update(|cx| app.read(cx).main_terminal().unwrap().panes[0].pane.is_none()));
+                assert!(manager.list().is_empty());
                 window.update(cx, |_, w, cx| {
                     app.update(cx, |app, cx| {
                         app.ensure_terminal_slot_mounted(0, 0, cx).unwrap(); cx.notify();
@@ -353,6 +392,28 @@ fn run_child(root: PathBuf, restoring: bool) {
                     println!("separate in-memory tail: marker exactly once, report={:?}; zero pending input, no disk source", expected_backend(VtBackendKind::Ghostty));
                 });
                 assert_eq!(manager.list().len(), 1);
+                window.update(cx, |_, w, cx| app.update(cx, |app, cx| {
+                    assert!(!app.terminal_resume.errors.contains_key(&expected[0]));
+                    app.continue_terminal_work(1, &expected[1], w, cx);
+                    app.continue_terminal_work(1, &expected[1], w, cx);
+                    assert!(app.terminal_resume.available(&expected[1]), "preserve the session until confirmed");
+                })).unwrap();
+                let deadline = Instant::now() + Duration::from_secs(12);
+                let resumed = root.join("project-a/resumed.txt");
+                while !resumed.exists() {
+                    assert!(Instant::now() < deadline, "resume command missing: {:?}", manager.snapshot(&expected[1]));
+                    timer.timer(Duration::from_millis(50)).await;
+                }
+                announce_session(&service, &expected[1], "codex", "previous-b");
+                while cx.update(|cx| app.read(cx).terminal_resume.available(&expected[1])) {
+                    assert!(Instant::now() < deadline, "agent session was not confirmed");
+                    timer.timer(Duration::from_millis(50)).await;
+                }
+                assert_eq!(fs::read_to_string(resumed).unwrap().trim(), "resume previous-b");
+                assert_eq!(manager.list().len(), 2);
+                assert!(service.ai_runtime_state_snapshot().sessions.iter().any(|s|
+                    s.terminal_id == expected[1] && s.ai_session_id.as_deref() == Some("previous-b")));
+                println!("resume: CLI error reset, manual restart, exact second session and double click verified");
                 assert_eq!(service.reload_settings().terminal_vt_backend, "ghostty");
                 let settings: serde_json::Value = serde_json::from_slice(&fs::read(support.join("settings.json")).unwrap()).unwrap();
                 assert_eq!(settings["terminalVtBackend"], "ghostty");
@@ -487,6 +548,13 @@ fn run_child(root: PathBuf, restoring: bool) {
                 assert_eq!(b_layout.top_panes[0].terminal_id, bid);
                 println!("disk layout B={}", serde_json::to_string(&b_layout).unwrap());
                 println!("disk layout A={}", serde_json::to_string(&saved_layout).unwrap());
+                announce_session(&service, &ids[0], "claude", "previous-a");
+                announce_session(&service, &ids[1], "codex", "previous-b");
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while service.ai_runtime_state_snapshot().sessions.len() < 2 {
+                    assert!(Instant::now() < deadline, "missing agent events");
+                    timer.timer(Duration::from_millis(50)).await;
+                }
             }
             let deadline = Instant::now() + Duration::from_secs(10);
             while cx.update(|cx| !app.read(cx).terminal_attach_in_flight.is_empty()) { assert!(Instant::now() < deadline); timer.timer(Duration::from_millis(50)).await; }

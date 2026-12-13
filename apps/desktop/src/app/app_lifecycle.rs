@@ -161,6 +161,7 @@ impl CoduxApp {
             root_focus_handle: None,
             terminals,
             terminal_pane_registry: HashMap::new(),
+            terminal_resume: super::terminal_resume::TerminalResumeState::load(&state.support_dir),
             terminal_osc_titles: HashMap::new(),
             terminal_search_open: std::collections::HashSet::new(),
             terminal_attach_in_flight: std::collections::HashSet::new(),
@@ -754,6 +755,7 @@ impl CoduxApp {
     }
 
     fn shutdown_runtime_state(&mut self) {
+        self.save_terminal_resumes();
         codux_runtime::config::flush_all_config_writes();
 
         // The application may exit as soon as its last window is removed.

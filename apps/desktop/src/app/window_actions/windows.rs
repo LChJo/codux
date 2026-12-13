@@ -93,6 +93,7 @@ impl CoduxApp {
             root_focus_handle: None,
             terminals: Vec::new(),
             terminal_pane_registry: HashMap::new(),
+            terminal_resume: Default::default(),
             terminal_osc_titles: HashMap::new(),
             terminal_search_open: std::collections::HashSet::new(),
             terminal_attach_in_flight: std::collections::HashSet::new(),
