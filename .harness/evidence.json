@@ -192,8 +192,8 @@
     },
     {
       "id": "3c9a658e-3e18-4ea3-8b7d-033c780bf3eb",
-      "observedAt": "2026-11-08T07:39:19.4671481Z",
-      "hash": "8419c6e4298afa6a9120bb10356984cf18bf761d97b6004ab934a5ad26da1659",
+      "observedAt": "2026-12-13T11:06:25.536Z",
+      "hash": "ff9a52f8798a75ab6d52251404fdc30713df906a10e48ce55de5c7e34f302c36",
       "claim": "Shared session summaries, detail, restore, rename and removal operate on the usage database populated by the indexer.",
       "kind": "source-code",
       "location": {
@@ -232,8 +232,8 @@
     },
     {
       "id": "7cd638d9-f35c-44f7-9652-61e8333f0702",
-      "observedAt": "2026-12-10T17:15:35.713Z",
-      "hash": "7a02e9ddb89b03367802c1b96b5fa77bde0c740daef8c4405bc5bc267a37d814",
+      "observedAt": "2026-12-13T11:06:25.536Z",
+      "hash": "0b7e4d37de270733a80079d6feb0c62443773246ba82c682782230e2914d7657",
       "claim": "Declared dependencies or calls: Uses workspace services",
       "kind": "source-code",
       "location": {
@@ -242,8 +242,8 @@
     },
     {
       "id": "9d28ab23-9257-45a6-bfbb-b4756c01533c",
-      "observedAt": "2026-12-10T17:15:35.713Z",
-      "hash": "2fba67b44c91a673eddcfb509712c4f0b30cefcaafa40372da58cd30efefd546",
+      "observedAt": "2026-12-13T11:06:25.536Z",
+      "hash": "2f7e8df4d52be5cd2c0c06e367a313aaaac14b346f2f07d045b508ffe7ff6955",
       "claim": "Declared dependencies or calls: Uses runtime domain rules",
       "kind": "source-code",
       "location": {
@@ -252,8 +252,8 @@
     },
     {
       "id": "32503d30-a00d-4574-b21c-78eea1a34d4a",
-      "observedAt": "2026-12-10T17:15:35.713Z",
-      "hash": "a5c88f5a4b26bbb8dbe730d09b5ca0f6ad9aaf84f41653970dd0ea77f6728261",
+      "observedAt": "2026-12-13T11:06:25.536Z",
+      "hash": "5b0c188aabd84e6e102953ed1a5ab4b4b9e4a49c807ddbedf1225454e5f5ffb3",
       "claim": "Declared dependencies or calls: Uses shared memory engine",
       "kind": "source-code",
       "location": {
@@ -1308,6 +1308,16 @@
       "kind": "document",
       "location": {
         "path": "docs/protocol.md"
+      }
+    },
+    {
+      "id": "a19475af-6342-4128-b49f-a000f2f884b7",
+      "observedAt": "2026-12-13T11:06:25.536Z",
+      "hash": "fcac753b2da59495a0f071a19c3c5ee098511f3e7aca9cd149656f682a25ce06",
+      "claim": "On shutdown local panes retain agent and session identifiers. Explicit resume checks the workspace and returns failed launches to the dormant pane.",
+      "kind": "source-code",
+      "location": {
+        "path": "apps/desktop/src/app/terminal_resume.rs"
       }
     }
   ],
