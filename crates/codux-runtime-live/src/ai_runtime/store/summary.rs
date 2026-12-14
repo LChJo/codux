@@ -92,7 +92,21 @@ pub(super) fn state_snapshot_unlocked(core: &AIRuntimeStateCore) -> AIRuntimeSta
         .iter()
         .filter(|project| matches!(project.completed_phase, AIProjectPhase::Completed { .. }))
         .count();
+    // Keep unnamed Codex panes in the map so the header also refreshes on
+    // launch and exit. Resolve by current thread so /new drops the old name.
+    let codex_names_by_terminal = sessions
+        .iter()
+        .filter(|session| session.tool == "codex")
+        .map(|session| {
+            let name = session
+                .ai_session_id
+                .as_ref()
+                .and_then(|id| core.codex_thread_names.get(id));
+            (session.terminal_id.clone(), name.cloned())
+        })
+        .collect();
     AIRuntimeStateSnapshot {
+        codex_names_by_terminal,
         sessions,
         projects,
         global_totals,

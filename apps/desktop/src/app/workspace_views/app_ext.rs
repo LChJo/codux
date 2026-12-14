@@ -1,5 +1,16 @@
 use super::*;
 
+fn pane_header_title(label: String, thread_name: Option<&str>) -> String {
+    if label != "codex" {
+        return label;
+    }
+    let Some(name) = thread_name.map(str::trim).filter(|name| !name.is_empty()) else {
+        return label;
+    };
+    let short_name: String = name.chars().take(6).collect();
+    format!("{label}-{}", short_name.trim_end())
+}
+
 impl CoduxApp {
     pub(super) fn empty_project_workspace(
         &mut self,
@@ -263,12 +274,15 @@ impl CoduxApp {
                             .as_deref()
                             .is_some_and(|id| self.terminal_search_open.contains(id));
                         TerminalPaneViewSnapshot {
-                            // The pane header shows the terminal's own title: the TUI
-                            // OSC title once a program sets one, otherwise the pane's
-                            // position name ("左1"/"右1").
                             title: terminal_id
                                 .as_deref()
-                                .map(|id| self.terminal_label(id, &slot.title))
+                                .map(|id| {
+                                    let names = &self.state.ai_runtime_state.codex_names_by_terminal;
+                                    pane_header_title(
+                                        self.terminal_label(id, &slot.title),
+                                        names.get(id).and_then(Option::as_deref),
+                                    )
+                                })
                                 .unwrap_or_else(|| slot.title.clone()),
                             active: terminal_id.as_deref()
                                 == Some(self.state.terminal_layout.active_terminal_id.as_str()),
@@ -317,5 +331,20 @@ impl CoduxApp {
             split_tree,
             main_panes,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pane_header_title;
+
+    #[test]
+    fn pane_header_title_shortens_only_named_codex_threads() {
+        let header = |name| pane_header_title("codex".into(), name);
+        assert_eq!(header(Some("检查继续对话功能")), "codex-检查继续对话");
+        assert_eq!(header(Some("  修复  ")), "codex-修复");
+        assert_eq!(header(Some("  ")), "codex");
+        assert_eq!(header(None), "codex");
+        assert_eq!(pane_header_title("Build".into(), Some("Review")), "Build");
     }
 }

@@ -8,9 +8,38 @@ use crate::{
     runtime_paths::home_dir,
 };
 use rusqlite::{Connection, OpenFlags, params};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 const RECENT_LOG_SECONDS: f64 = 120.0;
+
+// Codex displays threads.name in its footer. threads.title can contain the
+// entire first prompt, so never use it as a fallback for an unnamed thread.
+pub(crate) fn codex_thread_names(
+    threads: &[(String, Option<String>)],
+    previous: &HashMap<String, String>,
+) -> HashMap<String, String> {
+    let mut databases = HashMap::new();
+    let mut names = HashMap::new();
+    for (id, transcript) in threads {
+        let home = codex_home(transcript.as_deref());
+        let db = databases
+            .entry(home.clone())
+            .or_insert_with(|| open_db(&home, "state_5.sqlite"));
+        let name = db.as_ref().and_then(|db| {
+            db.query_row("SELECT name FROM threads WHERE id = ?1", [id], |row| {
+                row.get::<_, Option<String>>(0)
+            })
+            .ok()
+        });
+        // Keep a known name across transient read failures, but respect NULL.
+        let name = name.unwrap_or_else(|| previous.get(id).cloned());
+        if let Some(name) = name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            names.insert(id.clone(), name.to_owned());
+        }
+    }
+    names
+}
 
 /// Match the rollout to the actual native Codex process. A working directory
 /// may contain other terminals, child agents, or several sessions from /new.

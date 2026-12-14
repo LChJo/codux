@@ -156,6 +156,56 @@ fn get_session(context: &AIRuntimeSupervisorLoopContext, terminal_id: &str) -> A
 }
 
 #[test]
+fn codex_names_follow_bound_threads_even_after_completion() {
+    let rollouts = Rollouts::new();
+    let context = test_context(rollouts.dir.path());
+    let now = now_seconds().floor() as i64;
+    let a = rollouts.record("old-a", 10, "cli", now - 60, true, 200);
+    let b = rollouts.record("old-b", 20, "cli", now - 50, true, 300);
+    let next = rollouts.record("new-a", 10, "cli", now - 20, false, 15);
+    rollouts.attach(&context, "a", "old-a", a, now - 70);
+    rollouts.attach(&context, "b", "old-b", b, now - 70);
+    let state = &context.state;
+    assert!(!state.refresh_codex_thread_names()); // older schema
+    assert_eq!(state.snapshot().codex_names_by_terminal["a"], None);
+    rollouts
+        .state
+        .execute_batch(
+            "ALTER TABLE threads ADD COLUMN name TEXT;
+             UPDATE threads SET name = '检查继续对话功能' WHERE id = 'old-a';
+             UPDATE threads SET name = 'Review' WHERE id = 'old-b';",
+        )
+        .unwrap();
+    assert!(state.refresh_codex_thread_names());
+    assert!(!state.refresh_codex_thread_names());
+    let snapshot = state.snapshot();
+    let summary = crate::ai_runtime_state::AIRuntimeStateService::new(rollouts.dir.path())
+        .summary_from_runtime_snapshot(&snapshot);
+    assert_eq!(
+        summary.codex_names_by_terminal["a"].as_deref(),
+        Some("检查继续对话功能")
+    );
+    assert_eq!(
+        summary.codex_names_by_terminal["b"].as_deref(),
+        Some("Review")
+    );
+
+    rollouts
+        .state
+        .execute_batch("UPDATE threads SET name = 'Renamed' WHERE id = 'old-b';")
+        .unwrap();
+    assert!(state.refresh_codex_thread_names());
+    assert_eq!(
+        state.snapshot().codex_names_by_terminal["b"].as_deref(),
+        Some("Renamed")
+    );
+    let pids = HashMap::from([("a".into(), 10)]);
+    reconcile_codex_process_rollouts(state, &context.registry, &pids, now as f64);
+    assert_eq!(get_session(&context, "a").transcript_path, Some(next));
+    assert_eq!(state.snapshot().codex_names_by_terminal["a"], None);
+}
+
+#[test]
 fn switches_completed_codex_rollout_by_terminal_process_in_shared_worktree() {
     let rollouts = Rollouts::new();
     let context = test_context(rollouts.dir.path());

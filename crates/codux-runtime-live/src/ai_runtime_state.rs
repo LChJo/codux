@@ -23,6 +23,8 @@ pub struct AIRuntimeStateSummary {
     pub project_states: Vec<AIRuntimeProjectStateSummary>,
     pub project_totals: Vec<AIRuntimeProjectTotalsSummary>,
     pub sessions: Vec<AIRuntimeSessionSummary>,
+    #[serde(skip)]
+    pub codex_names_by_terminal: std::collections::HashMap<String, Option<String>>,
     pub error: Option<String>,
 }
 
@@ -165,6 +167,7 @@ impl AIRuntimeStateService {
             global_cached_input_tokens: snapshot.global_totals.cached_input_tokens,
             project_states,
             project_totals,
+            codex_names_by_terminal: snapshot.codex_names_by_terminal.clone(),
             sessions,
             error: None,
         }
@@ -287,6 +290,7 @@ fn summary_from_raw(
         global_cached_input_tokens: raw_global_totals(raw).cached_input_tokens,
         project_states: raw_project_states(raw),
         project_totals: raw_project_totals(raw),
+        codex_names_by_terminal: Default::default(),
         sessions,
         error,
     }

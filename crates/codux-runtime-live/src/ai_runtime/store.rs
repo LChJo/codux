@@ -39,6 +39,7 @@ use summary::{
 #[derive(Default)]
 struct AIRuntimeStateCore {
     sessions: HashMap<String, AISessionSnapshot>,
+    codex_thread_names: HashMap<String, String>,
     logical_baselines: HashMap<String, i64>,
     logical_cached_baselines: HashMap<String, i64>,
     dismissed_completed_at: HashMap<String, f64>,
@@ -96,6 +97,37 @@ fn mutation_from_change(did_change: bool, core: &mut AIRuntimeStateCore) -> AIRu
 }
 
 impl AIRuntimeStateStore {
+    /// Names can arrive after a turn completes or change without transcript activity.
+    pub(super) fn refresh_codex_thread_names(&self) -> bool {
+        let (threads, previous) = {
+            let Ok(core) = self.core.lock() else {
+                return false;
+            };
+            let threads = core
+                .sessions
+                .values()
+                .filter(|session| session.tool == "codex")
+                .filter_map(|session| {
+                    Some((
+                        session.ai_session_id.clone()?,
+                        session.transcript_path.clone(),
+                    ))
+                })
+                .collect::<Vec<_>>();
+            (threads, core.codex_thread_names.clone())
+        };
+        // Never hold the runtime lock during disk I/O.
+        let names = super::probe::codex::codex_thread_names(&threads, &previous);
+        if names == previous {
+            return false;
+        }
+        let Ok(mut core) = self.core.lock() else {
+            return false;
+        };
+        core.codex_thread_names = names;
+        true
+    }
+
     pub fn snapshot(&self) -> AIRuntimeStateSnapshot {
         let Ok(core) = self.core.lock() else {
             return AIRuntimeStateSnapshot::default();

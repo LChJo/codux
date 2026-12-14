@@ -3,7 +3,7 @@ mod preview;
 mod process;
 mod types;
 
-pub(crate) use process::probe_codex_process_rollout;
+pub(crate) use process::{codex_thread_names, probe_codex_process_rollout};
 
 use crate::ai_runtime::{
     constants::CODEX_STALE_PRELAUNCH_OPEN_TURN_SOURCE,

@@ -16,6 +16,20 @@ fn displayed_runtime_queue_busy(
 }
 
 impl CoduxApp {
+    pub(super) fn apply_ai_runtime_summary(
+        &mut self,
+        summary: codux_runtime::ai_runtime_state::AIRuntimeStateSummary,
+        cx: &mut Context<Self>,
+    ) {
+        let names_changed =
+            self.state.ai_runtime_state.codex_names_by_terminal != summary.codex_names_by_terminal;
+        self.state.ai_runtime_state = summary;
+        self.state.refresh_ai_history_stats();
+        if names_changed && self.workspace_view == WorkspaceView::Terminal {
+            self.invalidate_ui_region(cx, UiRegion::WorkspaceBody);
+        }
+    }
+
     pub(crate) fn start_settings_remote_snapshot_loop(&mut self, cx: &mut Context<Self>) {
         if self.window_mode != AppWindowMode::Settings {
             return;
@@ -215,8 +229,7 @@ impl CoduxApp {
                 app.runtime_ready = true;
                 match result {
                     Ok(Ok((snapshot, summary))) => {
-                        app.state.ai_runtime_state = summary;
-                        app.state.refresh_ai_history_stats();
+                        app.apply_ai_runtime_summary(summary, cx);
                         app.status_message = format!(
                             "runtime ready · {} session{}",
                             snapshot.sessions.len(),

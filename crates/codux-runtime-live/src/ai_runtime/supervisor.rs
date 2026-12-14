@@ -938,6 +938,9 @@ fn poll_runtime_sessions(
             mutation.merge(apply_screen_signal_for_session(state, registry, session));
         }
     }
+    if terminal_ids.is_none() {
+        mutation.did_change |= state.refresh_codex_thread_names();
+    }
     mutation
 }
 

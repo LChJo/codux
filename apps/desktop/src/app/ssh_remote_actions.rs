@@ -1302,10 +1302,10 @@ impl CoduxApp {
             let previous_project_states = self.state.ai_runtime_state.project_states.clone();
             let live_ai_snapshot = self.runtime_service.ai_runtime_state_snapshot();
             pane_lifecycle_changed |= self.reconcile_claude_agent_lifecycle(&live_ai_snapshot);
-            self.state.ai_runtime_state = self
+            let summary = self
                 .runtime_service
                 .summarize_ai_runtime_state_snapshot(&live_ai_snapshot);
-            self.state.refresh_ai_history_stats();
+            self.apply_ai_runtime_summary(summary, cx);
             ai_activity_changed = super::ai_runtime_status::ai_activity_project_states_changed(
                 &previous_project_states,
                 &self.state.ai_runtime_state.project_states,
@@ -1518,10 +1518,10 @@ impl CoduxApp {
         self.dispatch_ai_completion_notifications(&drained.events);
         self.refresh_dock_badge_for_ai_runtime_events(&drained.events, cx);
         let previous_project_states = self.state.ai_runtime_state.project_states.clone();
-        self.state.ai_runtime_state = self
+        let summary = self
             .runtime_service
             .summarize_ai_runtime_state_snapshot(&live_ai_snapshot);
-        self.state.refresh_ai_history_stats();
+        self.apply_ai_runtime_summary(summary, cx);
         let ai_activity_changed = super::ai_runtime_status::ai_activity_project_states_changed(
             &previous_project_states,
             &self.state.ai_runtime_state.project_states,

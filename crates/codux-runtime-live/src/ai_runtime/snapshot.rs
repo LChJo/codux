@@ -137,6 +137,8 @@ pub struct AILatestCompletion {
 #[serde(rename_all = "camelCase")]
 pub struct AIRuntimeStateSnapshot {
     pub sessions: Vec<AISessionSnapshot>,
+    #[serde(skip)]
+    pub codex_names_by_terminal: std::collections::HashMap<String, Option<String>>,
     pub projects: Vec<AIProjectStateSnapshot>,
     pub global_totals: AIProjectTotals,
     pub needs_input_count: usize,
