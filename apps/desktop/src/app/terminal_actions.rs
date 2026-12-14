@@ -814,6 +814,7 @@ impl CoduxApp {
             return;
         };
         if self.terminals[tab_index].panes.len() <= 1 {
+            // The last split stays in the layout, so it can resume like a stopped pane.
             self.stop_terminal_pane(pane_index, window, cx);
             return;
         }
@@ -913,6 +914,8 @@ impl CoduxApp {
         if self.terminal_attach_in_flight.contains(&terminal_id) {
             return;
         }
+        // Killing the PTY removes both the live binding and the pane's resume state.
+        let session = self.session_before_stop(&terminal_id);
         let cleanup = match self.kill_terminal_session_if_present(&terminal_id) {
             Ok(cleanup) => cleanup,
             Err(error) => {
@@ -921,6 +924,9 @@ impl CoduxApp {
                 return;
             }
         };
+        if let Some(session) = session {
+            self.terminal_resume.remember(&terminal_id, session);
+        }
         self.terminals[tab_index].panes[pane_index].pane = None;
         self.terminals[tab_index].panes[pane_index].restored_output_bytes = 0;
         self.terminals[tab_index].panes[pane_index]

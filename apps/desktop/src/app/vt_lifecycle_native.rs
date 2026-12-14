@@ -334,7 +334,7 @@ fn run_child(root: PathBuf, restoring: bool) {
                 // cmd finds the isolated project's CLI fixtures first. A failed
                 // resume must return to the dormant pane before a normal start.
                 fs::write(root.join("project-a/claude.cmd"), "@echo off\r\necho %* > failed.txt\r\necho Session not found\r\nexit /b 1\r\n").unwrap();
-                fs::write(root.join("project-a/codex.cmd"), "@echo off\r\necho %* >> resumed.txt\r\nexit /b 0\r\n").unwrap();
+                fs::write(root.join("project-a/codex.cmd"), "@echo off\r\n>>resumed.txt echo %*\r\nexit /b 0\r\n").unwrap();
                 window.update(cx, |_, w, cx| app.update(cx, |app, cx| {
                     app.continue_terminal_work(0, &expected[0], w, cx);
                     assert!(app.terminal_resume.errors.is_empty(), "resume preflight: {:?} {:?}", app.terminal_resume.errors, app.current_terminal_launch_context().map(|c| (c.project_id,c.project_path)));
@@ -409,11 +409,43 @@ fn run_child(root: PathBuf, restoring: bool) {
                     assert!(Instant::now() < deadline, "agent session was not confirmed");
                     timer.timer(Duration::from_millis(50)).await;
                 }
-                assert_eq!(fs::read_to_string(resumed).unwrap().trim(), "resume previous-b");
+                assert_eq!(fs::read_to_string(&resumed).unwrap().trim(), "resume previous-b");
                 assert_eq!(manager.list().len(), 2);
                 assert!(service.ai_runtime_state_snapshot().sessions.iter().any(|s|
                     s.terminal_id == expected[1] && s.ai_session_id.as_deref() == Some("previous-b")));
                 println!("resume: CLI error reset, manual restart, exact second session and double click verified");
+                announce_session(&service, &expected[0], "codex", "discard-me");
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while !service.ai_runtime_state_snapshot().sessions.iter().any(|s|
+                    s.terminal_id == expected[0] && s.ai_session_id.as_deref() == Some("discard-me"))
+                {
+                    assert!(Instant::now() < deadline, "first split did not bind");
+                    timer.timer(Duration::from_millis(50)).await;
+                }
+                window.update(cx, |_, w, cx| app.update(cx, |app, cx| {
+                    app.stop_terminal_pane(0, w, cx);
+                    assert!(app.terminal_resume.available(&expected[0]));
+                    app.close_terminal_pane(0, w, cx);
+                    assert_eq!(slots(app), vec![expected[1].clone()]);
+                    assert!(!app.terminal_resume.available(&expected[0]));
+                    // Closing the last split keeps the slot, including its session.
+                    app.close_terminal_pane(0, w, cx);
+                    assert!(app.main_terminal().unwrap().panes[0].pane.is_none());
+                    assert!(app.terminal_resume.available(&expected[1]));
+                    assert!(manager.list().is_empty());
+                    app.continue_terminal_work(0, &expected[1], w, cx);
+                })).unwrap();
+                let deadline = Instant::now() + Duration::from_secs(12);
+                loop {
+                    let commands = fs::read_to_string(&resumed).unwrap_or_default();
+                    if commands.lines().count() >= 2 {
+                        assert_eq!(commands.lines().collect::<Vec<_>>(), ["resume previous-b"; 2]);
+                        break;
+                    }
+                    assert!(Instant::now() < deadline, "last split failed to resume");
+                    timer.timer(Duration::from_millis(50)).await;
+                }
+                println!("stopped split discarded on X, last split resumed in place");
                 assert_eq!(service.reload_settings().terminal_vt_backend, "ghostty");
                 let settings: serde_json::Value = serde_json::from_slice(&fs::read(support.join("settings.json")).unwrap()).unwrap();
                 assert_eq!(settings["terminalVtBackend"], "ghostty");
@@ -555,6 +587,15 @@ fn run_child(root: PathBuf, restoring: bool) {
                     assert!(Instant::now() < deadline, "missing agent events");
                     timer.timer(Duration::from_millis(50)).await;
                 }
+                // Stop one split via its power action. The other stays live until quit.
+                window.update(cx, |_, w, cx| app.update(cx, |app, cx| {
+                    app.stop_terminal_pane(1, w, cx);
+                    assert_eq!(slots(app), ids);
+                    assert!(app.main_terminal().unwrap().panes[1].pane.is_none());
+                    assert!(app.terminal_resume.available(&ids[1]));
+                    assert!(!app.terminal_resume.available(&ids[0]));
+                    assert_eq!(manager.list().len(), 2); // First split and project B.
+                })).unwrap();
             }
             let deadline = Instant::now() + Duration::from_secs(10);
             while cx.update(|cx| !app.read(cx).terminal_attach_in_flight.is_empty()) { assert!(Instant::now() < deadline); timer.timer(Duration::from_millis(50)).await; }

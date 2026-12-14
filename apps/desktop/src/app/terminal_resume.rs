@@ -10,7 +10,7 @@ const KEY: &str = "terminalResumeSessions";
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct SavedSession {
+pub(super) struct SavedSession {
     owner: String,
     cwd: String,
     tool: String,
@@ -109,9 +109,34 @@ impl TerminalResumeState {
     pub(super) fn available(&self, id: &str) -> bool {
         self.saved.contains_key(id)
     }
+
+    pub(super) fn remember(&mut self, id: &str, session: SavedSession) {
+        self.saved.insert(id.to_owned(), session);
+    }
 }
 
 impl CoduxApp {
+    pub(super) fn session_before_stop(&self, id: &str) -> Option<SavedSession> {
+        // A resume in progress still owns its original session until confirmation.
+        if let Some(saved) = self.terminal_resume.saved.get(id) {
+            return Some(saved.clone());
+        }
+        if !terminal_state::terminal_session_is_live(&self.terminal_manager, Some(id)) {
+            return None;
+        }
+        let runtime = self.runtime_service.ai_runtime_bridge();
+        let terminal = runtime
+            .registry()
+            .snapshot()
+            .into_iter()
+            .find(|terminal| terminal.terminal_id == id)?;
+        runtime
+            .runtime_state_snapshot()
+            .sessions
+            .iter()
+            .find_map(|agent| SavedSession::capture(&terminal, agent))
+    }
+
     pub(super) fn save_terminal_resumes(&mut self) {
         // Snapshot all local worktrees before kill_if_present removes their bindings.
         // Dormant panes retain their last session across another open/quit cycle.
