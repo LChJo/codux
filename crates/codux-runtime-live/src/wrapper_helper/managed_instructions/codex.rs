@@ -187,14 +187,152 @@ pub(super) fn capture_output(command: &mut std::process::Command) -> Result<Vec<
     Ok(bytes)
 }
 
+fn digits_at(bytes: &[u8], start: usize, count: usize) -> bool {
+    (0..count).all(|offset| {
+        bytes
+            .get(start + offset)
+            .is_some_and(|byte| byte.is_ascii_digit())
+    })
+}
+
+fn timestamp_length(bytes: &[u8]) -> Option<usize> {
+    if !digits_at(bytes, 0, 4)
+        || bytes.get(4) != Some(&b'-')
+        || !digits_at(bytes, 5, 2)
+        || bytes.get(7) != Some(&b'-')
+        || !digits_at(bytes, 8, 2)
+    {
+        return None;
+    }
+    let mut index = 10;
+    if !matches!(bytes.get(index), Some(b'T' | b' ')) {
+        return None;
+    }
+    index += 1;
+    if !digits_at(bytes, index, 2)
+        || bytes.get(index + 2) != Some(&b':')
+        || !digits_at(bytes, index + 3, 2)
+    {
+        return None;
+    }
+    index += 5;
+    if bytes.get(index) == Some(&b':') && digits_at(bytes, index + 1, 2) {
+        index += 3;
+        if bytes.get(index) == Some(&b'.') {
+            let mut fraction = index + 1;
+            while bytes
+                .get(fraction)
+                .is_some_and(|byte| byte.is_ascii_digit())
+            {
+                fraction += 1;
+            }
+            if fraction > index + 1 {
+                index = fraction;
+            }
+        }
+    }
+    match bytes.get(index) {
+        Some(b'Z') => index += 1,
+        Some(b'+' | b'-') if digits_at(bytes, index + 1, 2) => {
+            index += 3;
+            if bytes.get(index) == Some(&b':') && digits_at(bytes, index + 1, 2) {
+                index += 3;
+            } else if digits_at(bytes, index, 2) {
+                index += 2;
+            }
+        }
+        _ => {}
+    }
+    Some(index)
+}
+
+fn uuid_length(bytes: &[u8]) -> Option<usize> {
+    let mut index = 0;
+    for (position, group) in [8usize, 4, 4, 4, 12].into_iter().enumerate() {
+        if position > 0 {
+            if bytes.get(index) != Some(&b'-') {
+                return None;
+            }
+            index += 1;
+        }
+        if !(0..group).all(|offset| {
+            bytes
+                .get(index + offset)
+                .is_some_and(|byte| byte.is_ascii_hexdigit())
+        }) {
+            return None;
+        }
+        index += group;
+    }
+    Some(index)
+}
+
+fn long_number_length(bytes: &[u8]) -> Option<usize> {
+    let mut index = 0;
+    while bytes.get(index).is_some_and(|byte| byte.is_ascii_digit()) {
+        index += 1;
+    }
+    if index < 8 {
+        return None;
+    }
+    if bytes.get(index) == Some(&b'.') {
+        let mut fraction = index + 1;
+        while bytes
+            .get(fraction)
+            .is_some_and(|byte| byte.is_ascii_digit())
+        {
+            fraction += 1;
+        }
+        if fraction > index + 1 {
+            index = fraction;
+        }
+    }
+    Some(index)
+}
+
+// Codex adds per-run developer text (for example a refreshed task deadline),
+// so two inspections of one configuration differ in those tokens. Mask them
+// before matching parts across inspections; everything else stays comparable.
+fn volatile_key(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut key = String::with_capacity(text.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        let rest = &bytes[index..];
+        if let Some(length) = timestamp_length(rest)
+            .or_else(|| uuid_length(rest))
+            .or_else(|| long_number_length(rest))
+        {
+            key.push('\u{1}');
+            index += length;
+            continue;
+        }
+        let character = text[index..].chars().next().unwrap_or_default();
+        key.push(character);
+        index += character.len_utf8();
+    }
+    key
+}
+
 fn configured_difference(
     mut baseline: Vec<String>,
     suppressed: Vec<String>,
 ) -> Result<Option<String>, String> {
+    // Exact matches first, so masking never reorders or swallows equal text.
+    let mut unmatched = Vec::new();
     for part in suppressed {
+        match baseline.iter().position(|value| value == &part) {
+            Some(index) => {
+                baseline.remove(index);
+            }
+            None => unmatched.push(part),
+        }
+    }
+    for part in unmatched {
+        let key = volatile_key(&part);
         let index = baseline
             .iter()
-            .position(|value| value == &part)
+            .position(|value| volatile_key(value) == key)
             .ok_or("Codex instruction metadata changed during inspection; retry launch")?;
         baseline.remove(index);
     }
@@ -210,9 +348,19 @@ pub(super) fn configured_instructions(
     args: &[String],
 ) -> Result<Option<String>, String> {
     let mut selected = configuration_args(args)?;
-    let baseline = prompt_input(binary, &selected, None)?;
-    selected.extend(["-c".into(), "developer_instructions=\"\"".into()]);
-    configured_difference(baseline, prompt_input(binary, &selected, None)?)
+    // One retry absorbs transient differences between the two inspections,
+    // such as project instructions rewritten while the launch is prepared.
+    let mut failure = None;
+    for _ in 0..2 {
+        let baseline = prompt_input(binary, &selected, None)?;
+        let mut suppressed = selected.clone();
+        suppressed.extend(["-c".into(), "developer_instructions=\"\"".into()]);
+        match configured_difference(baseline, prompt_input(binary, &suppressed, None)?) {
+            Ok(value) => return Ok(value),
+            Err(error) => failure = Some(error),
+        }
+    }
+    Err(failure.unwrap_or_else(|| "Unable to inspect Codex developer instructions".into()))
 }
 
 #[cfg(windows)]
@@ -385,6 +533,42 @@ mod tests {
         );
         assert!(configured_difference(parts(&["old"]), parts(&["new"])).is_err());
         assert!(configured_difference(parts(&["one", "two"]), vec![]).is_err());
+    }
+
+    #[test]
+    fn difference_ignores_volatile_tokens_between_inspections() {
+        // Codex injects per-run developer text, e.g. a refreshed task deadline,
+        // so two inspections of one configuration differ in those tokens.
+        let volatile = |deadline: &str| {
+            format!(
+                "<developer_instructions>persistent</developer_instructions>\n\nThe task deadline is {deadline} UTC."
+            )
+        };
+        assert_eq!(
+            configured_difference(
+                vec![volatile("2026-12-16 08:42:31")],
+                vec![volatile("2026-12-16 08:42:35")]
+            )
+            .unwrap(),
+            None
+        );
+        assert_eq!(
+            configured_difference(
+                vec![volatile("2026-12-16 08:42:31"), "team rules".to_string()],
+                vec![volatile("2026-12-16 08:42:35")]
+            )
+            .unwrap()
+            .as_deref(),
+            Some("team rules")
+        );
+        // Volatile masking must never hide an unrelated change.
+        assert!(
+            configured_difference(
+                vec![volatile("2026-12-16 08:42:31")],
+                vec!["a different instruction".to_string()]
+            )
+            .is_err()
+        );
     }
 
     #[test]
