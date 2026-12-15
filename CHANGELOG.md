@@ -4,6 +4,21 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.1.16] - 2026-12-15
+
+### Added
+
+- Local terminal panes can now resume the agent session they were running. Panes stay dormant across restarts and offer "Continue last session"; stopping a terminal or closing the last pane keeps the session so it can be resumed, while removing a split discards it. When the original workspace or session is gone, the resume fails, or the agent does not confirm the saved session in time, the pane returns to the empty start screen and reports why.
+- Terminal panes now show the Codex thread name, refreshed when a thread is renamed or replaced. The pane label is limited to six characters of the name, and unnamed threads keep their private label.
+
+### Changed
+
+- Intel macOS is no longer built or published, so the desktop and headless host download tables no longer link to assets that will never exist.
+
+### Fixed
+
+- Codex no longer intermittently fails to start with "Codux: unable to load project instructions." Preserving the configured developer instructions compares two Codex prompt inspections, and Codex injects per-run developer text such as a refreshed task deadline, so the comparison could reject its own metadata and the wrapper exited before Codex started. The comparison now matches exact parts first and then ignores volatile tokens (timestamps, UUIDs, long numbers), and the inspection retries once.
+
 ## [2.1.13] - 2026-12-11
 
 ### Fixed
