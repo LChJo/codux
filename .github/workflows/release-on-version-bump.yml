@@ -28,8 +28,19 @@ jobs:
       CI_RUN_ID: ${{ github.event.workflow_run.id }}
     steps:
       - name: Verify CI result
+        env:
+          CI_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
         run: |
           set -euo pipefail
+          if [[ "$CI_CONCLUSION" == "cancelled" ]]; then
+            echo "::notice::CI run $CI_RUN_ID was cancelled, most likely superseded by a newer push; that run evaluates the version."
+            exit 0
+          fi
+          status=$(gh api "repos/$GITHUB_REPOSITORY/compare/$HEAD_SHA...main" --jq '.status' 2>/dev/null || echo unknown)
+          if [[ "$status" != "ahead" && "$status" != "identical" ]]; then
+            echo "::notice::$HEAD_SHA is not on main (compare status: $status); nothing to release."
+            exit 0
+          fi
           jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CI_RUN_ID/jobs" --paginate \
             --jq '.jobs[] | [.name, (.conclusion // ""), ((.steps // []) | length), ((.labels // []) | join(","))] | @tsv')
           blocked=""
