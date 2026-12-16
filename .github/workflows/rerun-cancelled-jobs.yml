@@ -50,5 +50,5 @@ jobs:
           for job in $jobs; do
             echo "Re-running job $job, which never received a runner."
             # The REST endpoint avoids gh's git lookup, which needs a checkout.
-            gh api --method POST "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs/$job/rerun" >/dev/null
+            gh api --method POST "repos/$GITHUB_REPOSITORY/actions/jobs/$job/rerun" >/dev/null
           done
