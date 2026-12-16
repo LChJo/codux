@@ -103,5 +103,5 @@ jobs:
             echo "::notice::main has moved past $HEAD_SHA; releasing the version bump commit."
           fi
           gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$TAG" -f sha="$HEAD_SHA" >/dev/null
-          gh workflow run release-gpui.yml --ref main -f tag="$TAG"
+          gh workflow run release-gpui.yml --repo "$GITHUB_REPOSITORY" --ref main -f tag="$TAG"
           echo "Triggered Release GPUI Desktop for $TAG at $HEAD_SHA."
