@@ -1,0 +1,107 @@
+name: Release On Version Bump
+
+# A push that raises the workspace package version releases that version once
+# CI finishes. The tag is created with GITHUB_TOKEN, which never triggers other
+# workflows, so the release pipeline is dispatched explicitly.
+
+on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: codux-release-trigger
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.event.workflow_run.event == 'push'
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+      CI_RUN_ID: ${{ github.event.workflow_run.id }}
+    steps:
+      - name: Verify CI result
+        run: |
+          set -euo pipefail
+          jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CI_RUN_ID/jobs" --paginate \
+            --jq '.jobs[] | [.name, (.conclusion // ""), ((.steps // []) | length), ((.labels // []) | join(","))] | @tsv')
+          blocked=""
+          tolerated=""
+          while IFS=$'\t' read -r name conclusion steps labels; do
+            [[ -z "$name" ]] && continue
+            case "$conclusion" in
+              success|skipped|neutral) ;;
+              cancelled)
+                # A macOS job that never received a runner proves nothing about
+                # the change; the release pipeline rebuilds and verifies macOS.
+                if [[ "$steps" == "0" && "$labels" == *macos* ]]; then
+                  tolerated+=" $name"
+                else
+                  blocked+=" $name(cancelled)"
+                fi
+                ;;
+              *) blocked+=" $name(${conclusion:-unknown})" ;;
+            esac
+          done <<< "$jobs"
+          if [[ -n "$tolerated" ]]; then
+            echo "::warning::Tolerating macOS jobs cancelled before a runner was assigned:$tolerated"
+          fi
+          if [[ -n "$blocked" ]]; then
+            echo "::error::CI did not pass:$blocked"
+            exit 1
+          fi
+          echo "CI jobs passed for $HEAD_SHA."
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Detect version bump
+        id: detect
+        run: node apps/desktop/scripts/release/detect-version-bump.mjs --sha "$HEAD_SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Create tag and trigger release
+        env:
+          BUMPED: ${{ steps.detect.outputs.bumped }}
+          CHANGELOG_READY: ${{ steps.detect.outputs.changelog_ready }}
+          REASON: ${{ steps.detect.outputs.reason }}
+          VERSION: ${{ steps.detect.outputs.version }}
+          TAG: ${{ steps.detect.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if [[ "$BUMPED" != "true" ]]; then
+            echo "No release for $HEAD_SHA: $REASON."
+            exit 0
+          fi
+          if [[ "$CHANGELOG_READY" != "true" ]]; then
+            echo "::error::CHANGELOG.md and CHANGELOG.zh-CN.md need a '## [$VERSION]' section before releasing."
+            exit 1
+          fi
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" >/dev/null 2>&1; then
+            echo "Tag $TAG already exists; leaving the existing release untouched."
+            exit 0
+          fi
+          status=$(gh api "repos/$GITHUB_REPOSITORY/compare/$HEAD_SHA...main" --jq '.status')
+          if [[ "$status" != "ahead" && "$status" != "identical" ]]; then
+            echo "::error::$HEAD_SHA is not on main (compare status: $status)."
+            exit 1
+          fi
+          if [[ "$status" == "ahead" ]]; then
+            echo "::notice::main has moved past $HEAD_SHA; releasing the version bump commit."
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$TAG" -f sha="$HEAD_SHA" >/dev/null
+          gh workflow run release-gpui.yml --ref main -f tag="$TAG"
+          echo "Triggered Release GPUI Desktop for $TAG at $HEAD_SHA."
