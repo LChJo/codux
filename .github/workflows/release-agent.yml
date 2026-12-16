@@ -50,6 +50,7 @@ jobs:
       channel: ${{ steps.meta.outputs.channel }}
       source_ref: ${{ steps.ref.outputs.source_ref }}
       source_sha: ${{ steps.checkout.outputs.commit }}
+      build_matrix: ${{ steps.matrix.outputs.build_matrix }}
     steps:
       - name: Resolve source ref
         id: ref
@@ -82,27 +83,30 @@ jobs:
           requested_channel="${{ inputs.channel || 'auto' }}"
           node apps/desktop/scripts/release/prepare-release.mjs "${{ steps.ref.outputs.source_ref }}" "${requested_channel}"
 
+      # A job-level `if` cannot read `matrix`, so the caller drops the macOS
+      # leg by asking for a matrix without it.
+      - name: Resolve build matrix
+        id: matrix
+        shell: bash
+        env:
+          SKIP_MACOS: ${{ inputs.skip_macos }}
+        run: |
+          entries=(
+            '{"id":"linux-x86_64","os":"ubuntu-22.04","target":"x86_64-unknown-linux-gnu","linux_docker_platform":"linux/amd64"}'
+            '{"id":"windows-x86_64","os":"windows-latest","target":"x86_64-pc-windows-msvc"}'
+            '{"id":"linux-aarch64","os":"ubuntu-24.04-arm","target":"aarch64-unknown-linux-gnu","linux_docker_platform":"linux/arm64"}'
+          )
+          if [[ "$SKIP_MACOS" != "true" ]]; then
+            entries=('{"id":"macos-aarch64","os":"macos-26","target":"aarch64-apple-darwin"}' "${entries[@]}")
+          fi
+          printf 'build_matrix=[%s]\n' "$(IFS=,; echo "${entries[*]}")" >> "$GITHUB_OUTPUT"
+
   build:
     needs: metadata
-    if: ${{ !inputs.skip_macos || matrix.id != 'macos-aarch64' }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - id: macos-aarch64
-            os: macos-26
-            target: aarch64-apple-darwin
-          - id: linux-x86_64
-            os: ubuntu-22.04
-            target: x86_64-unknown-linux-gnu
-            linux_docker_platform: linux/amd64
-          - id: windows-x86_64
-            os: windows-latest
-            target: x86_64-pc-windows-msvc
-          - id: linux-aarch64
-            os: ubuntu-24.04-arm
-            target: aarch64-unknown-linux-gnu
-            linux_docker_platform: linux/arm64
+        include: ${{ fromJSON(needs.metadata.outputs.build_matrix) }}
 
     runs-on: ${{ matrix.os }}
     env:

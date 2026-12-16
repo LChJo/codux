@@ -23,7 +23,7 @@ jobs:
       actions: read
       contents: read
     outputs:
-      run_macos: ${{ steps.check.outputs.run_macos }}
+      os_matrix: ${{ steps.check.outputs.os_matrix }}
     steps:
       - id: check
         env:
@@ -34,18 +34,17 @@ jobs:
             --jq '[.workflow_runs[] | select(.path | endswith("release-gpui.yml") or endswith("release-agent.yml") or endswith("release-macos-formal.yml") or endswith("release-macos-recovery.yml"))] | length')
           if [[ "$active" -gt 0 ]]; then
             echo "A release pipeline is running; yielding the macOS runner."
-            echo "run_macos=false" >> "$GITHUB_OUTPUT"
+            echo 'os_matrix=["windows-latest"]' >> "$GITHUB_OUTPUT"
           else
-            echo "run_macos=true" >> "$GITHUB_OUTPUT"
+            echo 'os_matrix=["windows-latest","macos-26"]' >> "$GITHUB_OUTPUT"
           fi
 
   desktop:
     needs: macos-gate
-    if: matrix.os != 'macos-26' || needs.macos-gate.outputs.run_macos == 'true'
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-26]
+        os: ${{ fromJSON(needs.macos-gate.outputs.os_matrix) }}
     runs-on: ${{ matrix.os }}
     env:
       MACOSX_DEPLOYMENT_TARGET: "14.0"
