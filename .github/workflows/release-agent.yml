@@ -15,6 +15,10 @@ on:
       build_only:
         default: true
         type: boolean
+      skip_macos:
+        description: "Skip the macOS agent build; the caller builds it with the desktop app on one runner."
+        default: false
+        type: boolean
   workflow_dispatch:
     inputs:
       tag:
@@ -80,6 +84,7 @@ jobs:
 
   build:
     needs: metadata
+    if: ${{ !inputs.skip_macos || matrix.id != 'macos-aarch64' }}
     strategy:
       fail-fast: false
       matrix:

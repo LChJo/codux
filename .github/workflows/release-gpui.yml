@@ -68,7 +68,6 @@ jobs:
       matrix:
         include:
           - { id: windows-x86_64, os: windows-latest, target: x86_64-pc-windows-msvc }
-          - { id: macos-aarch64, os: macos-26, target: aarch64-apple-darwin }
     runs-on: ${{ matrix.os }}
     env:
       SOURCE_TAG: ${{ needs.metadata.outputs.tag }}
@@ -124,6 +123,74 @@ jobs:
           path: release-artifacts/${{ matrix.id }}/*
           if-no-files-found: error
 
+  # macOS runners are scarce: queueing the desktop app and the agent as two
+  # jobs made the agent lose the race and get cancelled, which blocked publish.
+  # One job builds and packages both, so a release needs a single macOS runner.
+  macos:
+    needs: metadata
+    runs-on: macos-26
+    env:
+      SOURCE_TAG: ${{ needs.metadata.outputs.tag }}
+      RELEASE_CHANNEL: ${{ needs.metadata.outputs.channel }}
+      CARGO_BUILD_TARGET: aarch64-apple-darwin
+      RELEASE_WRITE_SHA256: "true"
+      RELEASE_ALLOW_UNSIGNED: "true"
+      MACOS_ADHOC_SIGN: "true"
+      CODUX_UPDATER_PUBLIC_KEY: ${{ vars.CODUX_UPDATER_PUBLIC_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.metadata.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: release-macos-rust-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            release-macos-rust-
+      - name: Apply version and build desktop and agent
+        shell: bash
+        run: |
+          node apps/desktop/scripts/release/prepare-release.mjs "$SOURCE_TAG" "$RELEASE_CHANNEL"
+          cargo build --locked --release --target "$CARGO_BUILD_TARGET" -p codux -p codux-wrapper-helper -p codux-agent
+      - name: Package desktop
+        shell: bash
+        env:
+          RELEASE_BUILD_ID: macos-aarch64
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          if [[ -n "$TAURI_SIGNING_PRIVATE_KEY" && -z "$CODUX_UPDATER_PUBLIC_KEY" ]] ||
+             [[ -z "$TAURI_SIGNING_PRIVATE_KEY" && -n "$CODUX_UPDATER_PUBLIC_KEY" ]]; then
+            echo "::error::Configure both the updater signing secret and its matching public key, or leave both empty."
+            exit 1
+          fi
+          node apps/desktop/scripts/release/package-gpui.mjs
+      - name: Package agent
+        shell: bash
+        env:
+          RELEASE_BUILD_ID: agent-macos-aarch64
+        run: node apps/agent/scripts/release/package-agent.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-macos-aarch64
+          path: release-artifacts/macos-aarch64/*
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: agent-macos-aarch64
+          path: release-artifacts/agent-macos-aarch64/*
+          if-no-files-found: error
+
   agent:
     needs: metadata
     permissions:
@@ -134,9 +201,10 @@ jobs:
       source_sha: ${{ needs.metadata.outputs.sha }}
       channel: ${{ needs.metadata.outputs.channel }}
       build_only: true
+      skip_macos: true
 
   publish:
-    needs: [metadata, desktop, agent]
+    needs: [metadata, desktop, macos, agent]
     runs-on: ubuntu-latest
     permissions:
       contents: write

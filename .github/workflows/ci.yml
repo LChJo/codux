@@ -15,7 +15,33 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # macOS runners are scarce and a queued job is cancelled after about fifteen
+  # minutes, so CI yields the runner while a release pipeline is using it.
+  macos-gate:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      run_macos: ${{ steps.check.outputs.run_macos }}
+    steps:
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          active=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?status=in_progress&per_page=100" \
+            --jq '[.workflow_runs[] | select(.path | endswith("release-gpui.yml") or endswith("release-agent.yml") or endswith("release-macos-formal.yml") or endswith("release-macos-recovery.yml"))] | length')
+          if [[ "$active" -gt 0 ]]; then
+            echo "A release pipeline is running; yielding the macOS runner."
+            echo "run_macos=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run_macos=true" >> "$GITHUB_OUTPUT"
+          fi
+
   desktop:
+    needs: macos-gate
+    if: matrix.os != 'macos-26' || needs.macos-gate.outputs.run_macos == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -64,6 +90,7 @@ jobs:
           node-version: 22
       - run: |
           node apps/desktop/scripts/release/test-bump-local-version.mjs
+          node apps/desktop/scripts/release/test-detect-version-bump.mjs
           node apps/desktop/scripts/release/test-prepare-release.mjs
           node apps/desktop/scripts/release/test-package-gpui.mjs
           node apps/desktop/scripts/release/test-publish-github-release.mjs
