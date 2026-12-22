@@ -31,7 +31,7 @@ impl CoduxApp {
         app
     }
 
-    fn new_auxiliary_window_from_state(
+    pub(in crate::app) fn new_auxiliary_window_from_state(
         state: RuntimeState,
         runtime: RuntimeInventory,
         runtime_service: RuntimeService,
@@ -85,10 +85,13 @@ impl CoduxApp {
         let pet_sprite_paths =
             pet_sprite_path_cache(&runtime.source_root, &state.support_dir, &pet_catalog);
         Self {
+            machine: Default::default(),
             blackboard: crate::app::blackboard::BlackboardWorkspace::default(),
-            trigger_workspace: crate::app::triggers::TriggerWorkspaceState::new(
-                state.support_dir.clone(),
-            ),
+            trigger_workspace: if runtime_service.machine_identity().is_some() {
+                crate::app::triggers::TriggerWorkspaceState::projected()
+            } else {
+                crate::app::triggers::TriggerWorkspaceState::new(state.support_dir.clone())
+            },
             window_mode: AppWindowMode::Settings,
             root_focus_handle: None,
             terminals: Vec::new(),
@@ -101,7 +104,6 @@ impl CoduxApp {
             terminal_manager: Arc::new(TerminalManager::with_ai_runtime(
                 runtime_service.ai_runtime_bridge(),
             )),
-            boot_pending_terminals: Vec::new(),
             terminal_layout_loading: false,
             terminal_layout_runtime_revision: None,
             active_terminal_id: 0,
@@ -459,9 +461,14 @@ impl CoduxApp {
         let runtime_service = self.runtime_service.clone();
         let window_appearance = self.window_appearance;
         let bounds = Bounds::centered(None, spec.size, cx);
+        let title = if let Some(machine) = self.runtime_service.machine_identity() {
+            SharedString::from(format!("{} · {}", spec.title, machine.host.name))
+        } else {
+            spec.title
+        };
         let result = cx.open_window(
             WindowOptions {
-                titlebar: Some(theme::codux_child_titlebar(spec.title)),
+                titlebar: Some(theme::codux_child_titlebar(title)),
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 window_min_size: Some(spec.min_size),
                 is_minimizable: false,
@@ -579,6 +586,9 @@ impl CoduxApp {
         app.window_mode = AppWindowMode::ProjectEditor;
         app.status_message = "creating project".to_string();
         app.project_editor_project_id = None;
+        if let Some(target) = app.runtime_service.machine_target() {
+            app.project_editor_runtime_target = target;
+        }
         app.project_editor_name = String::new();
         app.project_editor_path = String::new();
         app.project_editor_badge_symbol = None;

@@ -6,6 +6,7 @@ use std::{
 };
 
 mod helpers;
+
 mod test_command;
 #[cfg(test)]
 mod tests;
@@ -42,6 +43,10 @@ impl SSHStore {
         };
         let _ = store.save();
         store
+    }
+
+    pub(crate) fn read_profiles(root: &Path) -> Vec<SSHConnectionProfile> {
+        load_profiles(&ssh_profiles_file_path_in(root.to_path_buf())).unwrap_or_default()
     }
 
     pub fn snapshot(&self) -> SSHProfilesSnapshot {

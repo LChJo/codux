@@ -512,6 +512,67 @@ fn hosted_baseline_wire_cannot_distinguish_smaller_host_retention_origin() {
 }
 
 #[test]
+fn hosted_retained_recovery_rejects_a_new_origin_even_with_identical_cells() {
+    use codux_runtime::runtime_terminal::{
+        RuntimeTerminalBaseline, TerminalHistoryProof, TerminalHistoryScope,
+    };
+    let mut state = TerminalModel::new_for_test(20, 4, 100);
+    let mut host = HeadlessTerminalScreen::new(20, 4, 100);
+    host.process_replay("RPT\r\n".repeat(12).as_bytes());
+    let sample = host
+        .paired_baseline_request(20000, 100)
+        .snapshot_with_integrity();
+    let generation = sample.retained_generation.unwrap();
+    let history = sample.history.unwrap().data;
+    let mut baseline = RuntimeTerminalBaseline {
+        history_proof: Some(TerminalHistoryProof {
+            version: 1,
+            session_id: "s".into(),
+            session_instance_id: "instance".into(),
+            request_id: "r".into(),
+            baseline_id: "b".into(),
+            cols: 20,
+            rows: 4,
+            margin_rows: 0,
+            margin_rows_below: 0,
+            buffer_end: 100,
+            buffer_length: history.chars().count(),
+            output_seq: 1,
+            primary_origin_complete: false,
+            line_limit_truncated: Some(false),
+            char_limit_truncated: Some(false),
+            history_scope: TerminalHistoryScope::Retained {
+                generation,
+                alternate: false,
+            },
+        }),
+        screen_data: sample.snapshot.data,
+        wrapped_rows: sample.snapshot.wrapped_rows,
+        buffer_end: 100,
+        has_previous: false,
+    };
+    state
+        .apply_verified_hosted_baseline(history.as_bytes(), &baseline)
+        .unwrap();
+    state.handle.screen.lock().scroll_to_offset(5);
+    let before = state.handle.screen.lock().snapshot();
+    for (generation, alternate) in [(generation + 1, false), (generation, true), (0, false)] {
+        baseline.history_proof.as_mut().unwrap().history_scope = TerminalHistoryScope::Retained {
+            generation,
+            alternate,
+        };
+        assert!(
+            state
+                .apply_verified_hosted_baseline(history.as_bytes(), &baseline)
+                .is_err()
+        );
+        assert_eq!(state.handle.screen.lock().snapshot(), before);
+    }
+    assert_eq!(state.hosted_grid_generation, Some(generation));
+    assert!(state.written_bytes_for_test().is_empty());
+}
+
+#[test]
 fn hosted_verified_history_rejects_unknown_and_mismatched_origin_before_install() {
     use codux_runtime::runtime_terminal::{RuntimeTerminalBaseline, TerminalHistoryProof};
     let mut state = TerminalModel::new_for_test(20, 4, 100);

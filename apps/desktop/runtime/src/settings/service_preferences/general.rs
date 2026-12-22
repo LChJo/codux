@@ -88,7 +88,20 @@ impl SettingsService {
     }
 
     pub fn set_statistics_mode(&self, mode: &str) -> Result<SettingsSummary, String> {
-        self.update_string("statisticsMode", sanitize_statistics_mode(mode))
+        ConfigStore::for_file(self.settings_path.clone()).update_sync(|raw| {
+            let revision = raw
+                .get("workspaceSettingsRevision")
+                .and_then(Value::as_u64)
+                .unwrap_or_default()
+                .checked_add(1)
+                .ok_or("Invalid settings revision")?;
+            raw.insert("workspaceSettingsRevision".into(), Value::from(revision));
+            raw.insert(
+                "statisticsMode".into(),
+                Value::String(sanitize_statistics_mode(mode)),
+            );
+            Ok(summary_from_raw(raw))
+        })
     }
 
     pub fn set_file_open_default(&self, mode: &str) -> Result<SettingsSummary, String> {
@@ -102,6 +115,6 @@ impl SettingsService {
             "includingCache" => "normalized",
             _ => "normalized",
         };
-        self.update_string("statisticsMode", next.to_string())
+        self.set_statistics_mode(next)
     }
 }

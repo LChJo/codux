@@ -39,6 +39,98 @@ fields and missing fields. For terminal recovery, v3.2 hosts advertise:
 - `terminalViewport.ownership`, `state`, `scroll`, `keyframe`.
 - `domains.hostMetrics` for pull-based remote host resource metrics.
 
+## Paired machine workspaces
+
+The optional desktop extension keeps the v3.2 envelope. See the
+[workspace types](../crates/codux-protocol/src/workspace.rs) and
+[desktop types](../crates/codux-protocol/src/desktop.rs). An authenticated
+controller binds a workspace to its saved device and host IDs, the nonempty
+`host.info.runtimeInstanceId` and the actual controller connection. It fetches
+`project.list` before committing a switch. Opening a workspace does not send
+`project.select` or start a PTY. A missing identity aborts the switch. An
+unadvertised domain is unavailable on that computer. The controller must
+never perform the request on its own machine as a fallback.
+
+`capabilities.machineWorkspace` carries `version: 1` and a `domains` array.
+Requests for these new domains put `hostId` and `runtimeInstanceId` in the
+payload alongside the operation fields. The host verifies both and the
+authenticated device. Each call uses a fresh envelope `requestId`, echoed in
+the reply. A push cannot resolve a correlated call. Desktop hosts advertise
+the UI-backed domains only while their workspace dispatcher is present.
+
+| Domain | Request and reply | Contract |
+| --- | --- | --- |
+| `projects` | `workspace.project.apply` → `workspace.project.result` | The host applies `add`, `edit`, `remove`, `reorder`, `pushRemote`, `applications`, `open`, `reveal`, `fileOpen` and `fileReveal`. Omitted badges and the host environment survive edits. |
+| `wslProjects` | `workspace.wsl.call` → `workspace.wsl.result` | The host resolves `projectId` to its own distribution and passes supported file, Git, worktree, AI and blackboard methods to its stdio agent. Nested paired computers are excluded. |
+| `sessionSnapshots` | `ai.stats` → `ai.stats` | Supply `projectId`, `worktreeId` and `snapshotOnly: true` to leave another viewer's watcher intact. Refresh the active scope on `workspace.sessions.changed`. |
+| `globalStats` | `workspace.stats.get` → `workspace.stats.snapshot` | The host computes `today`, `sevenDays`, `thirtyDays` or `all` using its date boundaries. An omitted `includeCached` uses the host preference. The reply carries the range, timezone offset, revision, settings and snapshot. |
+| `triggers` | `trigger.list` → `trigger.snapshot`, `trigger.apply` → `trigger.result` | The host scheduler owns the definitions, records and terminals. Mutations include `triggerId`, `projectId`, `op`, `expectedRevision` and `operationId`. |
+| `taskMemo` | `task.memo.get` → `task.memo.snapshot`, `task.memo.update` → `task.memo.result` | Address a task with `projectId` and `taskId`. Write text with the last observed revision. |
+| `workspaceSettings` | `workspace.settings.get` → `workspace.settings.snapshot`, `workspace.settings.patch` → `workspace.settings.result` | Only `statisticsMode` is patchable. Values are `normalized` and `includingCache`. Pairing, update and desktop permissions stay local. |
+| `workspaceProfiles` | `workspace.profiles.call` → `workspace.profiles.result` | List, test, save and remove host SSH and database profiles. Replies use public summaries. Stored credentials stay on the host. |
+| `dbQuery`, `dbExecute` | `db.query` → `db.query.result`, `db.execute` → `db.execute.result` | A query contains `projectId`, `profileId`, `statement` and `params`. The separate execute operation wraps a query and an operation ID. Only SQLite is implemented here. The host opens queries read-only with query-only mode and a statement authorizer. Execution requires a writable profile and an explicit write request. |
+| `operationStatus` | `operation.status` → `operation.state` | Resolve an intent by its original `kind`, `projectId`, `resourceId` and `operationId` on the same authenticated host. |
+| `activity`, `favorites` | `workspace.activity.get` → `workspace.activity.snapshot`, `workspace.favorites.call` → `workspace.favorites.result` | The host supplies project activity, pet and level state, notification counts and commands. |
+| `workspaceMemory` | `workspace.memory.call` → `workspace.memory.result` | Typed summary, manager, entry and extraction queue operations run with the host's project store and model configuration. |
+
+`project.list` retains the legacy project collection. Additional desktop
+fields include per-project `selectedWorktreeId`, `wslProjects`,
+`wslWorktrees`, `workspaceOrder` and `workspaceSelectedProjectId`.
+`terminal.list` can also include `wslTerminals`. The host and its distribution
+agent negotiate `pairedTerminalV1` on the local stdio link. A WSL pane
+uses the same controller output protocol as a host PTY. Its observer can
+detach without replacing the host window's output receiver.
+
+Controllers track list versions per resource and scope. `trigger.changed`,
+`workspace.stats.changed`, `workspace.activity.changed`,
+`workspace.profiles.changed` and `workspace.favorites.changed` invalidate
+only the originating workspace. Disconnecting retires its subscriptions.
+A reconnect obtains a fresh host identity and new baselines.
+
+### Write intents
+
+Trigger, memo, workspace preference and database execution requests use
+`operationId` independently of `requestId`. The host journals the operation
+identity, a digest of the intent, instance and result in
+`machine-workspace.sqlite3`. A matching retry returns the recorded state.
+Reusing the identity with changed input produces `conflict`. A stale
+`expectedRevision` keeps the host value intact. An interrupted external
+commit can remain `pending` and becomes `unknown` across host restarts.
+When a reply is lost the controller asks for status and never retries the
+mutation automatically. Other result states are `applied`, `forbidden`,
+`unsupported` and `failed`. The reply echoes the operation ID and may
+include a revision or affected row count.
+
+### Desktop control
+
+`capabilities.desktopControl` declares `version: 1`, `provider: "tailremote"`
+and `mode` equal to `external` or `managed`. This advertises the protocol.
+`desktop.status` → `desktop.state` checks current access. The host switch
+and per-device grants default to off. `desktop.open` → `desktop.opened`
+binds a freshly generated `launchId` and the confirmed mode to the target.
+A viewer checks the returned target, mode and canonical HTTPS origin. Each
+`desktop.close` → `desktop.closed` affects only that launch.
+`desktop.revoked` identifies the retired launch or changed permission.
+
+The transport supplies a process-local peer route for each authenticated
+connection. That route is skipped by serialization. It scopes receive
+ordering, targeted replies and retirement. Managed grants bind host,
+runtime, transport generation, peer, device, grant revision and launch.
+The Windows provider accepts grants over private inherited pipes and
+revokes outstanding sessions at EOF. A viewer consumes its one-time
+ticket through the initial Authorization header under
+`/codux/<launchId>/`. The session cookie is Secure, HttpOnly, SameSite
+Strict and scoped to that path. Never record tickets, cookies, input,
+media or SDP in diagnostics.
+
+Managed input uses a session and epoch. A release or acquisition carries
+the previous epoch and a request ID. The provider invalidates old input,
+releases held keys and buttons and cancels unfinished transfers before
+acknowledging the new epoch. The viewer needs a decoded frame and a
+reliable channel before enabling controls. An ambiguous acknowledgement
+closes the viewer. The independent provider keeps its own authorization
+and lifetime. The controller never claims to have stopped it.
+
 ## Terminal history recovery proof (V1)
 
 The narrow history recovery contract is additive to v3.2, not a change to
@@ -127,10 +219,36 @@ A controller installs a screen-scoped baseline as a fresh screen at the
 host's geometry and drops every row it retained: no history travelled, so
 none may be merged. Live output continues on top of it through the normal
 watermark checks, and the viewer reports the missing history without failing
-the session. A viewer that must preserve its own retained history (the
-desktop hosted pane) refuses a screen-scoped baseline and keeps its existing
-screen. Older controllers reject it as an unproved baseline, which is the
-behaviour they already had.
+the session. A hosted pane with existing history or a restored bootstrap
+refuses a screen-only replacement. A new empty model may accept a matching
+screen at its initial geometry before it has a committed watermark.
+Older controllers retain their previous refusal behavior.
+
+### Paired retained grid
+
+Desktop hosts may advertise `terminalBuffer.retainedGridVersion: 1`.
+The desktop requests this extension with a correlated tail baseline and
+`historyProofVersion: 1`. A capable host can send the following additional
+scope when it has a complete export of the currently retained primary grid.
+
+```json
+{"historyScope":{"retained":{"generation":2,"alternate":true}}}
+```
+
+A nonzero generation describes the retained rows in the current geometry.
+The proof makes no claim about previously evicted rows. It covers the
+compact primary export and active physical screen from the same atomic
+snapshot, including the alternate screen flag. Reflow or eviction can
+change the generation. Truncated exports, a changed generation for an
+existing model, inconsistent geometry, mismatched PTY identity or stale
+watermarks cannot replace the existing model. The base V1 validator
+rejects this extra scope. Only the paired recovery path accepts it.
+
+Single-project and whole-machine views share one model per controller
+connection and terminal. The model applies and acknowledges the baseline
+once and then consumes ordered live output. Each view retains independent
+selection, scroll and viewport ownership. A stale detach cannot release a
+replacement registration. Removing the last view leaves the PTY alive.
 
 ## Terminal Input Delivery
 

@@ -733,12 +733,16 @@ impl CoduxApp {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.runtime_service.machine_identity().is_some() {
+            return self.set_machine_statistics_mode(&mode, cx);
+        }
         self.save_settings_async(
             "set_statistics_mode",
             "saving AI statistics mode",
             move |service| service.set_statistics_mode(&mode),
             |app, settings, cx| {
                 app.apply_settings_summary_local(settings);
+                app.runtime_service.notify_workspace_change(true, 0);
                 let revision = publish_statistics_settings_update();
                 publish_child_window_update(ChildWindowUpdateKind::Settings);
                 if revision > 0 {

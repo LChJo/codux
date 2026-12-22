@@ -350,6 +350,7 @@ impl CoduxApp {
         {
             return;
         }
+        self.remember_current_file_panel_state();
         self.state.worktrees = load.worktrees;
         self.reset_current_worktree_ui_state(cx);
         self.spawn_worktree_sidebar_load(load.generation, cx);

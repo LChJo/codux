@@ -484,6 +484,7 @@ impl CoduxApp {
         let Some(project) = self.state.selected_project.clone() else {
             return;
         };
+        self.trigger_workspace.editor_revision = Some(self.trigger_workspace.remote_revision);
         let d = if let Some(id) = id {
             let Some(d) = self.trigger_workspace.engine.definition(id).cloned() else {
                 return;
@@ -540,7 +541,8 @@ impl CoduxApp {
         let Some(editor) = self.trigger_workspace.editor.clone() else {
             return;
         };
-        if let Err(error) = &self.trigger_workspace.store {
+        let projected = self.runtime_service.machine_identity().is_some();
+        if !projected && let Err(error) = &self.trigger_workspace.store {
             self.show_toast(
                 self.text(
                     error,
@@ -597,6 +599,9 @@ impl CoduxApp {
                     p.layout = Some(replace(tree, target, added, axis));
                 }
             }
+            if projected {
+                return Ok(d);
+            }
             self.trigger_workspace
                 .store
                 .as_ref()
@@ -610,6 +615,20 @@ impl CoduxApp {
         });
         match result {
             Ok(d) => {
+                if projected {
+                    let layout = candidate
+                        .project(&d.project_id)
+                        .and_then(|p| p.layout.as_ref())
+                        .map(|tree| serde_json::json!(tree));
+                    return self.submit_trigger(
+                        &d.id,
+                        TriggerAction::Save {
+                            definition: serde_json::json!(d),
+                            layout,
+                        },
+                        cx,
+                    );
+                }
                 self.reset_blackboard_trigger(&d.id);
                 let changed_context = self
                     .trigger_workspace

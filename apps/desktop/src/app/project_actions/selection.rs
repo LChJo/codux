@@ -53,6 +53,11 @@ impl CoduxApp {
     }
 
     fn persist_selected_project_async(&mut self, project_id: String, cx: &mut Context<Self>) {
+        if self.runtime_service.machine_identity().is_some() {
+            // This changes only this window's in-memory selection.
+            let _ = self.runtime_service.select_project(&project_id);
+            return;
+        }
         let runtime_service = self.runtime_service.clone();
         let queued_at = Instant::now();
         cx.spawn(async move |this: gpui::WeakEntity<Self>, cx| {
@@ -126,7 +131,7 @@ impl CoduxApp {
         );
     }
 
-    pub(super) fn select_project_after_state_reload(
+    pub(in crate::app) fn select_project_after_state_reload(
         &mut self,
         project_id: String,
         window: &mut Window,
@@ -161,6 +166,7 @@ impl CoduxApp {
             return;
         };
 
+        self.runtime_service.bind_machine_project(Some(&project.id));
         self.state.selected_project = Some(project.clone());
         self.state.files.clear();
         self.selected_ai_session_id = None;
@@ -174,6 +180,7 @@ impl CoduxApp {
         self.state.memory = MemorySummary::default();
         self.state.memory_manager = MemoryManagerSnapshot::default();
         self.reload_selected_project_db();
+        self.load_machine_profiles(cx);
         self.normalize_selected_db_profile();
         self.state.worktrees = self
             .runtime_service
@@ -236,6 +243,10 @@ impl CoduxApp {
         self.clear_file_name_draft();
         self.prune_missing_file_tree_directories();
         self.normalize_selected_file_entry();
+        self.sync_active_editor_dirty();
+    }
+
+    pub(in crate::app) fn sync_active_editor_dirty(&mut self) {
         self.file_dirty = self
             .active_file_editor_tab
             .as_deref()
@@ -326,7 +337,9 @@ impl CoduxApp {
         self.state.git = self.current_worktree_initial_git();
         self.git_review = GitReviewSummary::default();
         self.clear_current_worktree_ui_state();
-        self.load_current_file_editor_layout_async(cx);
+        if !self.restore_cached_file_panel_state() || self.file_editor_tabs.is_empty() {
+            self.load_current_file_editor_layout_async(cx);
+        }
     }
 
     fn current_worktree_initial_git(&self) -> GitSummary {

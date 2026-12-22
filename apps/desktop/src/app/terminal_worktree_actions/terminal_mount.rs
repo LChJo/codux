@@ -124,8 +124,9 @@ impl CoduxApp {
             tail: slot.restored_output_tail.clone(),
         };
         let terminal_id = slot.terminal_id.clone();
-        let (pane, attach) = TerminalPane::pending_with_restored_output(
+        let (pane, attach) = TerminalPane::pending_for_workspace(
             cx,
+            &self.runtime_service,
             pty_config.clone(),
             config,
             Some(restored_output),

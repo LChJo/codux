@@ -24,6 +24,10 @@ impl CoduxApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.workspace_view == WorkspaceView::Desktop {
+            self.exit_desktop(window, cx);
+            return;
+        }
         let selected_project_missing = self
             .state
             .selected_project
@@ -69,6 +73,7 @@ impl CoduxApp {
                 self.status_message = "no active review item to close".to_string();
                 self.invalidate_git_panel(cx);
             }
+            WorkspaceView::Desktop => self.close_remote_desktop(cx),
             WorkspaceView::Stats => {
                 self.set_workspace_view(WorkspaceView::Terminal, window, cx);
             }
@@ -92,6 +97,11 @@ impl CoduxApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.workspace_view == WorkspaceView::Desktop && view != self.workspace_view {
+            self.close_remote_desktop(cx);
+        } else if view == WorkspaceView::Desktop && view != self.workspace_view {
+            self.machine.last_page = Some(self.workspace_view);
+        }
         if self.workspace_view != view {
             self.clear_codux_tooltip(cx);
             if view == WorkspaceView::Review {
@@ -108,6 +118,11 @@ impl CoduxApp {
             });
         }
         match view {
+            WorkspaceView::Desktop => {
+                self.assistant_panel = None;
+                self.root_focus_handle(cx).focus(window, cx);
+                self.open_remote_desktop(window, cx);
+            }
             WorkspaceView::Blackboard => {
                 self.assistant_panel = None;
                 self.tick_blackboard(cx);
@@ -130,7 +145,11 @@ impl CoduxApp {
             }
             WorkspaceView::Triggers => {
                 self.assistant_panel = None;
-                self.initialize_trigger_terminals(cx);
+                if self.runtime_service.machine_identity().is_some() {
+                    self.load_machine_triggers(cx);
+                } else {
+                    self.initialize_trigger_terminals(cx);
+                }
             }
             WorkspaceView::Terminal => {
                 self.activate_first_terminal();
@@ -159,6 +178,10 @@ impl CoduxApp {
         _show_progress: bool,
         cx: &mut Context<Self>,
     ) {
+        if self.runtime_service.machine_identity().is_some() {
+            self.load_machine_stats(cx);
+            return;
+        }
         if let Err(error) = self.runtime_service.refresh_global_ai_history_sources() {
             self.status_message = format!("failed to refresh usage history: {error}");
         }
@@ -174,6 +197,9 @@ impl CoduxApp {
             return;
         }
         self.stats_time_range = range;
+        if self.runtime_service.machine_identity().is_some() {
+            self.load_machine_stats(cx);
+        }
         self.invalidate_ui(cx, [UiRegion::WorkspaceBody]);
     }
 

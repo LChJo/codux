@@ -14,6 +14,7 @@ fn manual_remote_worktree_create_remains_available_without_agent_control() {
     let transport = Arc::new(CapturingTransport::default());
     *runtime.transport.lock().unwrap() = Some(transport.clone());
     runtime.handle_worktree_create(&RemoteEnvelope {
+        route: None,
         kind: REMOTE_WORKTREE_CREATE.into(),
         device_id: Some("phone-a".into()),
         session_id: None,

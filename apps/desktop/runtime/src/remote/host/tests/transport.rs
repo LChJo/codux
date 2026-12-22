@@ -334,6 +334,7 @@ fn viewport_resize_reply_keeps_request_id() {
         .expect("create terminal");
 
     runtime.handle_terminal_viewport_resize(&RemoteEnvelope {
+        route: None,
         kind: codux_protocol::REMOTE_TERMINAL_VIEWPORT_RESIZE.to_string(),
         device_id: Some("device-1".to_string()),
         session_id: Some(session_id),

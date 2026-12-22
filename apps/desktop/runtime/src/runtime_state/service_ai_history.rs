@@ -13,9 +13,15 @@ impl RuntimeService {
         &self,
         project: AIHistoryProjectRequest,
     ) -> Result<(), String> {
-        let target = ProjectStore::new(self.support_dir.clone())
-            .runtime_target_for_workspace_path(&project.path)?;
-        if target.is_hosted() {
+        let hosted = if let Some(machine) = &self.machine {
+            machine.runtime_for_path(&project.path, self.machine_project_id.as_deref())?;
+            true
+        } else {
+            ProjectStore::new(self.support_dir.clone())
+                .runtime_target_for_workspace_path(&project.path)?
+                .is_hosted()
+        };
+        if hosted {
             let service = self.clone();
             std::thread::Builder::new()
                 .name("codux-hosted-ai-history-refresh".to_string())
@@ -51,6 +57,9 @@ impl RuntimeService {
     }
 
     pub fn active_ai_history_index_count(&self) -> usize {
+        if self.machine.is_some() {
+            return 0;
+        }
         self.ai_history_indexer.active_project_count()
     }
 
@@ -65,6 +74,11 @@ impl RuntimeService {
     }
 
     pub fn indexed_global_ai_history_summary(&self) -> Result<AIGlobalHistorySnapshot, String> {
+        if self.machine.is_some() {
+            return Err(
+                "Global history is computed by the selected computer's statistics service.".into(),
+            );
+        }
         self.ai_history_indexer
             .global_summary(self.ai_history_workspace_requests())
     }
@@ -72,16 +86,31 @@ impl RuntimeService {
     pub fn indexed_global_ai_history_state(
         &self,
     ) -> Result<Option<AIGlobalHistorySnapshot>, String> {
+        if self.machine.is_some() {
+            return Err(
+                "Global history is computed by the selected computer's statistics service.".into(),
+            );
+        }
         self.ai_history_indexer
             .global_state(self.ai_history_workspace_requests())
     }
 
     pub fn refresh_indexed_global_ai_history(&self) -> Result<(), String> {
+        if self.machine.is_some() {
+            return Err(
+                "Global history is computed by the selected computer's statistics service.".into(),
+            );
+        }
         self.ai_history_indexer
             .refresh_global(self.ai_history_workspace_requests())
     }
 
     pub fn refresh_global_ai_history_sources(&self) -> Result<(), String> {
+        if self.machine.is_some() {
+            return Err(
+                "Global history is computed by the selected computer's statistics service.".into(),
+            );
+        }
         self.ai_history_indexer
             .refresh_global_sources(self.ai_history_workspace_requests())
     }
@@ -111,6 +140,17 @@ impl RuntimeService {
     }
 
     pub fn drain_ai_history_events(&self) -> AIHistoryDrainResult {
+        if self.machine.is_some() {
+            let events = self
+                .hosted_ai_history_events
+                .lock()
+                .map(|mut queue| queue.drain(..).collect())
+                .unwrap_or_default();
+            return AIHistoryDrainResult {
+                events,
+                ..Default::default()
+            };
+        }
         let mut events = self.ai_history_indexer.drain_events();
         if let Ok(mut hosted_events) = self.hosted_ai_history_events.lock() {
             events.extend(hosted_events.drain(..));

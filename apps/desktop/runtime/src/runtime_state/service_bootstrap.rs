@@ -132,7 +132,12 @@ impl RuntimeService {
                 ));
             }))
         };
+        let wsl_runtimes = Arc::new(wsl_runtimes);
+        #[cfg(windows)]
+        remote_host.attach_workspace_wsl(wsl_runtimes.clone());
         Self {
+            machine: None,
+            machine_project_id: None,
             support_dir: support_dir.clone(),
             ai_history_indexer,
             project_activity,
@@ -150,7 +155,7 @@ impl RuntimeService {
             power_manager: shared_power_manager(),
             remote_host,
             remote_controllers: Arc::new(crate::remote::RemoteControllerManager::new(support_dir)),
-            wsl_runtimes: Arc::new(wsl_runtimes),
+            wsl_runtimes,
             host_browser_proxy: Arc::new(crate::host_browser::HostBrowserProxy::new()),
         }
     }

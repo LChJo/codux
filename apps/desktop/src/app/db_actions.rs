@@ -170,8 +170,16 @@ impl CoduxApp {
             }
         };
         let requested_id = request.id.clone();
+        if self.runtime_service.machine_identity().is_some() {
+            return self.change_machine_profile(
+                true,
+                move |svc| svc.upsert_db_profile(request).map(|_| ()),
+                cx,
+            );
+        }
         match self.runtime_service.upsert_db_profile(request) {
             Ok(snapshot) => {
+                self.runtime_service.notify_profiles_changed();
                 self.reload_selected_project_db();
                 self.selected_db_profile_id = requested_id.or_else(|| {
                     snapshot
@@ -218,11 +226,19 @@ impl CoduxApp {
             self.invalidate_db_panel(cx);
             return;
         };
+        if self.runtime_service.machine_identity().is_some() {
+            return self.change_machine_profile(
+                false,
+                move |svc| svc.delete_db_profile(&project_id, profile_id).map(|_| ()),
+                cx,
+            );
+        }
         match self
             .runtime_service
             .delete_db_profile(&project_id, profile_id)
         {
             Ok(_) => {
+                self.runtime_service.notify_profiles_changed();
                 self.reload_selected_project_db();
                 self.normalize_selected_db_profile();
                 self.status_message =

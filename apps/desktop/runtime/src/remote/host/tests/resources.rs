@@ -37,6 +37,7 @@ fn terminal_project_subscriptions_do_not_create_session_viewers() {
         .expect("create terminal b");
 
     runtime.handle_terminal_subscribe(&RemoteEnvelope {
+        route: None,
         kind: "terminal.subscribe".to_string(),
         device_id: Some("mac".to_string()),
         session_id: None,
@@ -45,6 +46,7 @@ fn terminal_project_subscriptions_do_not_create_session_viewers() {
         payload: json!({ "scope": "project", "projectId": "project-a" }),
     });
     runtime.handle_terminal_subscribe(&RemoteEnvelope {
+        route: None,
         kind: "terminal.subscribe".to_string(),
         device_id: Some("windows".to_string()),
         session_id: None,
@@ -72,6 +74,7 @@ fn terminal_project_subscriptions_do_not_create_session_viewers() {
     );
 
     runtime.handle_terminal_unsubscribe(&RemoteEnvelope {
+        route: None,
         kind: "terminal.unsubscribe".to_string(),
         device_id: Some("mac".to_string()),
         session_id: None,
@@ -123,6 +126,7 @@ fn project_select_does_not_change_session_viewers() {
         .expect("create terminal b");
 
     runtime.handle_project_select(&RemoteEnvelope {
+        route: None,
         kind: "project.select".to_string(),
         device_id: Some("phone".to_string()),
         session_id: None,
@@ -133,6 +137,7 @@ fn project_select_does_not_change_session_viewers() {
     assert!(runtime.terminal_output_viewers(&session_a).is_empty());
 
     runtime.handle_project_select(&RemoteEnvelope {
+        route: None,
         kind: "project.select".to_string(),
         device_id: Some("phone".to_string()),
         session_id: None,
@@ -158,6 +163,7 @@ fn git_status_snapshot_replies_only_to_requesting_device() {
     }
 
     runtime.handle_resource_subscribe(&RemoteEnvelope {
+        route: None,
         kind: REMOTE_RESOURCE_SUBSCRIBE.to_string(),
         device_id: Some("phone-a".to_string()),
         session_id: None,
@@ -172,6 +178,7 @@ fn git_status_snapshot_replies_only_to_requesting_device() {
     transport.take_messages();
 
     runtime.handle_git_status(&RemoteEnvelope {
+        route: None,
         kind: REMOTE_GIT_STATUS.to_string(),
         device_id: Some("phone-b".to_string()),
         session_id: None,
@@ -232,6 +239,7 @@ fn unsupported_resource_subscription_is_not_retained() {
     }
 
     runtime.handle_resource_subscribe(&RemoteEnvelope {
+        route: None,
         kind: REMOTE_RESOURCE_SUBSCRIBE.to_string(),
         device_id: Some("phone-a".to_string()),
         session_id: None,
@@ -290,6 +298,7 @@ fn invalid_resource_scopes_are_rejected_before_subscription() {
         ),
     ] {
         runtime.handle_resource_subscribe(&RemoteEnvelope {
+            route: None,
             kind: REMOTE_RESOURCE_SUBSCRIBE.to_string(),
             device_id: Some("phone-a".to_string()),
             session_id: None,
@@ -342,6 +351,7 @@ fn resource_worktree_subscription_uses_registered_project_path() {
     }
 
     runtime.handle_resource_subscribe(&RemoteEnvelope {
+        route: None,
         kind: REMOTE_RESOURCE_SUBSCRIBE.to_string(),
         device_id: Some("phone-a".to_string()),
         session_id: None,
@@ -363,6 +373,7 @@ fn resource_worktree_subscription_uses_registered_project_path() {
     assert_eq!(message["payload"]["projectId"], "project-a");
     assert_eq!(
         runtime.worktree_request_scope(&RemoteEnvelope {
+            route: None,
             kind: REMOTE_WORKTREE_LIST.to_string(),
             device_id: Some("phone-a".to_string()),
             session_id: None,
@@ -425,6 +436,7 @@ fn terminal_project_resource_subscription_sends_list_without_baseline() {
         .expect("save layout");
 
     runtime.handle_resource_subscribe(&RemoteEnvelope {
+        route: None,
         kind: REMOTE_RESOURCE_SUBSCRIBE.to_string(),
         device_id: Some("phone-a".to_string()),
         session_id: None,
@@ -459,6 +471,7 @@ fn terminal_list_subscription_does_not_receive_session_output() {
     let runtime = Arc::new(RemoteHostRuntime::new(support_dir.clone()));
 
     runtime.handle_resource_subscribe(&RemoteEnvelope {
+        route: None,
         kind: REMOTE_RESOURCE_SUBSCRIBE.to_string(),
         device_id: Some("phone-a".to_string()),
         session_id: None,
@@ -485,6 +498,7 @@ fn git_fingerprint_opt_in_reads_explicit_worktree_not_stored_project_root() {
     let transport = Arc::new(CapturingTransport::default());
     *runtime.transport.lock().unwrap() = Some(transport.clone());
     let mut request = RemoteEnvelope {
+        route: None,
         kind: REMOTE_GIT_STATUS.into(),
         device_id: Some("device-1".into()),
         session_id: None,

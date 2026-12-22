@@ -100,6 +100,7 @@ pub(in crate::app::settings) fn settings_remote_pane(
                         .flex()
                         .items_center()
                         .gap(px(12.0))
+                        .child(super::desktop::permission_toggle(device, language, cx))
                         .child(if device.online.unwrap_or(false) {
                             settings_status_tag(
                                 settings_text(
@@ -333,6 +334,7 @@ pub(in crate::app::settings) fn settings_remote_pane(
                 cx,
             )
             .into_any_element(),
+            super::desktop::desktop_settings_card(remote, language, window, cx),
             remote_mobile_download_banner(language, cx),
             settings_card_with_actions(
                 Some(settings_text(

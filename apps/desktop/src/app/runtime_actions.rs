@@ -97,6 +97,7 @@ impl CoduxApp {
         if self.window_mode != AppWindowMode::Main {
             return;
         }
+        self.listen_for_workspace_requests(cx);
         self.start_runtime_ready_initialization(cx);
         self.initialize_trigger_terminals(cx);
         self.sync_desktop_pet_window(false, cx);
@@ -159,6 +160,7 @@ impl CoduxApp {
                             app.reconcile_hosted_terminal_bindings(cx);
                             app.detect_project_drive_recovery(cx);
                         }
+                        app.tick_machine_view(cx);
                         app.tick_blackboard(cx);
                         app.tick_triggers(cx);
                         if result.pet_update_events > 0 {

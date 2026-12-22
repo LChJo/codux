@@ -3,6 +3,9 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
+pub mod desktop;
+pub mod workspace;
+
 pub const REMOTE_PROTOCOL_VERSION: &str = "v3.2";
 pub const REMOTE_TERMINAL_BUFFER_MAX_CHARS: usize = 200_000;
 pub const REMOTE_TERMINAL_BUFFER_CHUNK_CHARS: usize = 16_384;
@@ -590,8 +593,18 @@ pub fn parse_pairing_payload(value: &Value) -> Result<ParsedPairingPayload, Vec<
     })
 }
 
+/// Receiving-side metadata only. A wire envelope can never choose the
+/// authenticated transport connection that receives a correlated reply.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct RemotePeerRoute {
+    pub transport_generation: u64,
+    pub peer_id: u64,
+}
+
 #[derive(Clone, Debug, Deserialize)]
 pub struct RemoteEnvelope {
+    #[serde(skip)]
+    pub route: Option<RemotePeerRoute>,
     #[serde(rename = "type")]
     pub kind: String,
     #[serde(default, rename = "deviceId")]
@@ -826,7 +839,12 @@ pub enum TerminalHistoryScope {
     /// The exact current grid only. The retained history could not be proven,
     /// so no history travels and none may be installed.
     Screen,
+    /// Desktop opt-in only. All primary rows retained in this grid generation
+    /// plus the visible keyframe, which can belong to the alternate buffer.
+    Retained { generation: u64, alternate: bool },
 }
+
+pub const RETAINED_GRID_VERSION: u64 = 1;
 
 /// V1 attests compact primary history from one atomic baseline, not raw replay.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -859,6 +877,23 @@ pub fn validate_terminal_history_proof(
     request_id: &str,
     payload: &Value,
 ) -> Result<TerminalHistoryProof, &'static str> {
+    check_history_proof(session_id, request_id, payload, false)
+}
+
+pub fn validate_paired_history_proof(
+    session_id: &str,
+    request_id: &str,
+    payload: &Value,
+) -> Result<TerminalHistoryProof, &'static str> {
+    check_history_proof(session_id, request_id, payload, true)
+}
+
+fn check_history_proof(
+    session_id: &str,
+    request_id: &str,
+    payload: &Value,
+    paired: bool,
+) -> Result<TerminalHistoryProof, &'static str> {
     let proof: TerminalHistoryProof = serde_json::from_value(payload["historyProof"].clone())
         .map_err(|_| "Terminal history integrity proof is missing or unknown")?;
     if proof.version != TERMINAL_HISTORY_PROOF_VERSION
@@ -888,6 +923,18 @@ pub fn validate_terminal_history_proof(
                 return Err("Terminal history origin or compact export is not complete");
             }
         }
+        TerminalHistoryScope::Retained { generation, .. } => {
+            if !paired
+                || generation == 0
+                || proof.buffer_length == 0
+                || proof.margin_rows != 0
+                || proof.margin_rows_below != 0
+                || proof.line_limit_truncated != Some(false)
+                || proof.char_limit_truncated != Some(false)
+            {
+                return Err("Retained primary grid is not negotiated or complete");
+            }
+        }
         TerminalHistoryScope::Screen => {
             // A screen-scoped baseline carries the current grid and nothing
             // else; history that could not be proven must never ride along.
@@ -910,7 +957,10 @@ pub fn validate_terminal_history_proof(
 fn screen_recoverable(window: &RemoteTerminalBufferWindow) -> bool {
     window.history_proof.as_ref().is_some_and(|proof| {
         proof.version == TERMINAL_HISTORY_PROOF_VERSION
-            && proof.history_scope == TerminalHistoryScope::Full
+            && matches!(
+                proof.history_scope,
+                TerminalHistoryScope::Full | TerminalHistoryScope::Retained { .. }
+            )
             && !proof.session_id.is_empty()
             && !proof.session_instance_id.is_empty()
             && !proof.baseline_id.is_empty()
@@ -943,11 +993,27 @@ fn downgrade_to_screen_scope(window: &mut RemoteTerminalBufferWindow) {
 }
 
 /// An unnegotiated or unproved tail must never carry renderable history.
-pub fn protect_terminal_history(window: &mut RemoteTerminalBufferWindow, peer_version: Option<u64>) {
-    let payload = terminal_buffer_payload(window, window.output_seq.unwrap_or_default(),
-        window.data.clone(), window.offset, None);
+pub fn protect_terminal_history(
+    window: &mut RemoteTerminalBufferWindow,
+    peer_version: Option<u64>,
+) {
+    protect_paired_history(window, peer_version, false)
+}
+
+pub fn protect_paired_history(
+    window: &mut RemoteTerminalBufferWindow,
+    peer_version: Option<u64>,
+    paired: bool,
+) {
+    let payload = terminal_buffer_payload(
+        window,
+        window.output_seq.unwrap_or_default(),
+        window.data.clone(),
+        window.offset,
+        None,
+    );
     let valid = window.history_proof.as_ref().is_some_and(|proof| {
-        validate_terminal_history_proof(&proof.session_id, &proof.request_id, &payload).is_ok()
+        check_history_proof(&proof.session_id, &proof.request_id, &payload, paired).is_ok()
             && window.data.chars().count() == proof.buffer_length
             && window.screen_data.as_ref().is_some_and(|data| !data.is_empty())
             && window.screen_wrapped_rows.as_ref().is_some_and(|rows| rows.len() == proof.rows)
@@ -996,6 +1062,10 @@ pub fn terminal_history_refusal_reason(window: &RemoteTerminalBufferWindow) -> &
     "Terminal history recovery unavailable: baseline missing, unsupported or incomplete"
 }
 
+// Also used on the private desktop-to-WSL stdio link. The public wire
+// continues to use the chunked terminal_buffer_payloads representation.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RemoteTerminalBufferWindow {
     pub data: String,
     pub screen_data: Option<String>,
@@ -1495,6 +1565,17 @@ mod tests {
             "bufferLength":7,"outputSeq":1,"startOffset":0,"tail":true,
             "hasPrevious":false,"truncated":false,"buffer":true,"data":"history"});
         assert!(validate_terminal_history_proof("session", "req", &payload).is_ok());
+        let mut paired = payload.clone();
+        paired["historyProof"]["historyScope"] =
+            json!({"retained":{"generation":4,"alternate":true}});
+        paired["historyProof"]["primaryOriginComplete"] = json!(false);
+        assert!(validate_terminal_history_proof("session", "req", &paired).is_err());
+        assert!(validate_paired_history_proof("session", "req", &paired).is_ok());
+        paired["historyProof"]["historyScope"]["retained"]["generation"] = json!(0);
+        assert!(validate_paired_history_proof("session", "req", &paired).is_err());
+        paired["historyProof"]["historyScope"]["retained"]["generation"] = json!(4);
+        paired["historyProof"]["lineLimitTruncated"] = json!(true);
+        assert!(validate_paired_history_proof("session", "req", &paired).is_err());
         for (key, value) in [
             ("primaryOriginComplete", json!(false)), ("lineLimitTruncated", json!(true)),
             ("charLimitTruncated", json!(true)), ("lineLimitTruncated", Value::Null),

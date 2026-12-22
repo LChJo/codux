@@ -41,6 +41,8 @@ pub(crate) fn remote_summary_from_settings(mut settings: RemoteSettings) -> Remo
         .filter(|device| device.online.unwrap_or(false))
         .count();
     RemoteSummary {
+        desktop: settings.desktop,
+        desktop_provider_installed: super::RemoteHostRuntime::desktop_provider_installed(),
         enabled,
         relay: settings.relay_url,
         devices: device_list.len(),

@@ -1,5 +1,6 @@
 use super::ai_runtime_status::AgentLifecycleState;
 use super::*;
+use codux_runtime::remote::TriggerAction;
 use codux_runtime::triggers::{
     TerminalState, TriggerCause, TriggerDefinition, TriggerEngine, TriggerKind, TriggerOutcome,
     TriggerStore,
@@ -10,6 +11,7 @@ mod editor;
 mod git_context;
 mod git_probe;
 mod presence;
+mod remote;
 mod view;
 use editor::TriggerEditor;
 use presence::TriggerAgentPresence;
@@ -29,6 +31,11 @@ pub(in crate::app) struct TriggerCompletion {
 pub(in crate::app) struct TriggerWorkspaceState {
     pub engine: TriggerEngine,
     store: Result<TriggerStore, String>,
+    remote_revision: u64,
+    remote_project: Option<String>,
+    request_sequence: u64,
+    remote_error: Option<String>,
+    editor_revision: Option<u64>,
     pub panes: HashMap<String, TerminalPane>,
     pub selected: Option<String>,
     pub maximized: Option<String>,
@@ -62,9 +69,25 @@ impl TriggerWorkspaceState {
             Ok(e) => (e, store),
             Err(e) => (TriggerEngine::default(), Err(e)),
         };
+        Self::with_engine(engine, store)
+    }
+
+    pub(in crate::app) fn projected() -> Self {
+        Self::with_engine(
+            TriggerEngine::default(),
+            Err("Host-managed triggers".into()),
+        )
+    }
+
+    fn with_engine(engine: TriggerEngine, store: Result<TriggerStore, String>) -> Self {
         Self {
             engine,
             store,
+            remote_revision: 0,
+            remote_project: None,
+            request_sequence: 0,
+            remote_error: None,
+            editor_revision: None,
             panes: HashMap::new(),
             selected: None,
             maximized: None,
@@ -130,7 +153,7 @@ impl CoduxApp {
         active
     }
     pub(in crate::app) fn initialize_trigger_terminals(&mut self, cx: &mut Context<Self>) {
-        if self.trigger_workspace.initialized {
+        if self.runtime_service.machine_identity().is_some() || self.trigger_workspace.initialized {
             return;
         }
         self.trigger_workspace.initialized = true;
@@ -475,6 +498,9 @@ impl CoduxApp {
     }
 
     pub(in crate::app) fn tick_triggers(&mut self, cx: &mut Context<Self>) {
+        if self.runtime_service.machine_identity().is_some() {
+            return;
+        }
         if self.is_exiting {
             return;
         }
@@ -1115,6 +1141,9 @@ impl CoduxApp {
     }
 
     fn flush_trigger_changes(&mut self, cx: &mut Context<Self>) {
+        if self.runtime_service.machine_identity().is_some() {
+            return;
+        }
         if self.trigger_workspace.last_saved == self.trigger_workspace.engine.revision {
             return;
         }
@@ -1135,12 +1164,17 @@ impl CoduxApp {
             }
         }
         self.trigger_workspace.last_saved = self.trigger_workspace.engine.revision;
+        self.runtime_service
+            .notify_workspace_change(false, self.trigger_workspace.last_saved);
         if self.workspace_view == WorkspaceView::Triggers {
             self.invalidate_ui(cx, [UiRegion::WorkspaceBody]);
         }
     }
 
     pub(in crate::app) fn fire_trigger(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.runtime_service.machine_identity().is_some() {
+            return self.submit_trigger(id, TriggerAction::Fire, cx);
+        }
         if self
             .trigger_workspace
             .engine
@@ -1159,6 +1193,18 @@ impl CoduxApp {
         self.flush_trigger_changes(cx);
     }
     pub(in crate::app) fn toggle_trigger(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.runtime_service.machine_identity().is_some() {
+            if let Some(d) = self.trigger_workspace.engine.definition(id) {
+                self.submit_trigger(
+                    id,
+                    TriggerAction::SetEnabled {
+                        enabled: !d.enabled,
+                    },
+                    cx,
+                )
+            }
+            return;
+        }
         self.reset_blackboard_trigger(id);
         if let Some(d) = self.trigger_workspace.engine.definition(id).cloned() {
             let result =
@@ -1173,6 +1219,9 @@ impl CoduxApp {
         }
     }
     pub(in crate::app) fn exit_trigger_terminal(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.runtime_service.machine_identity().is_some() {
+            return self.submit_trigger(id, TriggerAction::Exit, cx);
+        }
         if let Some(d) = self.trigger_workspace.engine.definition(id).cloned() {
             self.trigger_workspace.engine.mark_exited(id);
             self.invalidate_trigger_git_probe(&d.project_id);
@@ -1181,6 +1230,9 @@ impl CoduxApp {
         }
     }
     pub(in crate::app) fn restart_trigger_terminal(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.runtime_service.machine_identity().is_some() {
+            return self.submit_trigger(id, TriggerAction::Restart, cx);
+        }
         self.reset_blackboard_trigger(id);
         if let Some(d) = self.trigger_workspace.engine.definition(id).cloned() {
             self.trigger_workspace.agent_presence.clear(&d.terminal_id);

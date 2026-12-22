@@ -103,6 +103,9 @@ use std::{
     sync::{Arc, Mutex, OnceLock},
 };
 
+mod machine;
+pub use machine::*;
+
 include!("types.rs");
 include!("service_bootstrap.rs");
 include!("service_lifecycle.rs");
@@ -115,13 +118,6 @@ include!("service_blackboard.rs");
 include!("service_core_tests.rs");
 include!("service_git_files.rs");
 include!("service_ai_memory.rs");
-impl RuntimeService {
-    pub fn favorite_command_store(
-        &self,
-    ) -> Result<crate::favorite_commands::FavoriteCommandStore, String> {
-        crate::favorite_commands::FavoriteCommandStore::open(self.support_dir.clone())
-    }
-}
 include!("service_ssh_worktree.rs");
 include!("service_system.rs");
 include!("service_remote_controller.rs");

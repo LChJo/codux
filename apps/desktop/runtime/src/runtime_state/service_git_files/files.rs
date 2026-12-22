@@ -254,6 +254,14 @@ impl RuntimeService {
         project_path: &str,
         entry_path: &str,
     ) -> Result<(), String> {
+        if let Some(m) = &self.machine {
+            return m
+                .project_action(ProjectAction::FileReveal {
+                    path: project_path.into(),
+                    entry: entry_path.into(),
+                })
+                .map(|_| ());
+        }
         FilesService::reveal(project_path, entry_path)
     }
 
@@ -262,6 +270,14 @@ impl RuntimeService {
         project_path: &str,
         entry_path: &str,
     ) -> Result<(), String> {
+        if let Some(m) = &self.machine {
+            return m
+                .project_action(ProjectAction::FileOpen {
+                    path: project_path.into(),
+                    entry: entry_path.into(),
+                })
+                .map(|_| ());
+        }
         FilesService::open_path(project_path, entry_path)
     }
 }

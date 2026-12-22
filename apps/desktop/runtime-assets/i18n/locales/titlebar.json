@@ -1,6 +1,7 @@
 {
   "strings": {
     "de": {
+      "titlebar.desktop": "Desktop",
       "titlebar.agent_standby": "Agent im Standby",
       "titlebar.ai": "AI",
       "titlebar.ai_assistant": "KI-Assistent",
@@ -19,6 +20,7 @@
       "titlebar.stats": "Statistiken"
     },
     "en": {
+      "titlebar.desktop": "Desktop",
       "titlebar.agent_standby": "Agent standby",
       "titlebar.ai": "AI",
       "titlebar.ai_assistant": "AI Assistant",
@@ -37,6 +39,7 @@
       "titlebar.stats": "Stats"
     },
     "es": {
+      "titlebar.desktop": "Escritorio",
       "titlebar.agent_standby": "Agente en espera",
       "titlebar.ai": "AI",
       "titlebar.ai_assistant": "Asistente de IA",
@@ -55,6 +58,7 @@
       "titlebar.stats": "Estadísticas"
     },
     "fr": {
+      "titlebar.desktop": "Bureau",
       "titlebar.agent_standby": "Agent en veille",
       "titlebar.ai": "AI",
       "titlebar.ai_assistant": "Assistant IA",
@@ -73,6 +77,7 @@
       "titlebar.stats": "Stats"
     },
     "ja": {
+      "titlebar.desktop": "デスクトップ",
       "titlebar.agent_standby": "エージェント待機中",
       "titlebar.ai": "AI",
       "titlebar.ai_assistant": "AIアシスタント",
@@ -91,6 +96,7 @@
       "titlebar.stats": "統計"
     },
     "ko": {
+      "titlebar.desktop": "데스크톱",
       "titlebar.agent_standby": "에이전트 대기 중",
       "titlebar.ai": "AI",
       "titlebar.ai_assistant": "AI 어시스턴트",
@@ -109,6 +115,7 @@
       "titlebar.stats": "통계"
     },
     "pt-BR": {
+      "titlebar.desktop": "Área de trabalho",
       "titlebar.agent_standby": "Agente em espera",
       "titlebar.ai": "AI",
       "titlebar.ai_assistant": "Assistente de IA",
@@ -127,6 +134,7 @@
       "titlebar.stats": "Estatísticas"
     },
     "ru": {
+      "titlebar.desktop": "Рабочий стол",
       "titlebar.agent_standby": "Агент в ожидании",
       "titlebar.ai": "AI",
       "titlebar.ai_assistant": "ИИ-ассистент",
@@ -145,6 +153,7 @@
       "titlebar.stats": "Статистика"
     },
     "zh-Hans": {
+      "titlebar.desktop": "桌面",
       "titlebar.agent_standby": "智能体待机中",
       "titlebar.ai": "AI",
       "titlebar.ai_assistant": "AI 助手",
@@ -163,6 +172,7 @@
       "titlebar.stats": "统计"
     },
     "zh-Hant": {
+      "titlebar.desktop": "桌面",
       "titlebar.agent_standby": "智能體待機中",
       "titlebar.ai": "AI",
       "titlebar.ai_assistant": "AI 助手",

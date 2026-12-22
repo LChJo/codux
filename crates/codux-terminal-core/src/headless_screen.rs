@@ -304,7 +304,9 @@ pub struct HeadlessTerminalBaselineSnapshot {
     /// Conservative, sticky proof of the primary grid's retained origin.
     /// This does not identify absolute rows or prove that a replay is complete.
     pub primary_origin_complete: bool,
-    /// None for alternate screens (the existing raw replay path).
+    /// Only the opt-in desktop export has a retained grid generation.
+    pub retained_generation: Option<u64>,
+    /// None for alternate screens on the legacy raw replay path.
     pub history: Option<TerminalHistoryExport>,
     pub snapshot: TerminalScreenSnapshot,
 }
@@ -435,9 +437,27 @@ impl HeadlessTerminalScreen {
 
     /// Rebuild recorded history and replace only its visible grid with the
     /// matching authority keyframe. The caller holds the screen transaction lock.
-    pub fn rebuild_from_baseline(&mut self, history: &[u8], keyframe: &[u8], wrapped_rows: &[bool]) {
+    pub fn rebuild_from_baseline(
+        &mut self,
+        history: &[u8],
+        keyframe: &[u8],
+        wrapped_rows: &[bool],
+    ) {
+        self.rebuild_with_primary_anchor(history, keyframe, wrapped_rows, 0);
+    }
+
+    pub fn rebuild_with_primary_anchor(
+        &mut self,
+        history: &[u8],
+        keyframe: &[u8],
+        wrapped_rows: &[bool],
+        primary_offset: usize,
+    ) {
         self.clear();
         self.process_replay(history);
+        if primary_offset != 0 && keyframe.starts_with(b"\x1b[?1049h") {
+            self.scroll_to_offset(primary_offset);
+        }
         if !keyframe.is_empty() {
             self.replace_visible_with_keyframe(keyframe);
             self.restore_visible_wrapped_rows(wrapped_rows);
@@ -594,8 +614,29 @@ impl HeadlessTerminalScreen {
         max_lines: usize,
         viewport_max_lines: Option<usize>,
     ) -> HeadlessTerminalBaselineRequest {
+        self.request_grid_snapshot(max_chars, max_lines, viewport_max_lines, false)
+    }
+
+    /// Snapshot the retained primary grid and the active keyframe together.
+    /// The generation is independent of selection changes and buffer switches.
+    pub fn paired_baseline_request(
+        &self,
+        max_chars: usize,
+        max_lines: usize,
+    ) -> HeadlessTerminalBaselineRequest {
+        self.request_grid_snapshot(max_chars, max_lines, None, true)
+    }
+
+    fn request_grid_snapshot(
+        &self,
+        max_chars: usize,
+        max_lines: usize,
+        viewport_max_lines: Option<usize>,
+        paired: bool,
+    ) -> HeadlessTerminalBaselineRequest {
         let (tx, rx) = mpsc::channel();
         self.engine.send(TerminalScreenCommand::BaselineSnapshot {
+            paired,
             max_chars,
             max_lines,
             viewport_max_lines,
@@ -819,6 +860,7 @@ enum TerminalScreenCommand {
         reply: mpsc::Sender<TerminalScreenSnapshot>,
     },
     BaselineSnapshot {
+        paired: bool,
         max_chars: usize,
         max_lines: usize,
         viewport_max_lines: Option<usize>,
@@ -921,6 +963,13 @@ trait VtEngine {
     fn total_lines(&self) -> usize;
     fn primary_history(&self) -> Option<(usize, Vec<(String, bool)>)>;
     fn primary_origin_complete(&self) -> bool;
+    fn retained_primary(
+        &self,
+        _max_chars: usize,
+        _max_lines: usize,
+    ) -> Option<(u64, TerminalHistoryExport)> {
+        None
+    }
     fn selection_epoch(&self) -> u64;
     fn parsed_history_export(&self, max_chars: usize, max_lines: usize) -> TerminalHistoryExport;
     fn selection_span(
@@ -938,6 +987,7 @@ struct AlacrittyEngine {
     term: Term<HeadlessEventProxy>,
     hidden_primary: Option<Grid<Cell>>,
     primary_origin_complete: bool,
+    retained_generation: Option<u64>,
     selection_epoch: u64,
     config: AlacrittyConfig,
     parser: Processor,
@@ -1013,6 +1063,7 @@ impl AlacrittyEngine {
             term,
             hidden_primary: None,
             primary_origin_complete: true,
+            retained_generation: Some(1),
             selection_epoch: next_selection_epoch(),
             config,
             parser: Processor::new(),
@@ -1047,6 +1098,7 @@ mod primary_observer {
         pub term: &'a mut Term<HeadlessEventProxy>,
         pub hidden: &'a mut Option<Grid<Cell>>,
         pub primary_origin_complete: &'a mut bool,
+        pub retained_generation: &'a mut Option<u64>,
         pub selection_epoch: &'a mut u64,
         pub scrollback: usize,
     }
@@ -1060,6 +1112,10 @@ mod primary_observer {
                 && self.term.grid().history_size() >= self.scrollback
             {
                 *self.primary_origin_complete = false;
+                // Each possible eviction starts a different coordinate
+                // space. A fresh pane can establish a new origin after the
+                // idle retention window expands, never extend an old one.
+                *self.retained_generation = self.retained_generation.and_then(|g| g.checked_add(1));
                 // At capacity, the count cannot establish which rows survived.
                 *self.selection_epoch = next_selection_epoch();
             }
@@ -1114,6 +1170,7 @@ mod primary_observer {
 
         fn reset_state(&mut self) {
             *self.primary_origin_complete = false;
+            *self.retained_generation = None;
             *self.selection_epoch = next_selection_epoch();
             self.term.reset_state();
             *self.hidden = None;
@@ -1124,6 +1181,7 @@ mod primary_observer {
             let clears_viewport = matches!(mode, ansi::ClearMode::All);
             if clears_saved && !self.term.mode().contains(TermMode::ALT_SCREEN) {
                 *self.primary_origin_complete = false;
+                *self.retained_generation = None;
                 *self.selection_epoch = next_selection_epoch();
             }
             Handler::clear_screen(self.term, mode);
@@ -1206,6 +1264,59 @@ mod primary_observer {
 /// `ESC [ ? 2026 l`.
 const SYNC_UPDATE_BEGIN: &[u8] = b"\x1b[?2026h";
 
+fn compact_grid_export(
+    grid: &Grid<Cell>,
+    max_chars: usize,
+    max_lines: usize,
+) -> TerminalHistoryExport {
+    const PREFIX: &str = "\x1b[?1049l\x1b[0m\x1b[H";
+    let mut char_limit_truncated = max_chars < PREFIX.len();
+    if char_limit_truncated || max_lines == 0 {
+        return TerminalHistoryExport {
+            data: String::new(),
+            line_limit_truncated: max_lines < grid.total_lines(),
+            char_limit_truncated,
+        };
+    }
+    let first = grid
+        .topmost_line()
+        .0
+        .max(grid.screen_lines() as i32 - max_lines as i32);
+    let line_limit_truncated = first > grid.topmost_line().0;
+    let mut retained = Vec::new();
+    let mut chars = PREFIX.len();
+    // Keep whole encoded rows, each with independent style/link state, so
+    // the budget never cuts a UTF-8 character or an ANSI/OSC sequence.
+    for row in (first..grid.screen_lines() as i32).rev() {
+        let line = Line(row);
+        let cells = &grid[line];
+        let wrapped = cells[Column(grid.columns() - 1)]
+            .flags
+            .contains(Flags::WRAPLINE);
+        let mut encoded = history_row_data(grid.columns(), |col| &cells[Column(col)], wrapped);
+        if row + 1 < grid.screen_lines() as i32 && !wrapped {
+            encoded.push_str("\r\n");
+        }
+        let len = encoded.chars().count();
+        if chars.saturating_add(len) > max_chars {
+            char_limit_truncated = true;
+            break;
+        }
+        chars += len;
+        retained.push(encoded);
+    }
+    let mut data = String::with_capacity(chars);
+    data.push_str(PREFIX);
+    for row in retained.iter().rev() {
+        data.push_str(row);
+    }
+    TerminalHistoryExport {
+        data,
+        line_limit_truncated,
+        char_limit_truncated,
+    }
+}
+
 impl VtEngine for AlacrittyEngine {
     fn flush_synchronized_update(&mut self) {
         // Nothing buffered means nothing to apply, and re-arming would start a
@@ -1217,6 +1328,7 @@ impl VtEngine for AlacrittyEngine {
             term: &mut self.term,
             hidden: &mut self.hidden_primary,
             primary_origin_complete: &mut self.primary_origin_complete,
+            retained_generation: &mut self.retained_generation,
             selection_epoch: &mut self.selection_epoch,
             scrollback: self.scrollback,
         };
@@ -1232,6 +1344,7 @@ impl VtEngine for AlacrittyEngine {
                 term: &mut self.term,
                 hidden: &mut self.hidden_primary,
                 primary_origin_complete: &mut self.primary_origin_complete,
+                retained_generation: &mut self.retained_generation,
                 selection_epoch: &mut self.selection_epoch,
                 scrollback: self.scrollback,
             },
@@ -1349,6 +1462,7 @@ impl VtEngine for AlacrittyEngine {
             self.responder.clone(),
         );
         self.primary_origin_complete = false;
+        self.retained_generation = None;
         self.event_sink = event_sink;
         self.set_query_colors(query_colors);
     }
@@ -1373,6 +1487,11 @@ impl VtEngine for AlacrittyEngine {
         }
         // Neither primary nor hidden-primary reflow exposes a row mapping.
         self.primary_origin_complete = false;
+        // Reflow cannot extend a previous history proof. It starts a new
+        // coordinate space for a fresh viewer only. Never restore a lost origin.
+        self.retained_generation = self
+            .retained_generation
+            .and_then(|epoch| epoch.checked_add(1));
         self.selection_epoch = next_selection_epoch();
         self.cols = cols;
         self.rows = rows;
@@ -1415,6 +1534,7 @@ impl VtEngine for AlacrittyEngine {
         };
         if primary.is_none_or(|grid| grid.history_size() > scrollback) {
             self.primary_origin_complete = false;
+            self.retained_generation = self.retained_generation.and_then(|g| g.checked_add(1));
             self.selection_epoch = next_selection_epoch();
         }
         self.scrollback = scrollback;
@@ -1449,6 +1569,7 @@ impl VtEngine for AlacrittyEngine {
             return;
         }
         self.primary_origin_complete = false;
+        self.retained_generation = None;
         self.selection_epoch = next_selection_epoch();
         let cursor = self.term.grid().cursor.point;
         let prompt_row: Vec<Cell> = (0..self.cols)
@@ -1508,51 +1629,40 @@ impl VtEngine for AlacrittyEngine {
     }
 
     fn parsed_history_export(&self, max_chars: usize, max_lines: usize) -> TerminalHistoryExport {
-        const PREFIX: &str = "\x1b[?1049l\x1b[0m\x1b[H";
-        let grid = self.term.grid();
-        let mut char_limit_truncated = max_chars < PREFIX.len();
-        if char_limit_truncated || max_lines == 0 {
-            return TerminalHistoryExport {
-                data: String::new(),
-                line_limit_truncated: max_lines < grid.total_lines(),
-                char_limit_truncated,
-            };
+        compact_grid_export(self.term.grid(), max_chars, max_lines)
+    }
+
+    fn retained_primary(
+        &self,
+        max_chars: usize,
+        max_lines: usize,
+    ) -> Option<(u64, TerminalHistoryExport)> {
+        let generation = self.retained_generation?;
+        let alternate = self.term.mode().contains(TermMode::ALT_SCREEN);
+        let grid = if alternate {
+            self.hidden_primary.as_ref()?
+        } else {
+            self.term.grid()
+        };
+        if grid.columns() != self.cols
+            || grid.screen_lines() != self.rows
+            || grid.history_size() >= self.scrollback
+        {
+            return None;
         }
-        let first = grid
-            .topmost_line()
-            .0
-            .max(self.rows as i32 - max_lines as i32);
-        let line_limit_truncated = first > grid.topmost_line().0;
-        let mut retained = Vec::new();
-        let mut chars = PREFIX.len();
-        // Keep whole encoded rows, each with independent style/link state, so
-        // the budget never cuts a UTF-8 character or an ANSI/OSC sequence.
-        for row in (first..self.rows as i32).rev() {
-            let line = Line(row);
-            let cells = &grid[line];
-            let wrapped = cells[Column(self.cols - 1)].flags.contains(Flags::WRAPLINE);
-            let mut encoded = history_row_data(self.cols, |col| &cells[Column(col)], wrapped);
-            if row + 1 < self.rows as i32 && !wrapped {
-                encoded.push_str("\r\n");
+        let mut export = compact_grid_export(grid, max_chars, max_lines);
+        if alternate {
+            // The active keyframe will switch buffers. Save the primary
+            // cursor too so the first output after 1049l lands on its row.
+            let point = grid.cursor.point;
+            let cursor = format!("\x1b[{};{}H", point.line.0 + 1, point.column.0 + 1);
+            if export.data.chars().count() + cursor.len() > max_chars {
+                export.char_limit_truncated = true;
+            } else {
+                export.data.push_str(&cursor);
             }
-            let len = encoded.chars().count();
-            if chars.saturating_add(len) > max_chars {
-                char_limit_truncated = true;
-                break;
-            }
-            chars += len;
-            retained.push(encoded);
         }
-        let mut data = String::with_capacity(chars);
-        data.push_str(PREFIX);
-        for row in retained.iter().rev() {
-            data.push_str(row);
-        }
-        TerminalHistoryExport {
-            data,
-            line_limit_truncated,
-            char_limit_truncated,
-        }
+        Some((generation, export))
     }
 
     // Word/line selection via alacritty's own semantic + line search (the
@@ -2152,6 +2262,7 @@ impl TerminalScreenWorker {
                     let _ = reply.send(snapshot);
                 }
                 TerminalScreenCommand::BaselineSnapshot {
+                    paired,
                     max_chars,
                     max_lines,
                     viewport_max_lines,
@@ -2159,8 +2270,19 @@ impl TerminalScreenWorker {
                 } => {
                     let saved = self.engine.display_offset();
                     let primary_origin_complete = self.engine.primary_origin_complete();
-                    let history = (!self.engine.input_mode().alternate_screen)
-                        .then(|| self.engine.parsed_history_export(max_chars, max_lines));
+                    let retained = if paired {
+                        self.engine.retained_primary(max_chars, max_lines)
+                    } else {
+                        None
+                    };
+                    let (retained_generation, history) = match retained {
+                        Some((generation, export)) => (Some(generation), Some(export)),
+                        None => (
+                            None,
+                            (!self.engine.input_mode().alternate_screen)
+                                .then(|| self.engine.parsed_history_export(max_chars, max_lines)),
+                        ),
+                    };
                     let snapshot = match viewport_max_lines {
                         Some(max_lines) => self.remote_viewport_snapshot(0, 0, max_lines),
                         None => {
@@ -2170,6 +2292,7 @@ impl TerminalScreenWorker {
                     };
                     self.engine.scroll_to_offset(saved);
                     let _ = reply.send(HeadlessTerminalBaselineSnapshot {
+                        retained_generation,
                         history,
                         primary_origin_complete,
                         snapshot,
@@ -2940,6 +3063,63 @@ mod tests {
                 .snapshot_with_integrity()
                 .primary_origin_complete
         );
+    }
+
+    #[test]
+    fn paired_baseline_captures_the_hidden_primary_without_replaying_raw_output() {
+        let mut host = HeadlessTerminalScreen::new(32, 5, 100);
+        host.process(b"start\r\n\x1b]2;private-title\x07");
+        host.resize(30, 4);
+        let sample = |view: &HeadlessTerminalScreen| {
+            view.paired_baseline_request(20000, 100)
+                .snapshot_with_integrity()
+        };
+        let before = sample(&host);
+        let epoch = before.retained_generation.unwrap();
+        assert!(!before.primary_origin_complete);
+        host.process(b"\x1b[?1049h\x1b[HALT\x1b[?996n");
+        let saved = sample(&host);
+        assert_eq!(saved.retained_generation, Some(epoch));
+        assert!(saved.snapshot.input_mode.alternate_screen);
+        let history = saved.history.unwrap();
+        assert!(history.data.contains("start"));
+        assert!(!history.data.contains("private-title") && !history.data.contains("996n"));
+        let mut model = HeadlessTerminalScreen::new(30, 4, 100);
+        model.rebuild_from_baseline(
+            history.data.as_bytes(),
+            saved.snapshot.data.as_bytes(),
+            &saved.snapshot.wrapped_rows,
+        );
+        assert_eq!(model.snapshot().cells, saved.snapshot.cells);
+        for screen in [&mut host, &mut model] {
+            screen.process(b"\x1b[?1049l!");
+        }
+        assert_eq!(model.snapshot().cells, host.snapshot().cells);
+        assert_eq!(sample(&host).retained_generation, Some(epoch));
+        host.resize(35, 5);
+        assert_eq!(sample(&host).snapshot.cols, 35);
+        host.resize(30, 4);
+        assert_ne!(sample(&host).retained_generation, Some(epoch));
+        host.process(b"\x1b[3J");
+        assert_eq!(sample(&host).retained_generation, None);
+    }
+
+    #[test]
+    fn paired_retention_rotation_never_reuses_the_old_row_origin() {
+        let mut screen = HeadlessTerminalScreen::new(20, 4, 1000);
+        let sample = |view: &HeadlessTerminalScreen| {
+            view.paired_baseline_request(200000, 2000)
+                .snapshot_with_integrity()
+        };
+        screen.process(&b"RPT\r\n".repeat(600));
+        let epoch = sample(&screen).retained_generation.unwrap();
+        screen.set_scrollback(500);
+        assert!(sample(&screen).retained_generation.is_none());
+        screen.set_scrollback(1000);
+        let retained = sample(&screen);
+        assert!(!retained.primary_origin_complete);
+        assert!(retained.retained_generation.unwrap() > epoch);
+        assert!(retained.history.unwrap().data.contains("RPT"));
     }
 
     #[test]

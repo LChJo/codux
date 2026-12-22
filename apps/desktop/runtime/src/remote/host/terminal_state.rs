@@ -120,6 +120,7 @@ impl RemoteHostRuntime {
             runtime.handle_terminal_event(event);
         };
         let plan = self.remote_terminal_plan_from_envelope(envelope, Some(session_id), true)?;
+        self.require_local_execution(&plan.scope.project_id)?;
         self.set_remote_project_scope(envelope.device_id.as_deref(), &plan.scope.project_id);
         self.terminals
             .create_with_event_key(
@@ -142,6 +143,7 @@ impl RemoteHostRuntime {
         self: &Arc<Self>,
         scope: &RemoteProjectScope,
     ) -> Result<String, String> {
+        self.require_local_execution(&scope.project_id)?;
         let existing = self
             .remote_terminals()
             .into_iter()
@@ -363,6 +365,7 @@ impl RemoteHostRuntime {
             .and_then(Value::as_str)
             .filter(|value| !value.trim().is_empty())
             .ok_or_else(|| "Project id is required.".to_string())?;
+        self.require_local_execution(project_id)?;
         let project_path = ProjectStore::new(self.support_dir.clone())
             .projects_snapshot()
             .into_iter()
@@ -553,6 +556,9 @@ impl RemoteHostRuntime {
     }
 
     pub(super) fn activate_terminal_viewer(self: &Arc<Self>, session_id: &str) {
+        if self.observe_wsl_terminal(session_id) {
+            return;
+        }
         self.terminals.restore_remote_screen_scrollback(session_id);
         self.ensure_terminal_event_subscription(session_id);
     }
@@ -666,6 +672,12 @@ impl RemoteHostRuntime {
             None
         };
         TerminalBaselineOptions {
+            paired_grid: envelope.payload["retainedGridVersion"]
+                == codux_protocol::RETAINED_GRID_VERSION
+                && envelope.payload["historyProofVersion"]
+                    == codux_protocol::TERMINAL_HISTORY_PROOF_VERSION
+                && request_id.is_some()
+                && tail,
             history_proof_version: envelope.payload["historyProofVersion"].as_u64(),
             max_chars,
             chunk_chars,
@@ -694,6 +706,13 @@ impl RemoteHostRuntime {
 
     pub(super) fn clear_terminal_viewer_state(&self, session_id: &str, device_id: &str) {
         self.clear_terminal_viewer_ack(session_id, Some(device_id));
+        if let Some((client, _)) = self.wsl_session(session_id) {
+            client.release_paired_session(session_id, &terminal_viewport_remote_owner(device_id));
+            if self.terminal_output_viewers(session_id).is_empty() {
+                client.observe_paired_session(session_id, None);
+            }
+            return;
+        }
         if self.terminal_output_viewers(session_id).is_empty() {
             self.terminals.shrink_remote_screen_scrollback(session_id);
         }
@@ -730,6 +749,11 @@ impl RemoteHostRuntime {
             .map(|terminal| terminal.id)
             .collect::<Vec<_>>();
         self.resource_subscriptions.remove_device(device_id);
+        if let Some(manager) = self.workspace_wsl.get() {
+            for session in manager.paired_sessions() {
+                self.clear_terminal_viewer_state(&session.id, device_id);
+            }
+        }
         self.clear_terminal_device_acks(device_id);
         self.clear_ai_stats_watcher_device(device_id);
         for session_id in session_ids {
@@ -983,6 +1007,20 @@ pub(super) fn remote_terminal_pty_config(
     let session_instance_id = session_key.as_ref().map(|session_key| {
         uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_URL, session_key.as_bytes()).to_string()
     });
+    if let Some(project) = ProjectStore::new(support_dir.clone())
+        .projects_snapshot()
+        .into_iter()
+        .find(|p| p.id == scope.project_id && p.runtime_target.is_local())
+        && !project.environment_variables.is_empty()
+    {
+        // Local project environment never travels in the projected project list.
+        let mut vars = project
+            .environment_variables
+            .into_iter()
+            .collect::<HashMap<_, _>>();
+        vars.extend(config.project_env.take().unwrap_or_default());
+        config.project_env = Some(vars);
+    }
     config.cwd = Some(cwd);
     config.root_project_id = Some(scope.project_id.clone());
     config.root_project_path = Some(scope.root_project_path.clone());

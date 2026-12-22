@@ -288,6 +288,7 @@ mod tests {
     fn subscribe_and_unsubscribe_envelopes_drive_resource_targets() {
         let router = RuntimeSubscriptionRouter::new();
         let subscribe = RemoteEnvelope {
+            route: None,
             kind: REMOTE_RESOURCE_SUBSCRIBE.to_string(),
             device_id: Some("device-1".to_string()),
             session_id: None,
@@ -358,6 +359,7 @@ mod tests {
     fn rejects_wrong_envelope_kind_and_missing_device() {
         let router = RuntimeSubscriptionRouter::new();
         let wrong_kind = RemoteEnvelope {
+            route: None,
             kind: REMOTE_PROJECT_LIST.to_string(),
             device_id: Some("device-1".to_string()),
             session_id: None,
@@ -471,6 +473,7 @@ mod tests {
     fn routes_session_scoped_terminal_subscriptions() {
         let router = RuntimeSubscriptionRouter::new();
         let subscribe = RemoteEnvelope {
+            route: None,
             kind: REMOTE_RESOURCE_SUBSCRIBE.to_string(),
             device_id: Some("device-1".to_string()),
             session_id: Some("session-1".to_string()),

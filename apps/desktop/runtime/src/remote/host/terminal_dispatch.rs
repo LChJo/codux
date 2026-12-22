@@ -187,6 +187,9 @@ impl RemoteHostRuntime {
                     return;
                 }
             };
+        if self.try_open_wsl_terminal(envelope, &plan) {
+            return;
+        }
         self.set_remote_project_scope(envelope.device_id.as_deref(), &plan.scope.project_id);
         let lifecycle = prepare_terminal_create_lifecycle(
             self.terminals.as_ref(),
@@ -258,6 +261,7 @@ impl RemoteHostRuntime {
                         envelope.device_id.as_deref(),
                         0,
                         TerminalBaselineOptions {
+                            paired_grid: false,
                             history_proof_version: envelope.payload["historyProofVersion"].as_u64(),
                             max_chars: REMOTE_TERMINAL_BUFFER_MAX_CHARS,
                             chunk_chars: None,
@@ -360,8 +364,22 @@ impl RemoteHostRuntime {
         let Some(data) = envelope.payload.get("data").and_then(Value::as_str) else {
             return terminal_input::rejected("Terminal input is required.");
         };
-        self.register_terminal_viewer(session_id, envelope.device_id.as_deref());
         let owner = self.remote_viewport_owner(envelope);
+        if let Some((client, session)) = self.wsl_session(session_id) {
+            if let Err(error) = self.check_wsl_session(&client, &session) {
+                return terminal_input::rejected(&error);
+            }
+            self.register_terminal_viewer(session_id, envelope.device_id.as_deref());
+            return client
+                .request(
+                    "terminal.paired",
+                    json!({
+                        "sessionId":session_id,"owner":owner,"action":"input","data":data,
+                    }),
+                )
+                .unwrap_or_else(|error| terminal_input::uncertain(&error));
+        }
+        self.register_terminal_viewer(session_id, envelope.device_id.as_deref());
         let is_owner = match self.terminals.viewport_state(session_id) {
             Ok(state) if state.owner == owner => true,
             Ok(state) if state.owner == crate::terminal_pty::terminal_viewport_local_owner() => {

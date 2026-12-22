@@ -1,7 +1,44 @@
 #[derive(Clone)]
 enum HostedProjectRuntime {
-    Wsl(Arc<crate::wsl::WslRuntimeClient>),
+    Wsl(HostedWsl),
     Remote(Arc<crate::remote::RemoteController>),
+}
+
+#[derive(Clone)]
+enum HostedWsl {
+    Direct(Arc<crate::wsl::WslRuntimeClient>),
+    Paired {
+        machine: Arc<machine::MachineWorkspace>,
+        project_id: String,
+    },
+}
+
+impl HostedWsl {
+    fn request(&self, method: &str, params: Value) -> Result<Value, String> {
+        use codux_protocol::workspace::{WSL_CALL, WSL_RESULT, WslProjectRequest};
+        match self {
+            Self::Direct(client) => client.request(method, params),
+            Self::Paired {
+                machine,
+                project_id,
+            } => {
+                let mut response: Value = machine.request(
+                    "wslProjects",
+                    WSL_CALL,
+                    WSL_RESULT,
+                    WslProjectRequest {
+                        project_id: project_id.clone(),
+                        method: method.to_owned(),
+                        params,
+                    },
+                )?;
+                response
+                    .get_mut("result")
+                    .map(Value::take)
+                    .ok_or_else(|| "Invalid WSL response.".into())
+            }
+        }
+    }
 }
 
 impl RuntimeService {
@@ -100,7 +137,7 @@ impl RuntimeService {
         payload: &Value,
     ) -> Result<Vec<RemoteHostEvent>, String> {
         match kind {
-            codux_protocol::REMOTE_WORKTREE_UPDATED => {
+            codux_protocol::REMOTE_WORKTREE_LIST | codux_protocol::REMOTE_WORKTREE_UPDATED => {
                 let snapshot = worktree_snapshot_from_payload(payload)?;
                 let project = self.remote_project_owned_by_device(device_id, &snapshot.project_id)?;
                 let default_base_branch = payload
@@ -284,7 +321,19 @@ impl RuntimeService {
         project_path: &str,
     ) -> crate::worktree::WorktreeSummary {
         let active_git = self.reload_project_git(project_path);
-        let result = runtime.worktree_list(project_id, project_path).and_then(|value| {
+        let snapshot = if let Some(machine) = &self.machine
+            && matches!(runtime, HostedProjectRuntime::Remote(_))
+        {
+            machine.load(
+                codux_protocol::REMOTE_RESOURCE_WORKTREES,
+                Some(project_id),
+                codux_protocol::REMOTE_WORKTREE_LIST,
+                json!({"projectId":project_id,"projectPath":project_path}),
+            )
+        } else {
+            runtime.worktree_list(project_id, project_path)
+        };
+        let result = snapshot.and_then(|value| {
             let snapshot = worktree_snapshot_from_payload(&value)?;
             let worktrees = hosted_payload_field(&value, "worktrees")?;
             let base_branches = hosted_payload_field(&value, "baseBranches")?;
@@ -313,8 +362,8 @@ impl RuntimeService {
             } else {
                 (snapshot.tasks.clone(), None)
             };
-            let selected_worktree_id = ProjectStore::new(self.support_dir.clone())
-                .list_snapshot()
+            let selected_worktree_id = self
+                .project_list()
                 .selected_worktree_id_by_project
                 .get(project_id)
                 .cloned();
@@ -351,7 +400,38 @@ impl RuntimeService {
         default_base_branch: Option<&str>,
         prefer_payload_selection: bool,
     ) -> Result<Vec<crate::worktree::WorktreeTaskSnapshot>, String> {
-        let store = ProjectStore::new(self.support_dir.clone());
+        if let Some(machine) = &self.machine {
+            machine.index.write().apply_worktrees(
+                project_id,
+                snapshot,
+                prefer_payload_selection,
+            )?;
+            return Ok(snapshot.tasks.clone());
+        }
+        Self::persist_hosted_worktrees(
+            &ProjectStore::new(self.support_dir.clone()),
+            project_id,
+            snapshot,
+            default_base_branch,
+            prefer_payload_selection,
+        )
+    }
+
+    fn persist_hosted_worktrees(
+        store: &ProjectStore,
+        project_id: &str,
+        snapshot: &crate::worktree::WorktreeSnapshot,
+        default_base_branch: Option<&str>,
+        prefer_payload_selection: bool,
+    ) -> Result<Vec<crate::worktree::WorktreeTaskSnapshot>, String> {
+        if snapshot.project_id != project_id
+            || snapshot
+                .worktrees
+                .iter()
+                .any(|w| w.project_id != project_id)
+        {
+            return Err("Worktree response belongs to a different project.".into());
+        }
         let existing = store.snapshot();
         let now = chrono::Utc::now().timestamp_millis();
         let preferred_worktree_id = prefer_payload_selection
@@ -398,6 +478,34 @@ impl RuntimeService {
             preferred_worktree_id,
         )?;
         Ok(tasks)
+    }
+
+    /// Store the distribution's git worktrees and desktop-owned task metadata
+    /// without adopting a controller's worktree selection in the host window.
+    pub(crate) fn reconcile_paired_wsl_worktrees(
+        store: &ProjectStore,
+        project_id: &str,
+        value: &mut Value,
+        created: bool,
+        title: Option<&str>,
+        base: Option<&str>,
+    ) -> Result<(), String> {
+        let mut snapshot = worktree_snapshot_from_payload(value)?;
+        if let Some(error) = snapshot.error {
+            return Err(error);
+        }
+        if created {
+            add_created_worktree_task(&mut snapshot, value, title, base);
+        }
+        let tasks = Self::persist_hosted_worktrees(
+            store,
+            project_id,
+            &snapshot,
+            value["defaultBaseBranch"].as_str(),
+            false,
+        )?;
+        value["tasks"] = json!(tasks);
+        Ok(())
     }
 
     pub fn wsl_distributions(&self) -> Result<Vec<crate::wsl::WslDistribution>, String> {
@@ -542,6 +650,12 @@ impl RuntimeService {
         &self,
         target: &ProjectRuntimeTarget,
     ) -> Result<Option<Arc<dyn crate::runtime_terminal::RuntimeTerminalController>>, String> {
+        if let Some(m) = &self.machine {
+            if target.remote_device_id() != Some(m.identity.host.device_id.as_str()) {
+                return Err("Runtime target does not match the selected computer.".into());
+            }
+            m.controller()?;
+        }
         match target {
             ProjectRuntimeTarget::Local => Ok(None),
             ProjectRuntimeTarget::Wsl { distribution } => {
@@ -568,6 +682,12 @@ impl RuntimeService {
         &self,
         target: &ProjectRuntimeTarget,
     ) -> Result<Option<Arc<dyn crate::runtime_terminal::RuntimeTerminalController>>, String> {
+        if let Some(m) = &self.machine {
+            if target.remote_device_id() != Some(m.identity.host.device_id.as_str()) {
+                return Err("Runtime target does not match the selected computer.".into());
+            }
+            m.controller()?;
+        }
         match target {
             ProjectRuntimeTarget::Local => Ok(None),
             ProjectRuntimeTarget::Wsl { distribution } => {
@@ -577,8 +697,7 @@ impl RuntimeService {
                 }))
             }
             ProjectRuntimeTarget::Remote { device_id } => self
-                .remote_controllers
-                .controller_for(device_id)
+                .remote_controller_for_device(device_id)
                 .map(|controller| {
                     Some(
                         controller
@@ -592,6 +711,12 @@ impl RuntimeService {
         &self,
         project_path: &str,
     ) -> Option<Result<HostedProjectRuntime, String>> {
+        if let Some(machine) = &self.machine {
+            // Some(Err) is deliberate. None would dispatch to this computer.
+            return Some(
+                machine.runtime_for_path(project_path, self.machine_project_id.as_deref()),
+            );
+        }
         let target = match ProjectStore::new(self.support_dir.clone())
             .runtime_target_for_workspace_path(project_path)
         {
@@ -600,14 +725,15 @@ impl RuntimeService {
         };
         match target {
             ProjectRuntimeTarget::Local => None,
-            ProjectRuntimeTarget::Wsl { distribution } => Some(self.require_wsl_enabled().and_then(
-                |_| self.wsl_runtimes
-                    .client_for(&distribution)
-                    .map(HostedProjectRuntime::Wsl),
-            )),
+            ProjectRuntimeTarget::Wsl { distribution } => {
+                Some(self.require_wsl_enabled().and_then(|_| {
+                    self.wsl_runtimes
+                        .client_for(&distribution)
+                        .map(|client| HostedProjectRuntime::Wsl(HostedWsl::Direct(client)))
+                }))
+            }
             ProjectRuntimeTarget::Remote { device_id } => Some(
-                self.remote_controllers
-                    .controller_for(&device_id)
+                self.remote_controller_for_device(&device_id)
                     .map(HostedProjectRuntime::Remote),
             ),
         }
@@ -641,6 +767,12 @@ impl RuntimeService {
         &self,
         project_path: &str,
     ) -> Option<Result<HostedProjectRuntime, String>> {
+        if let Some(machine) = &self.machine {
+            // Some(Err) is deliberate. None would dispatch to this computer.
+            return Some(
+                machine.runtime_for_path(project_path, self.machine_project_id.as_deref()),
+            );
+        }
         let target = match ProjectStore::new(self.support_dir.clone())
             .runtime_target_for_workspace_path(project_path)
         {
@@ -649,14 +781,15 @@ impl RuntimeService {
         };
         match target {
             ProjectRuntimeTarget::Local => None,
-            ProjectRuntimeTarget::Wsl { distribution } => Some(self.require_wsl_enabled().and_then(
-                |_| self.wsl_runtimes
-                    .client_for(&distribution)
-                    .map(HostedProjectRuntime::Wsl),
-            )),
+            ProjectRuntimeTarget::Wsl { distribution } => {
+                Some(self.require_wsl_enabled().and_then(|_| {
+                    self.wsl_runtimes
+                        .client_for(&distribution)
+                        .map(|client| HostedProjectRuntime::Wsl(HostedWsl::Direct(client)))
+                }))
+            }
             ProjectRuntimeTarget::Remote { device_id } => Some(
-                self.remote_controllers
-                    .controller_for_blocking(&device_id, REMOTE_CONNECT_TIMEOUT)
+                self.remote_controller_for_device_blocking(&device_id)
                     .map(HostedProjectRuntime::Remote),
             ),
         }
@@ -666,24 +799,49 @@ impl RuntimeService {
         &self,
         target: &ProjectRuntimeTarget,
     ) -> Result<Option<HostedProjectRuntime>, String> {
+        if let Some(m) = &self.machine {
+            if target.remote_device_id() != Some(m.identity.host.device_id.as_str()) {
+                return Err("Runtime target does not match the selected computer.".into());
+            }
+            let controller = m.controller()?;
+            if let Some(id) = self.machine_project_id.as_deref() {
+                let index = m.index.read();
+                if !index.projects.iter().any(|p| p.id == id) {
+                    return Err("This project no longer exists on the selected computer.".into());
+                }
+                if index.wsl_projects.contains(id) {
+                    return Ok(Some(HostedProjectRuntime::Wsl(HostedWsl::Paired {
+                        machine: m.clone(),
+                        project_id: id.into(),
+                    })));
+                }
+            }
+            return Ok(Some(HostedProjectRuntime::Remote(controller)));
+        }
         match target {
             ProjectRuntimeTarget::Local => Ok(None),
             ProjectRuntimeTarget::Wsl { distribution } => {
                 self.require_wsl_enabled()?;
                 self.wsl_runtimes
                     .client_for(distribution)
-                    .map(HostedProjectRuntime::Wsl)
+                    .map(|client| HostedProjectRuntime::Wsl(HostedWsl::Direct(client)))
                     .map(Some)
             }
             ProjectRuntimeTarget::Remote { device_id } => self
-                .remote_controllers
-                .controller_for_blocking(device_id, REMOTE_CONNECT_TIMEOUT)
+                .remote_controller_for_device_blocking(device_id)
                 .map(HostedProjectRuntime::Remote)
                 .map(Some),
         }
     }
 
     fn project_id_for_workspace_path(&self, workspace_path: &str) -> Option<String> {
+        if let Some(machine) = &self.machine {
+            return machine
+                .index
+                .read()
+                .project_for_path(workspace_path, self.machine_project_id.as_deref())
+                .map(|p| p.id.clone());
+        }
         let snapshot = ProjectStore::new(self.support_dir.clone()).snapshot();
         let selected = snapshot.selected_project_id.as_deref();
         snapshot

@@ -41,11 +41,14 @@ impl FavoriteCommandStore {
         self.store.revision()
     }
 
-    pub fn list(&self, project_id: Option<&str>) -> Vec<FavoriteCommand> {
-        let mut commands = self
-            .store
+    pub(crate) fn all(&self) -> Vec<FavoriteCommand> {
+        self.store
             .get_as::<Vec<FavoriteCommand>>("commands")
-            .unwrap_or_default();
+            .unwrap_or_default()
+    }
+
+    pub fn list(&self, project_id: Option<&str>) -> Vec<FavoriteCommand> {
+        let mut commands = self.all();
         commands.retain(|command| {
             command.project_id.is_none() || command.project_id.as_deref() == project_id
         });

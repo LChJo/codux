@@ -19,6 +19,7 @@ impl CoduxApp {
             return;
         };
         let runtime_service = self.runtime_service.clone();
+        let origin = runtime_service.clone();
         cx.spawn(async move |this: gpui::WeakEntity<Self>, cx| {
             let result = codux_runtime::async_runtime::run_limited_blocking_with_priority(
                 codux_runtime::async_runtime::BLOCKING_PRIORITY_FOREGROUND,
@@ -34,6 +35,9 @@ impl CoduxApp {
             .await
             .ok();
             let _ = this.update_in(cx, |app, window, cx| {
+                if !app.runtime_service.same_workspace(&origin) {
+                    return;
+                }
                 app.apply_file_editor_state_load(key, relative_path, result, window, cx);
             });
         })
@@ -71,6 +75,8 @@ impl CoduxApp {
                     cx,
                 );
                 if is_current_file_context
+                    && !self.machine.inactive()
+                    && self.workspace_view == WorkspaceView::Files
                     && self.active_file_editor_tab.as_deref() == Some(relative_path.as_str())
                     && let Some(editor) = self.active_file_editor_state()
                 {
@@ -270,8 +276,11 @@ impl CoduxApp {
                 })
                 .default_value(content)
         });
+        let editor_key = key.clone();
         cx.subscribe_in(&state, window, move |app, _state, event, window, cx| {
-            if matches!(event, InputEvent::Change) {
+            if matches!(event, InputEvent::Change)
+                && app.file_editor_state_key(&relative_path) == editor_key
+            {
                 app.mark_file_editor_dirty(&relative_path, true, window, cx);
             }
         })
@@ -304,10 +313,18 @@ impl CoduxApp {
             .filter(|tab| tab.dirty)
             .map(|tab| tab.relative_path.clone())
             .collect();
-        let protected: std::collections::HashSet<String> = dirty_paths
+        let mut protected: std::collections::HashSet<String> = dirty_paths
             .iter()
             .map(|path| self.file_editor_state_key(path))
             .collect();
+        for (scope, panel) in &self.file_panel_cache {
+            for tab in panel.file_editor_tabs.iter().filter(|tab| tab.dirty) {
+                protected.insert(format!(
+                    "{}:{}:{}",
+                    scope.project_id, scope.worktree_id, tab.relative_path
+                ));
+            }
+        }
         let mut lru = std::mem::take(&mut self.file_editor_state_lru);
         let mut index = 0;
         while self.file_editor_states.len() > MAX_FILE_EDITOR_STATES && index < lru.len() {
@@ -358,6 +375,9 @@ impl CoduxApp {
                 if app.project_switch_generation != generation
                     || super::app_state::current_worktree_scope_key(&app.state) != scope_key
                 {
+                    return;
+                }
+                if !app.file_editor_tabs.is_empty() {
                     return;
                 }
                 app.apply_file_editor_layout(layout);

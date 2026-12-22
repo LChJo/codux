@@ -352,7 +352,9 @@ impl CoduxApp {
         {
             return false;
         }
-        self.note_trigger_terminal_status(status);
+        if self.runtime_service.machine_identity().is_none() {
+            self.note_trigger_terminal_status(status);
+        }
         let next = agent_lifecycle_state_for_terminal_status(status.state);
         if next == AgentLifecycleState::Idle
             && self
@@ -1092,5 +1094,124 @@ mod tests {
         );
 
         assert_eq!(lifecycle, Some(AgentLifecycleState::Completed));
+    }
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ActivityPane {
+    terminal_id: String,
+    project_id: String,
+    worktree_id: Option<String>,
+    state: AgentLifecycleState,
+    updated_at: f64,
+}
+
+impl CoduxApp {
+    pub(super) fn host_activity_snapshot(&self) -> serde_json::Value {
+        use serde_json::json;
+        let local: HashSet<_> = self
+            .state
+            .projects
+            .iter()
+            .filter(|p| p.runtime_target.remote_device_id().is_none())
+            .map(|p| p.id.as_str())
+            .collect();
+        let panes: Vec<_> = self
+            .pane_agent_lifecycle
+            .iter()
+            .filter_map(|(id, p)| {
+                let project_id = p.project_id.as_ref()?;
+                if p.remote_device_id.is_some() || !local.contains(project_id.as_str()) {
+                    return None;
+                }
+                Some(ActivityPane {
+                    terminal_id: id.clone(),
+                    project_id: project_id.clone(),
+                    worktree_id: p.worktree_id.clone(),
+                    state: p.state,
+                    updated_at: p.updated_at,
+                })
+            })
+            .collect();
+        let states: Vec<_> = self
+            .state
+            .ai_runtime_state
+            .project_states
+            .iter()
+            .filter(|s| local.contains(s.project_id.as_str()))
+            .collect();
+        let mut pet = self.state.pet.clone();
+        pet.error = None;
+        pet.source.clear();
+        let counts = &self.state.notifications;
+        let settings = self.runtime_service.workspace_settings().ok();
+        json!({"settings":settings,"panes":panes,"projectStates":states,"pet":pet,"petEnabled":self.state.settings.pet_enabled,
+        "dailyLevel":self.state.daily_level,"notificationCounts":{
+            "channels":counts.channel_count,"enabled":counts.enabled_count,"configured":counts.configured_count
+        }})
+    }
+
+    pub(super) fn apply_machine_activity(
+        &mut self,
+        mut value: serde_json::Value,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        let Some(identity) = self.runtime_service.machine_identity() else {
+            return;
+        };
+        let device_id = identity.host.device_id.clone();
+        let Ok(panes) = serde_json::from_value::<Vec<ActivityPane>>(value["panes"].take()) else {
+            return;
+        };
+        let Ok(states) = serde_json::from_value(value["projectStates"].take()) else {
+            return;
+        };
+        let Ok(level) = serde_json::from_value(value["dailyLevel"].take()) else {
+            return;
+        };
+        let Ok(pet) = serde_json::from_value(value["pet"].take()) else {
+            return;
+        };
+        if let Ok(settings) = serde_json::from_value(value["settings"].take()) {
+            self.apply_machine_settings(settings, cx);
+        }
+        self.state.daily_level = level;
+        self.state.pet = pet;
+        self.state.settings.pet_enabled = value["petEnabled"].as_bool().unwrap_or_default();
+        let counts = &value["notificationCounts"];
+        self.state.notifications.channel_count =
+            counts["channels"].as_u64().unwrap_or_default() as usize;
+        self.state.notifications.enabled_count =
+            counts["enabled"].as_u64().unwrap_or_default() as usize;
+        self.state.notifications.configured_count =
+            counts["configured"].as_u64().unwrap_or_default() as usize;
+        self.state.ai_runtime_state.project_states = states;
+        self.pane_agent_lifecycle = panes
+            .into_iter()
+            .filter(|p| {
+                self.state
+                    .projects
+                    .iter()
+                    .any(|project| project.id == p.project_id)
+            })
+            .map(|p| {
+                (
+                    p.terminal_id,
+                    PaneAgentLifecycle {
+                        state: p.state,
+                        project_id: Some(p.project_id),
+                        worktree_id: p.worktree_id,
+                        terminal_instance_id: None,
+                        remote_device_id: Some(device_id.clone()),
+                        updated_at: p.updated_at,
+                        claude_runtime_managed: false,
+                    },
+                )
+            })
+            .collect();
+        self.refresh_agent_lifecycle_ui(cx);
+        self.invalidate_ui_region(cx, super::UiRegion::WorkspaceChrome);
+        self.invalidate_status_bar(cx);
     }
 }

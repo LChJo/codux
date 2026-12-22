@@ -228,7 +228,7 @@ fn open_main_window(
             view.update(cx, |app, cx| app.start_runtime_event_loop(cx));
             // Attach any remote-hosted terminals restored at boot now that the
             // entity exists (the async attach chokepoint needs a Context<Self>).
-            view.update(cx, |app, cx| app.attach_boot_pending_terminals(cx));
+            view.update(cx, |app, cx| app.attach_running_hosted_terminals(cx));
             // gpui-component's Root paints an opaque `theme.background` behind the
             // whole view, which would hide the window's native blur. Override it to
             // transparent for the main window so the frosted sidebar/headers show

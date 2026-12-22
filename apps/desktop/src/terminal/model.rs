@@ -14,6 +14,7 @@ struct TerminalModel {
     hosted_recovery_failed: bool,
     hosted_recovery_instance: Option<String>,
     hosted_recovery_watermark: Option<usize>,
+    hosted_grid_generation: Option<u64>,
     #[cfg(all(test, feature = "smoke-loopback"))]
     truncate_next_recovery_for_test: bool,
     output_flush_pending: bool,
@@ -197,6 +198,7 @@ impl TerminalModel {
             hosted_recovery_failed: false,
             hosted_recovery_instance: None,
             hosted_recovery_watermark: None,
+            hosted_grid_generation: None,
             #[cfg(all(test, feature = "smoke-loopback"))]
             truncate_next_recovery_for_test: false,
             output_flush_pending: false,
@@ -321,8 +323,46 @@ impl TerminalModel {
     ) -> Result<(), String> {
         let proof = baseline.history_proof.as_ref().ok_or("Host history integrity proof missing")?;
         let geometry = self.handle.screen.lock().snapshot();
-        if proof.version != 1 || !proof.primary_origin_complete
-            || proof.line_limit_truncated != Some(false) || proof.char_limit_truncated != Some(false)
+        // A new empty model may install an independently proven current
+        // grid. A rebind or retained bootstrap must prove all previous rows.
+        let fresh_grid = proof.history_scope
+            == codux_runtime::runtime_terminal::TerminalHistoryScope::Screen
+            && self.hosted_recovery_instance.is_none()
+            && self.hosted_recovery_watermark.is_none()
+            && !self.restored_bootstrap_active
+            && !geometry.input_mode.alternate_screen
+            && geometry.total_lines == geometry.rows
+            && history.is_empty()
+            && proof.buffer_length == 0;
+        let full_history = proof.history_scope
+            == codux_runtime::runtime_terminal::TerminalHistoryScope::Full
+            && proof.primary_origin_complete
+            && proof.line_limit_truncated == Some(false)
+            && proof.char_limit_truncated == Some(false);
+        let retained = match proof.history_scope {
+            codux_runtime::runtime_terminal::TerminalHistoryScope::Retained {
+                generation,
+                alternate,
+            } => {
+                if generation == 0
+                    || proof.line_limit_truncated != Some(false)
+                    || proof.char_limit_truncated != Some(false)
+                    || !history.starts_with(b"\x1b[?1049l\x1b[0m\x1b[H")
+                    || !baseline.screen_data.starts_with(if alternate {
+                        "\x1b[?1049h"
+                    } else {
+                        "\x1b[?1049l"
+                    })
+                {
+                    return Err("Incomplete or mismatched paired terminal grid".into());
+                }
+                Some(generation)
+            }
+            _ => None,
+        };
+        if proof.version != 1
+            || !(fresh_grid || full_history || retained.is_some())
+            || (self.hosted_recovery_instance.is_some() && retained != self.hosted_grid_generation)
             || proof.session_instance_id.is_empty()
             || proof.buffer_end != baseline.buffer_end || baseline.has_previous
             || std::str::from_utf8(history).map_err(|_| "Invalid baseline UTF-8")?.chars().count() != proof.buffer_length
@@ -335,6 +375,7 @@ impl TerminalModel {
             return Err("Host history integrity proof is incomplete or mismatched".into());
         }
         self.apply_hosted_baseline(history, baseline)?;
+        self.hosted_grid_generation = retained;
         self.hosted_recovery_instance = Some(proof.session_instance_id.clone());
         self.hosted_recovery_watermark = Some(proof.buffer_end);
         Ok(())
@@ -373,7 +414,18 @@ impl TerminalModel {
             }
         }
         let after = candidate.snapshot();
-        if baseline.history_proof.is_some() && after.input_mode.alternate_screen {
+        let retained_alternate = baseline.history_proof.as_ref().is_some_and(|proof| {
+            matches!(
+                proof.history_scope,
+                codux_runtime::runtime_terminal::TerminalHistoryScope::Retained {
+                    alternate: true,
+                    ..
+                }
+            )
+        });
+        if baseline.history_proof.is_some()
+            && after.input_mode.alternate_screen != retained_alternate
+        {
             return Err("Alternate-screen raw history is not proved".into());
         }
         let old_history = before.total_lines.saturating_sub(before.rows);
@@ -385,7 +437,27 @@ impl TerminalModel {
         if baseline.history_proof.is_some() && ambiguous_origin {
             return Err("Host baseline exceeds the pane's provable history capacity".into());
         }
-        let offset = if after.input_mode.alternate_screen {
+        let mut hidden_offset = None;
+        let offset = if retained_alternate {
+            let (old_offset, old_rows) =
+                screen.primary_history().ok_or("Missing primary history")?;
+            let (_, rows) = candidate
+                .primary_history()
+                .ok_or("Missing paired primary grid")?;
+            if rows.len() >= self.scrollback
+                || rows.len().saturating_add(after.rows)
+                    >= codux_runtime::terminal_pty::REMOTE_SCREEN_SCROLLBACK_CAP
+                || !rows.starts_with(&old_rows)
+            {
+                return Err(
+                    "Host baseline cannot preserve hidden primary scrollback prefix".into(),
+                );
+            }
+            if old_offset != 0 {
+                hidden_offset = Some(old_offset + rows.len() - old_rows.len());
+            }
+            0
+        } else if after.input_mode.alternate_screen {
             // The host uses raw replay for alt-screen baselines. A suffix alone
             // cannot prove the hidden primary screen is reconstructible.
             if baseline.has_previous || std::str::from_utf8(history).map_err(|_| "Invalid baseline UTF-8")?.chars().count() != baseline.buffer_end {
@@ -430,7 +502,12 @@ impl TerminalModel {
         };
         // Install into the existing screen/engine identity only after checking
         // the complete candidate. The screen lock excludes snapshot readers.
-        screen.rebuild_from_baseline(history, baseline.screen_data.as_bytes(), &baseline.wrapped_rows);
+        screen.rebuild_with_primary_anchor(
+            history,
+            baseline.screen_data.as_bytes(),
+            &baseline.wrapped_rows,
+            hidden_offset.unwrap_or_default(),
+        );
         screen.scroll_to_offset(offset);
         drop(screen);
         self.restored_bootstrap_active = false;
@@ -1359,6 +1436,7 @@ impl TerminalModel {
             hosted_recovery_failed: false,
             hosted_recovery_instance: None,
             hosted_recovery_watermark: None,
+            hosted_grid_generation: None,
             #[cfg(all(test, feature = "smoke-loopback"))]
             truncate_next_recovery_for_test: false,
             output_flush_pending: false,

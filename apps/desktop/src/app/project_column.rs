@@ -157,6 +157,15 @@ impl Render for ProjectColumnView {
             .border_r_1()
             .border_color(cx.theme().sidebar_border)
             .child(project_column_header(collapsed))
+            .when(cfg!(target_os = "macos") && !collapsed, |column| {
+                column.child(div().flex_none().px(px(12.)).child("Codux"))
+            })
+            .child(super::machine::machine_selector(
+                &self.app_entity,
+                collapsed,
+                window,
+                cx,
+            ))
             .child(
                 div()
                     .id("project-list-scroll")
@@ -284,10 +293,19 @@ fn project_tools_snapshot(
         .px(if collapsed { px(20.0) } else { px(10.0) })
         .py_3();
 
+    let settings_label = if app_entity
+        .read(cx)
+        .runtime_service
+        .machine_identity()
+        .is_some()
+    {
+        project_column_text(language, "remote.machine.localSettings", "Local settings")
+    } else {
+        project_column_text(language, "menu.settings", "Settings")
+    };
     if collapsed {
         let add_project_label =
             project_column_text(language, "sidebar.footer.add_project", "Add Project");
-        let settings_label = project_column_text(language, "menu.settings", "Settings");
         let more_label = project_column_text(language, "sidebar.footer.more", "More");
         base.flex_col()
             .items_center()
@@ -330,7 +348,6 @@ fn project_tools_snapshot(
     } else {
         let add_project_label =
             project_column_text(language, "sidebar.footer.add_project", "Add Project");
-        let settings_label = project_column_text(language, "menu.settings", "Settings");
         let more_label = project_column_text(language, "sidebar.footer.more", "More");
         let toggle_label = project_column_text(language, "sidebar.collapse", "Collapse Sidebar");
         base.flex_col()

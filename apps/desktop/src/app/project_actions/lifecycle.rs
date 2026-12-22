@@ -293,6 +293,9 @@ impl CoduxApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.runtime_service.machine_identity().is_some() {
+            return self.open_project_create_window(window, cx);
+        }
         let locale = locale_from_language_setting(&self.state.settings.language);
         let request = LocalizedOpenDialogRequest {
             title: translate(&locale, "project.open_folder.title", "Open Folder"),

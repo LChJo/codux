@@ -34,6 +34,7 @@ impl RemoteTransportFactory {
         #[cfg(feature = "smoke-loopback")]
         smoke_loopback: bool,
         on_message: RemoteTransportMessageHandler,
+        on_peer: codux_remote_transport::RemotePeerHandler,
         on_upload: RemoteTransportUploadHandler,
         on_state: RemoteTransportStateHandler,
         on_pairing: RemoteTransportPairingHandler,
@@ -41,16 +42,17 @@ impl RemoteTransportFactory {
         on_web_tunnel_tcp_connect: Option<WebTunnelTcpConnectHandler>,
     ) -> Result<Arc<dyn RemoteTransport>, String> {
         let handlers = RemoteHostTransportHandlers {
-                on_message,
-                on_upload,
-                on_state,
-                on_pairing,
-                on_authorize,
-                on_web_tunnel_tcp_connect,
-                on_log: Some(Arc::new(|message| {
-                    crate::runtime_trace::runtime_trace("remote", &message);
-                })),
-            };
+            on_peer: Some(on_peer),
+            on_message,
+            on_upload,
+            on_state,
+            on_pairing,
+            on_authorize,
+            on_web_tunnel_tcp_connect,
+            on_log: Some(Arc::new(|message| {
+                crate::runtime_trace::runtime_trace("remote", &message);
+            })),
+        };
         #[cfg(feature = "smoke-loopback")]
         if smoke_loopback {
             let mut handlers = handlers;

@@ -34,9 +34,7 @@ use super::types::{
 use super::{RemoteService, crypto, relay, remote_settings_from_raw, types};
 use crate::ai_history_indexer::{AIHistoryIndexer, AIHistoryProjectState};
 use crate::ai_history_normalized::AIHistoryProjectRequest;
-use crate::project_store::{
-    ProjectCreateRequest, ProjectRuntimeTarget, ProjectStore, ProjectUpdateRequest,
-};
+use crate::project_store::{ProjectCreateRequest, ProjectRuntimeTarget, ProjectStore};
 use crate::terminal_layout::{TerminalLayoutService, terminal_layout_storage_key};
 use crate::terminal_pty::{
     TerminalEvent, TerminalManager, TerminalPtyConfig, TerminalSessionSnapshot,
@@ -134,6 +132,7 @@ struct BaselineViewport {
 
 #[derive(Clone, Debug)]
 struct TerminalBaselineOptions {
+    paired_grid: bool,
     history_proof_version: Option<u64>,
     max_chars: usize,
     chunk_chars: Option<usize>,
@@ -146,6 +145,8 @@ pub struct RemoteHostRuntime {
     #[cfg(feature = "smoke-loopback")]
     smoke_loopback: bool,
     pub(crate) runtime_instance_id: String,
+    workspace_dispatch: Mutex<Option<flume::Sender<WorkspaceCall>>>,
+    workspace_wsl: std::sync::OnceLock<Arc<crate::wsl::WslRuntimeManager>>,
     pub(crate) support_dir: PathBuf,
     pub(crate) ai_history: AIHistoryIndexer,
     pub(crate) ai_current_sessions:
@@ -157,6 +158,7 @@ pub struct RemoteHostRuntime {
     pub(crate) resource_subscriptions: Arc<RuntimeSubscriptionRouter>,
     terminal_inputs: terminal_input::TerminalInputLedger,
     incoming_messages: transport::IncomingMessages,
+    managed_desktop: Mutex<managed::Registry>,
     pub(crate) terminal_output_seq_by_session: Mutex<HashMap<String, TerminalSequence>>,
     pub(crate) terminal_output_ack_by_viewer: Mutex<HashMap<(String, String), TerminalSequence>>,
     pub(crate) terminal_output_batches: Mutex<HashMap<String, RemoteTerminalOutputBatch>>,
@@ -174,7 +176,8 @@ pub struct RemoteHostRuntime {
     pub(crate) remote_terminal_layout_generation: AtomicU64,
     pub(crate) resolved_relay: Mutex<Option<String>>,
     pub(crate) send_seq_by_device: Mutex<HashMap<String, i64>>,
-    pub(crate) receive_seq_by_device: Mutex<HashMap<String, RemoteSequenceGuard>>,
+    pub(crate) receive_seq_by_device:
+        Mutex<HashMap<(String, Option<codux_protocol::RemotePeerRoute>), RemoteSequenceGuard>>,
     // Devices currently watching a project's `ai.stats` (project_id -> device_id
     // -> runtime session scope). A device registers by requesting `ai.stats` and
     // watches at most one project at a time. We re-push fresh stats to these
@@ -186,6 +189,8 @@ pub struct RemoteHostRuntime {
 mod ai_stats;
 mod authorization;
 mod blackboard;
+mod desktop;
+mod managed;
 mod files;
 mod git;
 mod memory;
@@ -200,6 +205,12 @@ mod terminal_state;
 #[cfg(test)]
 mod tests;
 mod transport;
+mod workspace;
+mod workspace_wsl;
+mod wsl_terminal;
+mod domains;
+mod profiles;
+pub use workspace::{WorkspaceCall, WorkspaceCommand};
 mod worktrees;
 
 #[cfg(test)]
@@ -305,6 +316,8 @@ impl RemoteHostRuntime {
             #[cfg(feature = "smoke-loopback")]
             smoke_loopback: false,
             runtime_instance_id: uuid::Uuid::new_v4().to_string(),
+            workspace_dispatch: Mutex::default(),
+            workspace_wsl: Default::default(),
             support_dir,
             ai_history,
             ai_current_sessions,
@@ -313,6 +326,7 @@ impl RemoteHostRuntime {
             resource_subscriptions,
             terminal_inputs: terminal_input::TerminalInputLedger::default(),
             incoming_messages: transport::IncomingMessages::default(),
+            managed_desktop: Mutex::default(),
             terminal_output_seq_by_session: Mutex::new(HashMap::new()),
             terminal_output_ack_by_viewer: Mutex::new(HashMap::new()),
             terminal_output_batches: Mutex::new(HashMap::new()),
@@ -348,6 +362,7 @@ impl RemoteHostRuntime {
     }
 
     pub fn clear_pairing_state(&self) {
+        self.managed_desktop.lock().unwrap().stop_transport();
         if let Ok(mut active) = self.active_pairing.lock() {
             *active = None;
         }
@@ -366,6 +381,7 @@ impl RemoteHostRuntime {
     }
 
     pub fn drain_events(&self) -> Vec<RemoteHostEvent> {
+        self.poll_desktop_provider();
         self.events
             .lock()
             .map(|mut events| events.drain(..).collect())
@@ -539,8 +555,22 @@ impl RemoteHostRuntime {
     }
 
     fn handle_remote_envelope(self: &Arc<Self>, envelope: RemoteEnvelope) {
+        use codux_protocol::workspace as ws;
         match envelope.kind.as_str() {
+            ws::WSL_CALL => self.handle_workspace_wsl(&envelope),
+            ws::FAVORITES_CALL
+            | ws::PROFILES_CALL
+            | ws::MEMO_GET
+            | ws::MEMO_UPDATE
+            | ws::SETTINGS_GET
+            | ws::SETTINGS_PATCH
+            | ws::OPERATION_STATUS
+            | ws::DB_QUERY
+            | ws::DB_EXECUTE => self.handle_workspace_request(envelope),
             REMOTE_HOST_INFO => self.send_host_info(&envelope),
+            codux_protocol::desktop::DESKTOP_STATUS
+            | codux_protocol::desktop::DESKTOP_OPEN
+            | codux_protocol::desktop::DESKTOP_CLOSE => self.handle_desktop(&envelope),
             REMOTE_HOST_METRICS => self.handle_host_metrics(&envelope),
             REMOTE_DEVICE_CONNECTED => {
                 self.update_device_online(envelope.device_id.as_deref(), true);
@@ -551,6 +581,12 @@ impl RemoteHostRuntime {
                 self.clear_remote_project_scope(envelope.device_id.as_deref());
                 self.remove_terminal_viewer(envelope.device_id.as_deref());
             }
+            ws::MEMORY_CALL
+            | ws::ACTIVITY_GET
+            | codux_protocol::workspace::STATS_GET
+            | codux_protocol::workspace::TRIGGER_LIST
+            | codux_protocol::workspace::TRIGGER_APPLY => self.dispatch_workspace_call(&envelope),
+            codux_protocol::workspace::PROJECT_APPLY => self.handle_workspace_project(&envelope),
             REMOTE_PROJECT_LIST => self.reply_project_list(&envelope),
             REMOTE_PROJECT_SELECT => self.handle_project_select(&envelope),
             REMOTE_RESOURCE_SUBSCRIBE => self.handle_resource_subscribe(&envelope),
@@ -571,6 +607,9 @@ impl RemoteHostRuntime {
             // arms that are identical across hosts (signal, output-ack, viewport
             // release/scroll) come from the trait's default methods.
             kind if is_terminal_kind(kind) => {
+                if self.handle_wsl_terminal_control(&envelope) {
+                    return;
+                }
                 let ctx = DesktopTerminalCtx {
                     host: Arc::clone(self),
                     envelope: &envelope,
@@ -651,8 +690,17 @@ impl RemoteHostRuntime {
             ],
             transports,
         });
+        payload["capabilities"]["terminalBuffer"]["retainedGridVersion"] =
+            json!(codux_protocol::RETAINED_GRID_VERSION);
         payload["capabilities"]["terminalInput"] = json!({
             "idempotent": true, "ordered": true, "ackAfterWrite": true,
+        });
+        payload["capabilities"]["machineWorkspace"] = json!({
+            "version": codux_protocol::workspace::WORKSPACE_VERSION,
+            "domains": self.workspace_domains(),
+        });
+        payload["capabilities"]["desktopControl"] = json!({
+            "version": 1, "provider": "tailremote", "mode": self.snapshot().desktop.mode
         });
         self.reply(envelope, REMOTE_HOST_INFO, payload);
     }

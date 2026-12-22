@@ -2,6 +2,7 @@ use super::options::*;
 use super::widgets::*;
 use super::*;
 
+mod desktop;
 mod overlays;
 mod pane;
 mod relay;

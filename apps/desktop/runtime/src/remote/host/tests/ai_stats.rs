@@ -43,6 +43,7 @@ fn ai_stats_resource_unsubscribe_removes_runtime_watcher() {
     );
 
     runtime.handle_resource_unsubscribe(&RemoteEnvelope {
+        route: None,
         kind: REMOTE_RESOURCE_UNSUBSCRIBE.to_string(),
         device_id: Some("device-1".to_string()),
         session_id: None,
@@ -69,6 +70,7 @@ fn ai_stats_rejects_unknown_project_instead_of_using_first_project() {
     }
 
     runtime.handle_ai_stats(&RemoteEnvelope {
+        route: None,
         kind: REMOTE_AI_STATS.to_string(),
         device_id: Some("device-1".to_string()),
         session_id: None,
@@ -103,6 +105,7 @@ fn ai_session_error_reply_preserves_request_id() {
     }
 
     runtime.handle_ai_session(&RemoteEnvelope {
+        route: None,
         kind: REMOTE_AI_SESSION.to_string(),
         device_id: Some("device-1".to_string()),
         session_id: None,

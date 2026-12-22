@@ -291,7 +291,6 @@ fn run_child(root: PathBuf, restoring: bool) {
             base_pty_config: &launch.to_config(),
             terminal_config: app.terminal_config_from_settings(),
             terminal_pane_registry: &HashMap::new(),
-            pending_out: None,
         }, cx).unwrap();
         app.terminals = tabs; app.active_terminal_id = active; app.next_terminal_index = next;
         let app = cx.new(|_| app);

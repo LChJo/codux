@@ -9,6 +9,7 @@ mod test_command;
 #[cfg(test)]
 mod tests;
 mod types;
+pub(crate) mod workspace;
 
 pub use helpers::{
     db_profiles_file_path, render_db_launch_context, render_db_launch_context_from_support_dir,
@@ -39,6 +40,14 @@ impl DBStore {
         };
         let _ = store.save();
         store
+    }
+
+    pub(crate) fn read_project_profiles(root: &Path, project: &str) -> Vec<DBConnectionProfile> {
+        load_profiles(&db_profiles_file_path_in(root.to_owned()))
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|p| p.project_id == project)
+            .collect()
     }
 
     pub fn snapshot(&self, project_id: Option<&str>) -> DBProfilesSnapshot {

@@ -23,6 +23,10 @@ impl CoduxApp {
             start_path,
             default_filename,
         } = request;
+        let runtime_target = self
+            .runtime_service
+            .machine_target()
+            .unwrap_or(runtime_target);
         let locale = locale_from_language_setting(&self.state.settings.language);
         let title = translate(
             &locale,
@@ -39,6 +43,11 @@ impl CoduxApp {
         );
         let parent = cx.entity().downgrade();
         let target_for_build = runtime_target.clone();
+        let picker_project = match &target {
+            FilePickerTarget::ProjectEditorPath => self.project_editor_project_id.clone(),
+            FilePickerTarget::SaveFileAs { .. } => self.selected_project_id(),
+            FilePickerTarget::SshPrivateKeyPath => None,
+        };
         self.open_auxiliary_window(
             AuxiliaryWindowSpec {
                 slot: AuxiliaryWindowSlot::FilePicker,
@@ -53,6 +62,8 @@ impl CoduxApp {
             move |state, runtime, runtime_service, _window, _cx| {
                 let mut app =
                     CoduxApp::new_settings_window_from_state(state, runtime, runtime_service);
+                app.runtime_service
+                    .bind_machine_project(picker_project.as_deref());
                 app.window_mode = AppWindowMode::FilePicker;
                 app.file_picker_mode = mode;
                 app.file_picker_target = target;
@@ -173,7 +184,19 @@ impl CoduxApp {
         {
             let runtime_target = self.project_editor_runtime_target.clone();
             parent.update(cx, |opener, cx| {
-                opener.apply_file_picker_result(target, runtime_target.clone(), path.clone(), cx);
+                if opener.runtime_service.same_workspace(&self.runtime_service) {
+                    opener.apply_file_picker_result(
+                        target,
+                        runtime_target.clone(),
+                        path.clone(),
+                        self.runtime_service.clone(),
+                        cx,
+                    );
+                } else {
+                    opener.status_message =
+                        opener.text("remote.machine.disconnected", "Connection lost");
+                    opener.invalidate_status_bar(cx);
+                }
             });
         }
         window.remove_window();
@@ -186,6 +209,7 @@ impl CoduxApp {
         target: FilePickerTarget,
         destination_target: ProjectRuntimeTarget,
         path: String,
+        runtime_service: RuntimeService,
         cx: &mut Context<Self>,
     ) {
         match target {
@@ -199,7 +223,7 @@ impl CoduxApp {
                 source_path,
                 runtime_target: source_target,
             } => {
-                let runtime_service = self.runtime_service.clone();
+                let origin = runtime_service.clone();
                 let dest = path;
                 self.status_message = "saving a copy…".to_string();
                 self.invalidate_status_bar(cx);
@@ -215,6 +239,9 @@ impl CoduxApp {
                     .await
                     .unwrap_or_else(|error| Err(format!("failed to join save-as: {error}")));
                     let _ = this.update(cx, |app, cx| {
+                        if !app.runtime_service.same_workspace(&origin) {
+                            return;
+                        }
                         app.status_message = match result {
                             Ok(()) => "saved a copy".to_string(),
                             Err(error) => format!("save-as failed: {error}"),
@@ -244,6 +271,13 @@ impl CoduxApp {
         cx: &mut Context<Self>,
     ) {
         if self.project_editor_browse_busy {
+            return;
+        }
+        if self
+            .runtime_service
+            .machine_target()
+            .is_some_and(|pinned| pinned != runtime_target)
+        {
             return;
         }
         self.project_editor_runtime_target = runtime_target.clone();
@@ -830,6 +864,7 @@ impl CoduxApp {
             environment_variables.insert(key.to_string(), variable.value.clone());
         }
         let runtime_service = self.runtime_service.clone();
+        let source_workspace = runtime_service.clone();
         let parent_main_window = self.parent_main_window.clone();
         let parent_window_handle = self.parent_main_window_handle;
         let window_handle = window.window_handle();
@@ -907,7 +942,11 @@ impl CoduxApp {
             {
                 let _ = parent_window_handle.update(cx, |_root, window, cx| {
                     let _ = parent.update(cx, |app, cx| {
-                        app.apply_project_editor_state(state, window, cx);
+                        if !app.machine.inactive()
+                            && app.runtime_service.same_workspace(&source_workspace)
+                        {
+                            app.apply_project_editor_state(state, window, cx);
+                        }
                     });
                 });
             }

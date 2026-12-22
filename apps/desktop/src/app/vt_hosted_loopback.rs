@@ -43,7 +43,7 @@ fn connect(target: &RemoteControllerTarget) -> Arc<RemoteController> {
     )
 }
 
-fn screen(pane: &TerminalPane, cx: &App) -> String {
+pub(super) fn screen(pane: &TerminalPane, cx: &App) -> String {
     // Count each retained row once, including scrollback. Viewport-only counts
     // can drop a marker as subsequent real PTY output scrolls it out of view.
     let view = pane.view.read(cx);
@@ -772,7 +772,21 @@ fn hosted_loopback_reconnect() {
                 let query_observed = raw.contains("\x1b[?996n");
                 let identity_ok = same_model && same_session && same_viewport && settings.summary().terminal_vt_backend == "ghostty";
                 let rejected = visible_failure.is_some() && untouched && before == after && before_text==after_text && primary_unchanged && bottom_unchanged && !accepted && !after_text.contains(&expected_nonce);
-                let outcome = if accepted { "accepted-truncated" } else if rejected { "rejected-unchanged" } else { "indeterminate" };
+                // A paired alternate keyframe can now carry an independent
+                // compact primary. Raw replay remains forbidden. Compare the
+                // live grid and its hidden scrollback with independent samples.
+                let final_host=manager.screen_snapshot(&other_id).unwrap();
+                let primary=manager.paired_baseline_snapshot(&other_id,200_000).unwrap();
+                fs::write(root.join("retention-host-primary.txt"),&primary.data).unwrap();
+                fs::write(root.join("retention-host-final.json"),serde_json::to_vec(&final_host).unwrap()).unwrap();
+                let paired_alt=case=="alt" && accepted && errors.is_empty() && visible_failure.is_none()
+                    && primary_unchanged && query_observed && final_host.input_mode.alternate_screen
+                    && after_bottom.input_mode==final_host.input_mode && after_bottom.cells==final_host.cells
+                    && after_bottom.wrapped_rows==final_host.wrapped_rows
+                    && after_text.matches("T36-RET-GAP").count()==1
+                    && after_text.matches("T36-RET-BOUNDARY").count()==1
+                    && after_text.matches(&expected_nonce).count()==1;
+                let outcome = if paired_alt {"verified-primary-and-alternate"} else if accepted { "accepted-truncated" } else if rejected { "rejected-unchanged" } else { "indeterminate" };
                 let generation = serde_json::json!({
                     "generated_bytes":generated.len(),"generated_chars":generated.chars().count(),"logical_rows":logical_rows,
                     "idle_lines":idle.total_lines,"host_lines":host_snap.total_lines,"host_rows":host_snap.rows,
@@ -789,7 +803,7 @@ fn hosted_loopback_reconnect() {
                 });
                 let result = serde_json::json!({
                     "case":case,"fixture_ok":reached && (accepted || visible_failure.is_some()) && (case != "alt" || query_observed),
-                    "safe":rejected && no_reply && identity_ok,
+                    "safe":(rejected || paired_alt) && no_reply && identity_ok,
                     "outcome":outcome,"accepted":accepted,"failure":visible_failure,"errors":errors,
                     "untouched":untouched,"identity_ok":identity_ok,"same_model":same_model,"same_session":same_session,"same_viewport":same_viewport,
                     "input_before":input_before,"input_after":input_after,"expected_input":boundary.len()+live.len(),"no_reply":no_reply,"primary_unchanged":primary_unchanged,"bottom_unchanged":bottom_unchanged,"query_observed":query_observed,

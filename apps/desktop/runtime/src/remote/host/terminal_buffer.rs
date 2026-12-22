@@ -22,9 +22,10 @@ impl RemoteHostRuntime {
         let chunk_chars = options.chunk_chars;
         let tail = options.tail;
         let peer_version = options.history_proof_version;
+        let paired = options.paired_grid;
         match self.terminal_buffer_window(session_id, offset, options) {
             Ok(mut window) => {
-                codux_protocol::protect_terminal_history(&mut window, peer_version);
+                codux_protocol::protect_paired_history(&mut window, peer_version, paired);
                 crate::runtime_trace::runtime_trace(
                     "remote",
                     &format!(
@@ -166,12 +167,26 @@ impl RemoteHostRuntime {
             // to include a later live frame. The absolute history watermark then
             // removes any prefix that the atomic snapshot already covered.
             let output_seq = self.current_terminal_output_seq(session_id);
+            if let Some((client, _)) = self.wsl_session(session_id) {
+                if !options.paired_grid {
+                    anyhow::bail!("The WSL terminal needs paired recovery");
+                }
+                let response=client.request("terminal.paired",json!({
+                    "action":"snapshot", "sessionId":session_id, "requestId":options.request_id,
+                    "maxChars":max_chars,"outputSeq":output_seq,
+                })).map_err(anyhow::Error::msg)?;
+                return Ok(serde_json::from_value(response)?);
+            }
             let viewport_max_lines = options
                 .viewport
                 .map(|viewport| viewport.rows.max(8) as usize);
-            let baseline =
+            let baseline = if options.paired_grid {
                 self.terminals
-                    .baseline_snapshot(session_id, max_chars, viewport_max_lines)?;
+                    .paired_baseline_snapshot(session_id, max_chars)?
+            } else {
+                self.terminals
+                    .baseline_snapshot(session_id, max_chars, viewport_max_lines)?
+            };
             return Ok(baseline.into_history_window(session_id, options.request_id, output_seq));
         }
 
@@ -288,6 +303,37 @@ impl RemoteHostRuntime {
     }
 
     pub(super) fn remote_terminals(&self) -> Vec<Value> {
+        self.remote_terminals_in(&self.remote_terminal_layout_scopes())
+    }
+
+    pub(super) fn terminal_list_payload(&self) -> Value {
+        let (scopes, mut layouts) = self.terminal_layout_snapshot();
+        for layout in layouts.values_mut() {
+            layout.error = None;
+        }
+        let mut result = json!({"terminals":self.remote_terminals_in(&scopes),"layouts":layouts});
+        if let Some(manager) = self.workspace_wsl.get() {
+            let projects = ProjectStore::new(self.support_dir.clone()).projects_snapshot();
+            result["wslTerminals"] = json!(
+                manager
+                    .paired_sessions()
+                    .into_iter()
+                    .filter(|s| projects.iter().any(|p| p.id == s.project_id
+                        && matches!(p.runtime_target, ProjectRuntimeTarget::Wsl { .. })))
+                    .map(
+                        |s| json!({"id":s.id,"projectId":s.project_id,"worktreeId":s.worktree_id,
+                    "title":s.title,"isRunning":true})
+                    )
+                    .collect::<Vec<_>>()
+            );
+        }
+        result
+    }
+
+    fn remote_terminals_in(
+        &self,
+        scopes: &HashMap<String, RemoteTerminalLayoutScope>,
+    ) -> Vec<Value> {
         let baseline = ProjectStore::new(self.support_dir.clone()).snapshot();
         let mut workspace_scopes = HashMap::new();
         for project in &baseline.projects {
@@ -299,7 +345,6 @@ impl RemoteHostRuntime {
                 (worktree.project_id.clone(), worktree.id.clone()),
             );
         }
-        let scopes = self.remote_terminal_layout_scopes();
         // Desktop panes restored from a saved layout stay DORMANT until someone
         // clicks "Click to start terminal". They have no PTY session yet, so they
         // must be listed from the layout instead of the session manager --
@@ -341,7 +386,7 @@ impl RemoteHostRuntime {
                 payload
             })
             .collect::<Vec<_>>();
-        for (terminal_id, scope) in &scopes {
+        for (terminal_id, scope) in scopes {
             if live_ids.contains(terminal_id)
                 || !local_project_ids.contains(scope.project_id.as_str())
             {
@@ -386,11 +431,24 @@ impl RemoteHostRuntime {
     pub(super) fn remote_terminal_layout_scopes(
         &self,
     ) -> HashMap<String, RemoteTerminalLayoutScope> {
+        self.terminal_layout_snapshot().0
+    }
+
+    fn terminal_layout_snapshot(
+        &self,
+    ) -> (
+        HashMap<String, RemoteTerminalLayoutScope>,
+        HashMap<String, crate::terminal_layout::TerminalLayoutSummary>,
+    ) {
         let project_store = ProjectStore::new(self.support_dir.clone());
         let baseline = project_store.snapshot();
         let mut keys = Vec::new();
         let mut seen = HashSet::new();
-        for project in &baseline.projects {
+        for project in baseline
+            .projects
+            .iter()
+            .filter(|p| self.workspace_owns(&p.runtime_target))
+        {
             let default_key = terminal_layout_storage_key(&project.id, &project.id);
             if seen.insert(default_key.clone()) {
                 keys.push(default_key);
@@ -446,7 +504,7 @@ impl RemoteHostRuntime {
                 layout_order += 1;
             }
         }
-        result
+        (result, layouts)
     }
 
     pub(super) fn remove_remote_terminal_from_layout(&self, terminal_id: &str) -> bool {

@@ -1,7 +1,7 @@
 use crate::terminal_pty::TerminalPtyConfig;
 use codux_terminal_core::TerminalEvent;
 use serde_json::Value;
-pub use codux_protocol::TerminalHistoryProof;
+pub use codux_protocol::{TerminalHistoryProof, TerminalHistoryScope};
 
 pub type RuntimeTerminalOutputForwarder = Box<dyn Fn(Vec<u8>) + Send + Sync>;
 /// An explicitly requested, completely assembled authority snapshot.
@@ -65,6 +65,27 @@ pub trait RuntimeTerminalController: Send + Sync {
         self.register_terminal_frames(session_id, forwarder);
     }
     fn unregister_terminal_output(&self, session_id: &str);
+    // One registration belongs to one connection and shared model, not a
+    // project tab. Only that registration can release its output or viewport.
+    fn bind_terminal_stream(
+        &self,
+        session_id: &str,
+        forwarder: RuntimeTerminalFrameForwarder,
+    ) -> Option<u64> {
+        self.register_terminal_recovery(session_id, forwarder);
+        None
+    }
+    fn bind_initial_stream(
+        &self,
+        session_id: &str,
+        forwarder: RuntimeTerminalFrameForwarder,
+    ) -> Option<u64> {
+        self.bind_terminal_stream(session_id, forwarder)
+    }
+    fn unbind_terminal_stream(&self, session_id: &str, _token: u64) {
+        self.unregister_terminal_output(session_id);
+    }
+    fn release_stream_viewport(&self, _session_id: &str, _token: u64) {}
     fn register_terminal_events(
         &self,
         _session_id: &str,
@@ -115,6 +136,26 @@ impl RuntimeTerminalController for crate::remote::RemoteController {
         crate::remote::RemoteController::unregister_terminal_output(self, session_id);
     }
 
+    fn bind_terminal_stream(
+        &self,
+        session_id: &str,
+        forwarder: RuntimeTerminalFrameForwarder,
+    ) -> Option<u64> {
+        Some(self.bind_shared_stream(session_id, forwarder))
+    }
+    fn bind_initial_stream(
+        &self,
+        session_id: &str,
+        forwarder: RuntimeTerminalFrameForwarder,
+    ) -> Option<u64> {
+        Some(self.bind_stream(session_id, forwarder, true))
+    }
+    fn unbind_terminal_stream(&self, session_id: &str, token: u64) {
+        self.release_shared_stream(session_id, token, true);
+    }
+    fn release_stream_viewport(&self, session_id: &str, token: u64) {
+        self.release_shared_stream(session_id, token, false);
+    }
     fn register_terminal_frames(&self, session_id: &str, forwarder: RuntimeTerminalFrameForwarder) {
         crate::remote::RemoteController::register_terminal_frames(self, session_id, forwarder);
     }

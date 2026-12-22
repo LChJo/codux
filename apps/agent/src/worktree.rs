@@ -25,7 +25,10 @@ struct ScannedEntry {
 /// shared `worktree_summary_payload` so the wire shape (ids, base branches,
 /// selection) matches the desktop host exactly.
 pub fn worktree_list_payload(project_id: &str, project_path: &str) -> Value {
-    let scanned = scan_worktrees(project_path);
+    let (scanned, error) = match scan_worktrees(project_path) {
+        Ok(entries) => (entries, None),
+        Err(error) => (Vec::new(), Some(error)),
+    };
     let entries: Vec<Value> = scanned
         .iter()
         .map(|entry| worktree_entry(project_id, entry))
@@ -51,15 +54,15 @@ pub fn worktree_list_payload(project_id: &str, project_path: &str) -> Value {
         selected_worktree_id: selected,
         worktrees: Value::Array(entries),
         tasks: json!([]),
-        available: true,
+        available: error.is_none(),
         base_branches,
         default_base_branch,
-        error: None,
+        error,
     })
 }
 
 /// Scan the project's real git worktrees via `git worktree list --porcelain`.
-fn scan_worktrees(project_path: &str) -> Vec<ScannedEntry> {
+fn scan_worktrees(project_path: &str) -> Result<Vec<ScannedEntry>, String> {
     let mut worktrees = Vec::new();
     let Ok(output) = Command::new("git")
         .arg("-C")
@@ -67,10 +70,15 @@ fn scan_worktrees(project_path: &str) -> Vec<ScannedEntry> {
         .args(["worktree", "list", "--porcelain"])
         .output()
     else {
-        return worktrees;
+        return Err("Git is unavailable on the worktree host.".into());
     };
     if !output.status.success() {
-        return worktrees;
+        // A failed scan must not replace the desktop's task records with an
+        // empty list. A plain directory, however, has no git worktrees.
+        if !Path::new(project_path).is_dir() || Path::new(project_path).join(".git").exists() {
+            return Err("Git could not list worktrees on the host.".into());
+        }
+        return Ok(worktrees);
     }
     let text = String::from_utf8_lossy(&output.stdout);
     let mut path: Option<String> = None;
@@ -96,7 +104,7 @@ fn scan_worktrees(project_path: &str) -> Vec<ScannedEntry> {
         }
     }
     flush(&mut worktrees, path.take(), &branch);
-    worktrees
+    Ok(worktrees)
 }
 
 /// The default/main worktree uses the project id; others the shared v5 UUID.

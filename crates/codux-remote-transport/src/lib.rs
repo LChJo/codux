@@ -30,6 +30,19 @@ pub use url_rules::{
     remote_relay_presets_json, remote_relay_url, remote_relay_url_for_preset, remote_url,
 };
 
+/// Host-only connection metadata. Never read this handle from network data.
+pub enum RemotePeerEvent {
+    Message {
+        peer_id: u64,
+        device_id: String,
+        data: Vec<u8>,
+    },
+    Closed {
+        peer_id: u64,
+        device_id: String,
+    },
+}
+pub type RemotePeerHandler = Arc<dyn Fn(RemotePeerEvent) + Send + Sync + 'static>;
 pub type RemoteTransportMessageHandler = Arc<dyn Fn(String, Vec<u8>) + Send + Sync + 'static>;
 pub type RemoteTransportUploadHandler =
     Arc<dyn Fn(RemoteTransportUpload) -> Result<(), String> + Send + Sync + 'static>;
@@ -44,6 +57,8 @@ pub type WebTunnelTcpConnectHandler =
 
 #[derive(Clone)]
 pub struct RemoteHostTransportHandlers {
+    /// When installed, authenticated frames go here instead of on_message.
+    pub on_peer: Option<RemotePeerHandler>,
     pub on_message: RemoteTransportMessageHandler,
     pub on_upload: RemoteTransportUploadHandler,
     pub on_state: RemoteTransportStateHandler,
@@ -84,6 +99,13 @@ pub unsafe fn install_android_jni_context(
 pub trait RemoteTransport: Send + Sync {
     fn kind(&self) -> RemoteTransportKind;
     fn send(&self, data: Vec<u8>, device_id: Option<&str>) -> bool;
+    fn peer_active(&self, _peer_id: u64, _device_id: &str) -> bool {
+        false
+    }
+    fn send_peer(&self, _peer_id: u64, _device_id: &str, _data: Vec<u8>, _terminal: bool) -> bool {
+        false
+    }
+    fn retire_device(&self, _device_id: &str) {}
     fn send_terminal(&self, data: Vec<u8>, device_id: Option<&str>) -> bool {
         self.send(data, device_id)
     }

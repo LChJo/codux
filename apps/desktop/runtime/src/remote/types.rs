@@ -6,6 +6,9 @@ pub(crate) use codux_protocol::{RemoteTransportCandidate, RemoteTransportPairing
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteSummary {
+    pub desktop: super::DesktopSettings,
+    #[serde(skip)]
+    pub desktop_provider_installed: bool,
     pub enabled: bool,
     pub relay: String,
     pub devices: usize,
@@ -23,6 +26,8 @@ pub struct RemoteSummary {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum RemoteHostEvent {
+    WorkspaceSettingsChanged,
+    ProfilesChanged,
     Summary(Box<RemoteSummary>),
     TerminalLayoutChanged(RemoteTerminalLayoutChanged),
     WorktreesChanged {
@@ -46,6 +51,9 @@ pub struct RemotePairingPollResult {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteDeviceSummary {
+    #[serde(skip)]
+    pub active_desktops: usize,
+    pub allow_desktop: bool,
     pub id: String,
     pub host_id: String,
     pub name: String,
@@ -85,6 +93,8 @@ pub(crate) struct RemoteSettings {
     #[serde(default, rename = "isEnabled")]
     pub(crate) is_enabled: bool,
     #[serde(default)]
+    pub(crate) desktop: crate::remote::DesktopSettings,
+    #[serde(default)]
     pub(crate) relay_preset: String,
     #[serde(default)]
     pub(crate) relay_url: String,
@@ -120,12 +130,16 @@ pub(crate) struct RemoteDeviceSettings {
     #[serde(default)]
     pub(crate) online: Option<bool>,
     #[serde(default)]
+    pub(crate) allow_desktop: bool,
+    #[serde(default)]
     pub(crate) platform: String,
 }
 
 impl From<RemoteDeviceSettings> for RemoteDeviceSummary {
     fn from(device: RemoteDeviceSettings) -> Self {
         Self {
+            active_desktops: 0,
+            allow_desktop: device.allow_desktop,
             id: device.id,
             host_id: device.host_id,
             name: device.name,

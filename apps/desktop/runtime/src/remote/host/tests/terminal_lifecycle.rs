@@ -23,6 +23,7 @@ fn remote_terminal_plan_uses_device_project_scope_without_desktop_ui_selection()
     let plan = runtime
         .remote_terminal_plan_from_envelope(
             &RemoteEnvelope {
+                route: None,
                 kind: "terminal.buffer".to_string(),
                 device_id: Some("device-1".to_string()),
                 session_id: Some("terminal-b".to_string()),
@@ -238,6 +239,7 @@ fn remote_terminal_create_plan_does_not_reuse_saved_layout_terminal() {
     let create_plan = runtime
         .remote_terminal_plan_from_envelope(
             &RemoteEnvelope {
+                route: None,
                 kind: "terminal.create".to_string(),
                 device_id: Some("device-1".to_string()),
                 session_id: None,
@@ -271,6 +273,7 @@ fn remote_terminal_create_plan_does_not_reuse_saved_layout_terminal() {
     let restore_plan = runtime
         .remote_terminal_plan_from_envelope(
             &RemoteEnvelope {
+                route: None,
                 kind: "terminal.buffer".to_string(),
                 device_id: Some("device-1".to_string()),
                 session_id: None,
@@ -325,6 +328,7 @@ fn remote_terminal_create_plan_carries_project_env() {
     let plan = runtime
         .remote_terminal_plan_from_envelope(
             &RemoteEnvelope {
+                route: None,
                 kind: "terminal.create".to_string(),
                 device_id: Some("device-1".to_string()),
                 session_id: None,
@@ -369,6 +373,7 @@ fn remote_terminal_create_emits_layout_changed_event() {
     runtime.drain_events();
 
     runtime.handle_terminal_create(&RemoteEnvelope {
+        route: None,
         kind: "terminal.create".to_string(),
         device_id: Some("device-1".to_string()),
         session_id: None,
@@ -419,6 +424,7 @@ fn mobile_terminal_survives_a_queued_desktop_snapshot_for_its_worktree() {
     let stale_revision = service.runtime_revision(&layout_key);
     let mobile_id = uuid::Uuid::new_v4().to_string();
     let request = RemoteEnvelope {
+        route: None,
         kind: "terminal.create".to_string(),
         device_id: Some("device-1".to_string()),
         session_id: Some(mobile_id.clone()),
@@ -517,6 +523,7 @@ fn remote_terminal_close_removes_layout_entry_and_kills_last_terminal() {
     runtime.drain_events();
 
     runtime.handle_terminal_close(&RemoteEnvelope {
+        route: None,
         kind: "terminal.close".to_string(),
         device_id: Some("device-1".to_string()),
         session_id: Some(session_b.clone()),
@@ -537,6 +544,7 @@ fn remote_terminal_close_removes_layout_entry_and_kills_last_terminal() {
     );
 
     runtime.handle_terminal_close(&RemoteEnvelope {
+        route: None,
         kind: "terminal.close".to_string(),
         device_id: Some("device-1".to_string()),
         session_id: Some(session_a.clone()),
@@ -626,6 +634,7 @@ fn device_disconnect_releases_owned_terminal_viewport() {
         .expect("create terminal");
 
     runtime.handle_terminal_viewport_resize(&RemoteEnvelope {
+        route: None,
         kind: "terminal.viewport.resize".to_string(),
         device_id: Some("device-1".to_string()),
         session_id: Some(session_id.clone()),
@@ -645,6 +654,7 @@ fn device_disconnect_releases_owned_terminal_viewport() {
     );
 
     runtime.handle_remote_envelope(RemoteEnvelope {
+        route: None,
         kind: "device.disconnected".to_string(),
         device_id: Some("device-1".to_string()),
         session_id: None,
@@ -801,6 +811,7 @@ fn dormant_layout_pane_is_listed_subscribable_and_started_on_demand() {
     // 2. Subscribing to it is accepted (no "Terminal session not found.") and
     //    must NOT spawn anything.
     runtime.handle_resource_subscribe(&RemoteEnvelope {
+        route: None,
         kind: REMOTE_RESOURCE_SUBSCRIBE.to_string(),
         device_id: Some("device-1".to_string()),
         session_id: Some("terminal-dormant".to_string()),
@@ -812,6 +823,7 @@ fn dormant_layout_pane_is_listed_subscribable_and_started_on_demand() {
 
     // 3. An explicit start (`terminal.create` with the same id) spawns it.
     runtime.handle_terminal_create(&RemoteEnvelope {
+        route: None,
         kind: "terminal.create".to_string(),
         device_id: Some("device-1".to_string()),
         session_id: Some("terminal-dormant".to_string()),

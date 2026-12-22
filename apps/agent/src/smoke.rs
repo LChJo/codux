@@ -172,6 +172,7 @@ async fn run_transport_smoke_async() -> Result<String, String> {
     let host = connect_host(
         &config,
         RemoteHostTransportHandlers {
+            on_peer: None,
             on_message: {
                 let received_tx = Arc::clone(&received_tx);
                 Arc::new(move |source, data| {

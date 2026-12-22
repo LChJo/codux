@@ -282,6 +282,7 @@ impl RemoteHostRuntime {
                 .retain(|device| device.id != device_id);
             settings.cached_devices.push(RemoteDeviceSettings {
                 id: device_id.clone(),
+                allow_desktop: false,
                 device_token: device_token.clone(),
                 host_id: settings.host_id.clone(),
                 name: handshake.device_name.clone(),

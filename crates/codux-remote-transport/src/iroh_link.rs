@@ -68,6 +68,9 @@ const IROH_DIAL_BASE_TIMEOUT: Duration = Duration::from_secs(4);
 /// gets `BASE + 2s * attempt`, so 4s + 6s + 8s = 18s of dialling on one online().
 const IROH_DIAL_ATTEMPTS: usize = 3;
 
+mod peers;
+use peers::{Authenticated, AuthenticatedPeers};
+
 type IrohSender = mpsc::Sender<Vec<u8>>;
 static HOST_PEER_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -84,7 +87,8 @@ pub struct RemoteIrohHostTransport {
     blob_store: MemStore,
     node_id: String,
     relay_url: String,
-    peers: Mutex<HashMap<String, PeerSenders>>,
+    peers: Mutex<AuthenticatedPeers>,
+    on_peer: Option<crate::RemotePeerHandler>,
     on_message: RemoteTransportMessageHandler,
     on_upload: RemoteTransportUploadHandler,
     on_state: RemoteTransportStateHandler,
@@ -145,6 +149,7 @@ impl RemoteIrohHostTransport {
         smoke_loopback: bool,
     ) -> Result<Arc<Self>, String> {
         let RemoteHostTransportHandlers {
+            on_peer,
             on_message,
             on_upload,
             on_state,
@@ -206,7 +211,8 @@ impl RemoteIrohHostTransport {
             endpoint,
             blob_store: blob_store.clone(),
             relay_url,
-            peers: Mutex::new(HashMap::new()),
+            peers: Mutex::new(AuthenticatedPeers::default()),
+            on_peer,
             on_message,
             on_upload,
             on_state,
@@ -261,8 +267,7 @@ impl RemoteIrohHostTransport {
         };
         let mut control_rx = Some(control_rx);
         let mut terminal_rx = Some(terminal_rx);
-        self.insert_peer(peer_key.clone(), peer_senders.clone());
-        (self.on_state)(peer_key.clone(), "connected".to_string());
+
         loop {
             let (send, mut recv) = match connection.accept_bi().await {
                 Ok(streams) => streams,
@@ -475,6 +480,9 @@ impl RemoteIrohHostTransport {
         fallback_device_id: String,
         data: Vec<u8>,
     ) {
+        if senders.closed.load(Ordering::SeqCst) {
+            return;
+        }
         let Ok(value) = serde_json::from_slice::<serde_json::Value>(&data) else {
             self.log("iroh_host_recv drop reason=decode".to_string());
             return;
@@ -499,9 +507,8 @@ impl RemoteIrohHostTransport {
                 return;
             };
             let pairing_device_id = pairing_device_id.unwrap_or(device_id);
-            if !pairing_device_id.trim().is_empty() {
-                self.bind_peer_alias(peer_key, &pairing_device_id, senders);
-                (self.on_state)(pairing_device_id.clone(), "connected".to_string());
+            if !self.authenticate_peer(peer_key, &pairing_device_id, senders) {
+                return;
             }
             let mut response = serde_json::json!({
                 "type": codux_protocol::REMOTE_PAIRING_CONFIRMED,
@@ -524,13 +531,12 @@ impl RemoteIrohHostTransport {
             self.send_transport_rejection(senders, &raw, false);
             return;
         }
-        if !device_id.trim().is_empty() {
-            self.bind_peer_alias(peer_key, &device_id, senders);
-            (self.on_state)(device_id.clone(), "connected".to_string());
+        if !self.authenticate_peer(peer_key, &device_id, senders) {
+            return;
         }
         if let Some(pong) = crate::control_messages::transport_pong_for_ping(&raw, Some(&device_id))
         {
-            let _ = self.send(pong.into_bytes(), Some(&device_id));
+            let _ = senders.control.try_send(pong.into_bytes());
             return;
         }
         if raw.kind == REMOTE_TERMINAL_UPLOAD_BLOB {
@@ -538,10 +544,14 @@ impl RemoteIrohHostTransport {
             let endpoint = self.endpoint.clone();
             let blob_store = self.blob_store.clone();
             let on_upload = Arc::clone(&self.on_upload);
+            let closed = senders.closed.clone();
             let on_log = self.on_log.clone();
             tokio::spawn(async move {
                 match download_terminal_upload_blob(&blob_store, &endpoint, upload).await {
                     Ok(upload) => {
+                        if closed.load(Ordering::SeqCst) {
+                            return;
+                        }
                         if let Err(error) = on_upload(upload)
                             && let Some(on_log) = on_log.as_ref()
                         {
@@ -557,7 +567,15 @@ impl RemoteIrohHostTransport {
             });
             return;
         }
-        (self.on_message)(device_id, data);
+        if let Some(on_peer) = &self.on_peer {
+            on_peer(crate::RemotePeerEvent::Message {
+                peer_id: senders.id,
+                device_id,
+                data,
+            });
+        } else {
+            (self.on_message)(device_id, data);
+        }
     }
 
     fn send_transport_rejection(
@@ -595,38 +613,64 @@ impl RemoteIrohHostTransport {
         }
     }
 
-    fn insert_peer(&self, device_id: String, senders: PeerSenders) {
-        if let Ok(mut peers) = self.peers.lock() {
-            peers.insert(device_id, senders);
+    fn authenticate_peer(&self, key: &str, device: &str, peer: &PeerSenders) -> bool {
+        let status = self
+            .peers
+            .lock()
+            .ok()
+            .and_then(|mut p| p.bind(key, device, peer));
+        match status {
+            None => false,
+            Some(Authenticated::Existing) => true,
+            Some(Authenticated::New { replaced }) => {
+                if let Some(id) = replaced {
+                    self.notify_retired(id, device.into(), false);
+                }
+                if !self.peer_active(peer.id, device) {
+                    return false;
+                }
+                (self.on_state)(device.into(), "connected".into());
+                true
+            }
         }
     }
 
-    fn bind_peer_alias(&self, peer_key: &str, device_id: &str, senders: &PeerSenders) {
-        if peer_key == device_id {
-            return;
+    fn notify_retired(&self, peer_id: u64, device_id: String, last: bool) {
+        if let Some(handler) = &self.on_peer {
+            handler(crate::RemotePeerEvent::Closed {
+                peer_id,
+                device_id: device_id.clone(),
+            });
         }
-        if let Ok(mut peers) = self.peers.lock() {
-            peers.insert(device_id.to_string(), senders.clone());
+        if last
+            && self
+                .peers
+                .lock()
+                .is_ok_and(|peers| peers.matching(Some(&device_id)).next().is_none())
+        {
+            (self.on_state)(device_id, "closed".into());
         }
-    }
-
-    fn remove_peer_aliases_by_id(&self, peer_id: u64) -> Vec<String> {
-        let Ok(mut peers) = self.peers.lock() else {
-            return Vec::new();
-        };
-        remove_peer_aliases_by_id(&mut peers, peer_id)
     }
 
     fn close_peer(&self, peer_id: u64, peer_key: &str, reason: &str, closed: &Arc<AtomicBool>) {
-        if closed.swap(true, Ordering::SeqCst) {
-            return;
+        closed.store(true, Ordering::SeqCst);
+        let retired = self.peers.lock().ok().and_then(|mut p| p.remove(peer_id));
+        if let Some((device, last)) = retired {
+            self.log(format!(
+                "iroh_host_peer_closed peer={peer_key} reason={reason}"
+            ));
+            self.notify_retired(peer_id, device, last);
         }
-        let aliases = self.remove_peer_aliases_by_id(peer_id);
-        self.log(format!(
-            "iroh_host_peer_closed peer={peer_key} reason={reason}"
-        ));
-        for alias in aliases {
-            (self.on_state)(alias, "closed".to_string());
+    }
+
+    fn retire_peers(&self, device: Option<&str>) {
+        let records = self
+            .peers
+            .lock()
+            .map(|mut p| p.retire(device))
+            .unwrap_or_default();
+        for (id, device, last) in records {
+            self.notify_retired(id, device, last);
         }
     }
 
@@ -639,18 +683,10 @@ impl RemoteIrohHostTransport {
         let Ok(peers) = self.peers.lock() else {
             return false;
         };
-        if let Some(device_id) = device_id.filter(|value| !value.trim().is_empty()) {
-            return peers
-                .get(device_id)
-                .filter(|peer| !peer.closed.load(Ordering::SeqCst))
-                .map(|peer| select(peer).try_send(data).is_ok())
-                .unwrap_or(false);
-        }
         let mut sent = false;
         let unique = unique_senders(
             peers
-                .values()
-                .filter(|peer| !peer.closed.load(Ordering::SeqCst))
+                .matching(device_id.filter(|id| !id.trim().is_empty()))
                 .map(select),
         );
         for tx in unique {
@@ -679,6 +715,7 @@ pub(crate) fn unique_senders<'a>(
     unique
 }
 
+#[cfg(test)]
 fn remove_peer_aliases_by_id(
     peers: &mut HashMap<String, PeerSenders>,
     peer_id: u64,
@@ -706,6 +743,29 @@ impl RemoteTransport for RemoteIrohHostTransport {
         self.send_to_peers(data, device_id, |peer| &peer.terminal)
     }
 
+    fn peer_active(&self, id: u64, device: &str) -> bool {
+        self.peers
+            .lock()
+            .is_ok_and(|peers| peers.get(id, device).is_some())
+    }
+    fn send_peer(&self, id: u64, device: &str, data: Vec<u8>, terminal: bool) -> bool {
+        let Ok(peers) = self.peers.lock() else {
+            return false;
+        };
+        let Some(peer) = peers.get(id, device) else {
+            return false;
+        };
+        let channel = if terminal {
+            &peer.terminal
+        } else {
+            &peer.control
+        };
+        channel.try_send(data).is_ok()
+    }
+    fn retire_device(&self, device: &str) {
+        self.retire_peers(Some(device));
+    }
+
     fn iroh_candidate(&self) -> Option<(String, String)> {
         Some((self.node_id.clone(), self.relay_url.clone()))
     }
@@ -723,9 +783,7 @@ impl RemoteTransport for RemoteIrohHostTransport {
     }
 
     async fn shutdown(&self) {
-        if let Ok(mut peers) = self.peers.lock() {
-            peers.clear();
-        }
+        self.retire_peers(None);
         if let Some(router) = self.router.get() {
             let _ = router.shutdown().await;
         }
@@ -2005,6 +2063,45 @@ mod tests {
             terminal,
             closed: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    #[test]
+    fn replies_and_close_are_bound_to_authenticated_connections() {
+        let mut peers = AuthenticatedPeers::default();
+        let old = peer(11);
+        let new = peer(12);
+        let parallel = peer(13);
+        assert!(peers.matching(None).next().is_none());
+        assert!(matches!(
+            peers.bind("node", "phone", &old),
+            Some(Authenticated::New { replaced: None })
+        ));
+        assert!(matches!(
+            peers.bind("node", "phone", &old),
+            Some(Authenticated::Existing)
+        ));
+        assert!(peers.bind("node", "other", &old).is_none());
+        assert!(peers.get(11, "other").is_none());
+        peers.bind("second", "phone", &parallel).unwrap();
+        assert!(matches!(
+            peers.bind("node", "phone", &new),
+            Some(Authenticated::New { replaced: Some(11) })
+        ));
+        assert!(peers.bind("node", "phone", &old).is_none());
+        assert!(peers.bind("node", "phone", &peer(10)).is_none());
+        assert!(peers.get(11, "phone").is_none());
+        assert!(peers.remove(11).is_none());
+        assert!(peers.get(12, "phone").is_some());
+        assert_eq!(peers.matching(Some("phone")).count(), 2);
+        assert_eq!(peers.remove(12), Some(("phone".into(), false)));
+        assert!(peers.get(13, "phone").is_some());
+        peers.bind("third", "tablet", &peer(14)).unwrap();
+        assert_eq!(
+            peers.retire(Some("phone")),
+            vec![(13, "phone".into(), true)]
+        );
+        assert_eq!(peers.retire(None), vec![(14, "tablet".into(), true)]);
+        assert!(peers.bind("node", "phone", &peer(15)).is_none());
     }
 
     #[test]

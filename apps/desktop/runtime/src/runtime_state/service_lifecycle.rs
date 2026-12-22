@@ -1,5 +1,14 @@
 impl RuntimeService {
     pub fn reload_state(&self) -> RuntimeState {
+        if self.machine.is_some() {
+            let settings = self.reload_settings();
+            let power = PowerService::new().summary(&settings.sleep_mode);
+            let update = load_update(
+                &self.support_dir,
+                std::env::current_dir().unwrap_or_default(),
+            );
+            return self.project_machine_state(settings, update, power);
+        }
         RuntimeState::load_from_support_dir(self.support_dir.clone())
     }
 

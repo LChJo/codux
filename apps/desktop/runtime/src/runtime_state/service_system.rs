@@ -243,6 +243,9 @@ impl RuntimeService {
     }
 
     pub fn drain_remote_events(&self) -> Vec<RemoteHostEvent> {
+        if self.machine.is_some() {
+            return Vec::new();
+        }
         let mut events = self.remote_host.drain_events();
         events.extend(self.drain_hosted_workspace_updates());
         if let Ok(mut hosted) = self.hosted_runtime_events.lock() {
@@ -254,6 +257,9 @@ impl RuntimeService {
     /// Notify connected mobile clients that the terminal set changed (e.g. a
     /// terminal was closed on the desktop) so they reconcile their view.
     pub fn broadcast_remote_terminal_list(&self) {
+        if self.machine.is_some() {
+            return;
+        }
         self.remote_host.broadcast_terminal_list_change();
     }
 
@@ -261,12 +267,18 @@ impl RuntimeService {
     /// renamed / reordered / closed on the desktop) so they reconcile live
     /// instead of waiting for a reconnect or pull-to-refresh.
     pub fn broadcast_remote_project_list(&self) {
+        if self.machine.is_some() {
+            return;
+        }
         self.remote_host.broadcast_project_list_change();
     }
 
     /// Push refreshed git status to controllers after a desktop git mutation so
     /// their git view reconciles instead of showing stale status.
     pub fn broadcast_remote_git_status(&self, project_id: &str, project_path: &str) {
+        if self.machine.is_some() {
+            return;
+        }
         self.remote_host
             .broadcast_git_status_change(project_id, project_path);
     }
@@ -274,18 +286,27 @@ impl RuntimeService {
     /// Notify controllers that an AI session was removed/changed on the desktop
     /// so each refreshes its own session list (drops the deleted row live).
     pub fn broadcast_remote_ai_session_changed(&self) {
+        if self.machine.is_some() {
+            return;
+        }
         self.remote_host.broadcast_ai_session_changed();
     }
 
     /// Push freshly-indexed AI stats to remote devices that requested them while
     /// the project's index was still cold (see `flush_pending_ai_stats`).
     pub fn flush_remote_ai_stats(&self, state: &crate::ai_history_indexer::AIHistoryProjectState) {
+        if self.machine.is_some() {
+            return;
+        }
         self.remote_host.flush_pending_ai_stats(state);
     }
 
     /// Re-push `ai.stats` to watching remote devices after the live AI runtime
     /// state changed, so their views tick like the desktop's local view.
     pub fn push_remote_ai_stats_to_watchers(&self) {
+        if self.machine.is_some() {
+            return;
+        }
         self.remote_host.push_ai_stats_to_watchers();
     }
 
@@ -396,6 +417,7 @@ impl RuntimeService {
 
     pub fn revoke_remote_device(&self, device_id: &str) -> Result<RemoteSummary, String> {
         RemoteService::new(self.support_dir.clone()).revoke_device(device_id)?;
+        self.remote_host.retire_device(device_id.trim());
         Ok(self.remote_host.reload_snapshot_from_settings())
     }
 

@@ -74,7 +74,12 @@ impl Element for TerminalElement {
             cols,
             rows,
         );
-        let layout_record = self.session.record_layout(cols as u16, rows as u16);
+        let (pty_cols, pty_rows) = if self.session.view.is_some() {
+            TerminalPtyConfig::viewport_grid(cols as u16, rows as u16)
+        } else {
+            (cols as u16, rows as u16)
+        };
+        let layout_record = self.session.record_layout(pty_cols, pty_rows);
         let mut local_owner = self.session.local_viewport_owns();
         // Claim only on first layout or when ownership sits elsewhere
         // (e.g. mobile handoff). When we already own the viewport, plain
@@ -87,10 +92,19 @@ impl Element for TerminalElement {
             local_owner = self.session.local_viewport_owns();
         }
 
+        local_owner &= self.session.may_resize();
         let mut window_size = self.layout.lock().window_size();
         let (model_cols, model_rows) = self.model.read(cx).dimensions();
-        let next_cols = if local_owner { cols } else { model_cols };
-        let next_rows = if local_owner { rows } else { model_rows };
+        let next_cols = if local_owner {
+            pty_cols as usize
+        } else {
+            model_cols
+        };
+        let next_rows = if local_owner {
+            pty_rows as usize
+        } else {
+            model_rows
+        };
         // Keep the recorded window size consistent with the dims actually
         // requested from the engine: for a non-owner pane the layout dims
         // differ from the engine dims, and dimensions() must not drift.
@@ -111,16 +125,29 @@ impl Element for TerminalElement {
             }
         }
 
-        let snapshot = self
-            .model
-            .update(cx, |model, cx| model.sync(cx).with_visible_row_shift(rows));
-        self.layout
-            .lock()
-            .set_row_shift(snapshot.visible_row_shift);
+        let inactive = self.session.inactive_position();
+        let snapshot = self.model.update(cx, |model, cx| {
+            let snapshot = model.sync(cx);
+            if let Some((offset, _)) = inactive
+                && offset != snapshot.display_offset
+            {
+                let request = model
+                    .handle
+                    .screen
+                    .lock()
+                    .snapshot_at_offset_request(offset);
+                return TerminalContent::from_screen_snapshot(request.snapshot())
+                    .with_visible_row_shift(rows);
+            }
+            snapshot.with_visible_row_shift(rows)
+        });
+        self.layout.lock().set_row_shift(snapshot.visible_row_shift);
         self.scroll_handle
             .update(&snapshot, self.renderer.cell_height.max(px(1.0)));
         trace_terminal_paint_snapshot(&snapshot, self.cursor_visible);
-        let selection = self.model.read(cx).selection_range();
+        let selection = inactive
+            .map(|(_, s)| s)
+            .unwrap_or_else(|| self.model.read(cx).selection_range());
         let paint_state = self.renderer.prepare_paint(
             TerminalPaintRequest {
                 bounds,

@@ -8,6 +8,13 @@ impl CoduxApp {
         cx: &mut Context<Self>,
     ) {
         let keystroke = &event.keystroke;
+        if keystroke.key.eq_ignore_ascii_case("escape") && self.cancel_machine_switch(cx) {
+            cx.stop_propagation();
+            return;
+        }
+        if self.workspace_view == WorkspaceView::Desktop || self.machine.disconnected {
+            return;
+        }
         if self.workspace_view == WorkspaceView::Triggers
             && keystroke.key.eq_ignore_ascii_case("escape")
             && self.close_trigger_overlay(cx)

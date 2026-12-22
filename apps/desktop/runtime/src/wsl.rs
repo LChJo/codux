@@ -14,6 +14,7 @@ fn command() -> std::process::Command {
     command
 }
 
+pub(crate) use client::WslSession;
 pub use client::{
     WslAgentWorktreeChanged, WslAgentWorktreeCreated, WslRuntimeClient, WslRuntimeEvent,
     WslRuntimeEventSink,

@@ -235,6 +235,18 @@ impl CoduxApp {
                     )
                     .child(
                         div()
+                            .px_4()
+                            .pb_2()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(settings_text(
+                                language,
+                                "remote.machine.localSettings",
+                                "Local settings",
+                            )),
+                    )
+                    .child(
+                        div()
                             .flex()
                             .flex_col()
                             .flex_1()

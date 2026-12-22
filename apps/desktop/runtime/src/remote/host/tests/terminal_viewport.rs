@@ -70,8 +70,13 @@ fn t41_host_baseline_and_viewport_handoff() {
 
         let initial = terminals.viewport_state(&id).unwrap();
         let envelope = |kind: &str, payload: Value| RemoteEnvelope {
-            kind: kind.into(), device_id: Some("phone-a".into()), session_id: Some(id.clone()),
-            request_id: None, seq: None, payload,
+            route: None,
+            kind: kind.into(),
+            device_id: Some("phone-a".into()),
+            session_id: Some(id.clone()),
+            request_id: None,
+            seq: None,
+            payload,
         };
         runtime.handle_terminal_viewport_claim(&envelope("terminal.viewport.claim", json!({})));
         let claimed = terminals.viewport_state(&id).unwrap();
@@ -269,6 +274,7 @@ fn session_terminal_baseline_auto_claims_and_targets_only_subscribed_split() {
     }
     transport.take_messages();
     runtime.handle_resource_subscribe(&RemoteEnvelope {
+        route: None,
         kind: REMOTE_RESOURCE_SUBSCRIBE.to_string(),
         device_id: Some("phone-a".to_string()),
         session_id: Some(session_a.clone()),
@@ -444,6 +450,7 @@ fn terminal_viewport_auto_claim_respects_explicit_desktop_owner() {
         .expect("create terminal");
 
     runtime.handle_terminal_viewport_claim(&RemoteEnvelope {
+        route: None,
         kind: "terminal.viewport.claim".to_string(),
         device_id: Some("device-1".to_string()),
         session_id: Some(session_id.clone()),
@@ -452,6 +459,7 @@ fn terminal_viewport_auto_claim_respects_explicit_desktop_owner() {
         payload: json!({ "intent": "auto" }),
     });
     runtime.handle_terminal_viewport_resize(&RemoteEnvelope {
+        route: None,
         kind: "terminal.viewport.resize".to_string(),
         device_id: Some("device-1".to_string()),
         session_id: Some(session_id.clone()),
@@ -482,6 +490,7 @@ fn terminal_viewport_auto_claim_respects_explicit_desktop_owner() {
     assert_eq!(accepted.rows, 32);
 
     runtime.handle_terminal_viewport_resize(&RemoteEnvelope {
+        route: None,
         kind: "terminal.viewport.resize".to_string(),
         device_id: Some("device-1".to_string()),
         session_id: Some(session_id.clone()),
@@ -500,6 +509,7 @@ fn terminal_viewport_auto_claim_respects_explicit_desktop_owner() {
     assert_eq!(state.rows, 32);
 
     runtime.handle_terminal_viewport_claim(&RemoteEnvelope {
+        route: None,
         kind: "terminal.viewport.claim".to_string(),
         device_id: Some("device-1".to_string()),
         session_id: Some(session_id.clone()),
@@ -516,6 +526,7 @@ fn terminal_viewport_auto_claim_respects_explicit_desktop_owner() {
     );
 
     runtime.handle_terminal_viewport_claim(&RemoteEnvelope {
+        route: None,
         kind: "terminal.viewport.claim".to_string(),
         device_id: Some("device-1".to_string()),
         session_id: Some(session_id.clone()),
@@ -524,6 +535,7 @@ fn terminal_viewport_auto_claim_respects_explicit_desktop_owner() {
         payload: json!({ "intent": "force" }),
     });
     runtime.handle_terminal_viewport_resize(&RemoteEnvelope {
+        route: None,
         kind: "terminal.viewport.resize".to_string(),
         device_id: Some("device-1".to_string()),
         session_id: Some(session_id.clone()),
@@ -586,6 +598,7 @@ fn terminal_viewport_resize_pushes_state_without_screen_keyframe() {
 
     transport.take_messages();
     runtime.handle_terminal_viewport_claim(&RemoteEnvelope {
+        route: None,
         kind: "terminal.viewport.claim".to_string(),
         device_id: Some("device-1".to_string()),
         session_id: Some(session_id.clone()),
@@ -595,6 +608,7 @@ fn terminal_viewport_resize_pushes_state_without_screen_keyframe() {
     });
     transport.take_messages();
     runtime.handle_terminal_viewport_resize(&RemoteEnvelope {
+        route: None,
         kind: "terminal.viewport.resize".to_string(),
         device_id: Some("device-1".to_string()),
         session_id: Some(session_id.clone()),
@@ -682,6 +696,7 @@ fn terminal_input_reclaims_viewport_after_lease_expired_to_host() {
 
     // Nobody is driving: the first remote input re-claims and is accepted.
     runtime.handle_terminal_input(&RemoteEnvelope {
+        route: None,
         kind: "terminal.input".to_string(),
         device_id: Some("device-1".to_string()),
         session_id: Some(session_id.clone()),
@@ -696,6 +711,7 @@ fn terminal_input_reclaims_viewport_after_lease_expired_to_host() {
 
     // A different device is still rejected while the lease is live.
     runtime.handle_terminal_input(&RemoteEnvelope {
+        route: None,
         kind: "terminal.input".to_string(),
         device_id: Some("device-2".to_string()),
         session_id: Some(session_id.clone()),
@@ -736,6 +752,7 @@ fn terminal_resize_without_owner_claims_remote_viewport_for_compatibility() {
         .expect("create terminal");
 
     runtime.handle_terminal_resize(&RemoteEnvelope {
+        route: None,
         kind: "terminal.resize".to_string(),
         device_id: Some("device-1".to_string()),
         session_id: Some(session_id.clone()),
@@ -786,6 +803,7 @@ fn terminal_resize_without_dimensions_is_rejected() {
         .expect("create terminal");
 
     runtime.handle_terminal_resize(&RemoteEnvelope {
+        route: None,
         kind: "terminal.resize".to_string(),
         device_id: Some("device-1".to_string()),
         session_id: Some(session_id.clone()),

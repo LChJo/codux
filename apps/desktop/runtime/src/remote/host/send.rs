@@ -37,8 +37,7 @@ impl RemoteHostRuntime {
         let version =
             self.resource_subscriptions
                 .current_version(REMOTE_RESOURCE_TERMINALS, None, None);
-        let payload =
-            with_resource_version(json!({ "terminals": self.remote_terminals() }), version);
+        let payload = with_resource_version(self.terminal_list_payload(), version);
         self.send(REMOTE_TERMINAL_LIST, device_id, None, payload);
     }
 
@@ -46,8 +45,7 @@ impl RemoteHostRuntime {
         let version =
             self.resource_subscriptions
                 .current_version(REMOTE_RESOURCE_TERMINALS, None, None);
-        let payload =
-            with_resource_version(json!({ "terminals": self.remote_terminals() }), version);
+        let payload = with_resource_version(self.terminal_list_payload(), version);
         self.reply(envelope, REMOTE_TERMINAL_LIST, payload);
     }
 
@@ -88,8 +86,7 @@ impl RemoteHostRuntime {
             }
             return;
         }
-        let payload =
-            with_resource_version(json!({ "terminals": self.remote_terminals() }), version);
+        let payload = with_resource_version(self.terminal_list_payload(), version);
         for device_id in device_ids {
             self.send(
                 REMOTE_TERMINAL_LIST,
@@ -125,6 +122,14 @@ impl RemoteHostRuntime {
     /// device is subscribed. Mirrors the `worktree.list` request reply.
     pub fn broadcast_worktree_list_change(&self, project_id: &str, project_path: &str) {
         if project_id.trim().is_empty() {
+            return;
+        }
+        let owner = ProjectStore::new(self.support_dir.clone())
+            .projects_snapshot()
+            .into_iter()
+            .find(|p| p.id == project_id);
+        if owner.is_some_and(|p| !p.runtime_target.is_local()) {
+            self.broadcast_project_list(None);
             return;
         }
         let summary = WorktreeService::new(self.support_dir.clone())
@@ -307,7 +312,8 @@ impl RemoteHostRuntime {
     }
 
     pub(super) fn reply(&self, envelope: &RemoteEnvelope, kind: &str, payload: Value) {
-        self.send_transport_with_request_id(
+        self.send_on_route(
+            envelope.route,
             kind,
             envelope.device_id.as_deref(),
             envelope.session_id.as_deref(),
@@ -323,7 +329,8 @@ impl RemoteHostRuntime {
         kind: &str,
         payload: Value,
     ) {
-        self.send_transport_with_request_id(
+        self.send_on_route(
+            envelope.route,
             kind,
             envelope.device_id.as_deref(),
             session_id,
@@ -402,6 +409,15 @@ impl RemoteHostRuntime {
 
     pub(super) fn update_snapshot(&self, summary: RemoteSummary) {
         if let Ok(mut current) = self.snapshot.lock() {
+            let mut summary = summary;
+            for d in &mut summary.device_list {
+                d.active_desktops = current
+                    .device_list
+                    .iter()
+                    .find(|old| old.id == d.id)
+                    .map(|old| old.active_desktops)
+                    .unwrap_or_default();
+            }
             *current = summary;
             self.push_event(RemoteHostEvent::Summary(Box::new(current.clone())));
         }

@@ -339,6 +339,38 @@ impl RemoteControllerManager {
         }
     }
 
+    #[cfg(feature = "smoke-loopback")]
+    pub(crate) fn connect_fixture(
+        &self,
+        target: &super::RemoteControllerTarget,
+    ) -> Result<(), String> {
+        let id = target.device_id.clone();
+        let epoch = self.shared.next_connection_epoch(&id);
+        let controller = crate::async_runtime::block_on(RemoteController::connect_smoke_loopback(
+            target,
+            self.shared.state_handler(&id, epoch),
+        ))?;
+        self.shared.store.upsert(SavedRemoteHost {
+            device_id: id.clone(),
+            host_id: target.host_id.clone(),
+            host_name: "Loopback".into(),
+            platform: std::env::consts::OS.into(),
+            device_token: target.device_token.clone(),
+            transports: Vec::new(),
+        })?;
+        if let Some(old) = self
+            .shared
+            .connections
+            .lock()
+            .unwrap()
+            .insert(id.clone(), Arc::new(controller))
+        {
+            ManagerShared::shutdown_controller(old);
+        }
+        self.shared.set_link(&id, ControllerLinkState::Connected);
+        Ok(())
+    }
+
     pub fn saved_hosts(&self) -> Vec<SavedRemoteHost> {
         self.shared.store.list()
     }
@@ -483,6 +515,14 @@ impl RemoteControllerManager {
             .lock()
             .map(|mut devices| devices.drain().collect())
             .unwrap_or_default()
+    }
+
+    pub(crate) fn is_current(&self, controller: &Arc<RemoteController>) -> bool {
+        self.shared.connections.lock().is_ok_and(|connections| {
+            connections
+                .get(controller.device_id())
+                .is_some_and(|live| Arc::ptr_eq(live, controller))
+        })
     }
 
     pub fn controller_for(&self, device_id: &str) -> Result<Arc<RemoteController>, String> {

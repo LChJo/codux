@@ -139,6 +139,8 @@ fn hosted_new_pane_preserves_live_marker_when_next_frame_erases_at_host_cursor()
     let (output_tx, rx) = flume::unbounded();
     let (_, layout_rx) = mpsc::channel();
     let pending = PendingTerminalAttach {
+        existing_only: false,
+        joined: false,
         session: binding,
         output_tx,
         session_event_tx: flume::unbounded().0,
@@ -291,6 +293,28 @@ fn hosted_restore_recreates_missing_session_after_registering_forwarders() {
             "open:terminal-1"
         ]
     );
+}
+
+#[test]
+fn paired_reconnect_does_not_restart_a_dormant_shell() {
+    let controller = HostedTestController::default();
+    let config = TerminalPtyConfig {
+        terminal_id: Some("terminal-1".into()),
+        runtime_target: ProjectRuntimeTarget::Remote {
+            device_id: "b".into(),
+        },
+        ..Default::default()
+    };
+    let result = restore_hosted_session(
+        &controller,
+        "terminal-1",
+        &config,
+        &flume::unbounded().0,
+        &flume::unbounded().0,
+        &flume::unbounded().0,
+    );
+    assert!(result.is_err());
+    assert_eq!(*controller.actions.lock().unwrap(), ["list"]);
 }
 
 #[test]

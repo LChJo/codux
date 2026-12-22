@@ -126,7 +126,7 @@ impl CoduxApp {
         self.next_terminal_index = next_terminal_index;
         self.restore_collapsed_panes_for_layout(true, cx);
         let pending_terminals =
-            self.mount_visible_terminal_views_for_restore(&restore_plan, &base_pty_config, cx);
+            self.mount_visible_terminal_views_for_restore(None, &base_pty_config, cx);
         let pending_count = pending_terminals.len();
         self.terminal_layout_loading = pending_count > 0;
         self.status_message = if pending_count == 0 {
@@ -165,11 +165,78 @@ impl CoduxApp {
             pending_terminals,
             cx,
         );
+        self.attach_running_hosted_terminals(cx);
+    }
+
+    /// A single-project remote link can finish dialing after the skeleton was
+    /// restored. Query that controller, never the local PTY table. A dormant
+    /// tab stays dormant and the next explicit launch still uses open_terminal.
+    pub fn attach_running_hosted_terminals(&mut self, cx: &mut Context<Self>) {
+        if self.runtime_service.machine_identity().is_some()
+            || !self
+                .terminals
+                .iter()
+                .flat_map(|tab| &tab.panes)
+                .any(|s| s.pane.is_none())
+        {
+            return;
+        }
+        let Some(launch) = self.current_terminal_launch_context() else {
+            return;
+        };
+        let config = launch.to_config();
+        if config.runtime_target.remote_device_id().is_none() {
+            return;
+        }
+        let generation = self.project_switch_generation;
+        let scope = current_worktree_scope_key(&self.state);
+        let service = self.runtime_service.clone();
+        let target = config.runtime_target.clone();
+        cx.spawn(async move |this: gpui::WeakEntity<Self>, cx| {
+            let result = codux_runtime::async_runtime::spawn_blocking(move || {
+                let controller = service
+                    .terminal_controller_for_target_blocking(&target)
+                    .ok()??;
+                let snapshot = controller.list_terminals().ok()?;
+                let live = snapshot["terminals"]
+                    .as_array()?
+                    .iter()
+                    .filter(|row| row["isRunning"].as_bool().unwrap_or(true))
+                    .filter_map(|row| row["id"].as_str().or_else(|| row["sessionId"].as_str()))
+                    .map(str::to_owned)
+                    .collect::<HashSet<_>>();
+                Some((controller, live))
+            })
+            .await;
+            let Ok(Some((controller, live))) = result else {
+                return;
+            };
+            let _ = this.update(cx, |app, cx| {
+                if generation != app.project_switch_generation
+                    || scope != current_worktree_scope_key(&app.state)
+                    || !app
+                        .runtime_service
+                        .terminal_controller_for_target(&config.runtime_target)
+                        .ok()
+                        .flatten()
+                        .is_some_and(|current| Arc::ptr_eq(&current, &controller))
+                {
+                    return;
+                }
+                let pending =
+                    app.mount_visible_terminal_views_for_restore(Some(&live), &config, cx);
+                if !pending.is_empty() {
+                    app.spawn_attach_pending_terminals(None, pending, cx);
+                    app.invalidate_terminal_workspace(cx);
+                }
+            });
+        })
+        .detach();
     }
 
     fn mount_visible_terminal_views_for_restore(
         &mut self,
-        restore_plan: &TerminalRestorePlan,
+        live: Option<&HashSet<String>>,
         base_pty_config: &TerminalPtyConfig,
         cx: &mut Context<Self>,
     ) -> Vec<(TerminalPtyConfig, crate::terminal::PendingTerminalAttach)> {
@@ -177,11 +244,7 @@ impl CoduxApp {
         let terminal_pane_registry = self.terminal_pane_registry.clone();
         let mut pending = Vec::new();
         let mut registrations = Vec::new();
-        for (tab_index, tab) in self.terminals.iter_mut().enumerate() {
-            let Some(tab_plan) = restore_plan.tabs.get(tab_index) else {
-                continue;
-            };
-            let _ = tab_plan;
+        for tab in &mut self.terminals {
             for slot in tab.panes.iter_mut() {
                 if slot.pane.is_some() {
                     continue;
@@ -202,14 +265,24 @@ impl CoduxApp {
                     slot.pane = Some(pane);
                     continue;
                 }
-                if !super::super::terminal_state::terminal_session_is_live(
-                    &self.terminal_manager,
-                    slot.terminal_id.as_deref(),
-                ) {
+                let running = live
+                    .map(|ids| slot.terminal_id.as_ref().is_some_and(|id| ids.contains(id)))
+                    .or_else(|| {
+                        self.runtime_service
+                            .machine_terminal_running(slot.terminal_id.as_deref())
+                    });
+                if !running.unwrap_or_else(|| {
+                    !pty_config.runtime_target.is_hosted()
+                        && super::super::terminal_state::terminal_session_is_live(
+                            &self.terminal_manager,
+                            slot.terminal_id.as_deref(),
+                        )
+                }) {
                     continue;
                 }
-                let (pane, attach) = TerminalPane::pending_with_restored_output(
+                let (pane, attach) = TerminalPane::pending_for_workspace(
                     cx,
+                    &self.runtime_service,
                     pty_config.clone(),
                     terminal_config.clone(),
                     Some(TerminalOutputSnapshot {
@@ -221,7 +294,14 @@ impl CoduxApp {
                     registrations.push((terminal_id, pane.clone()));
                 }
                 slot.pane = Some(pane);
-                pending.push((pty_config, attach));
+                pending.push((
+                    pty_config,
+                    if running == Some(true) {
+                        attach.existing_only()
+                    } else {
+                        attach
+                    },
+                ));
             }
         }
         for (terminal_id, pane) in registrations {

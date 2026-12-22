@@ -1,9 +1,15 @@
 impl RuntimeService {
     pub fn reload_ssh(&self, runtime_assets: PathBuf) -> SSHSummary {
+        if let Some(m) = &self.machine {
+            return m.profiles.read().ssh_summary();
+        }
         load_ssh(&self.support_dir, runtime_assets)
     }
 
     pub fn ssh_profiles(&self) -> SSHProfilesSnapshot {
+        if let Some(m) = &self.machine {
+            return m.profiles.read().ssh_drafts();
+        }
         SSHStore::from_support_dir(self.support_dir.clone()).snapshot()
     }
 
@@ -11,10 +17,18 @@ impl RuntimeService {
         &self,
         request: SSHProfileUpsertRequest,
     ) -> Result<SSHProfilesSnapshot, String> {
+        if let Some(m) = &self.machine {
+            m.profiles_call(machine::ProfileAction::SshSave { draft: request })?;
+            return Ok(self.ssh_profiles());
+        }
         SSHStore::from_support_dir(self.support_dir.clone()).upsert(request)
     }
 
     pub fn delete_ssh_profile(&self, profile_id: String) -> Result<SSHProfilesSnapshot, String> {
+        if let Some(m) = &self.machine {
+            m.profiles_call(machine::ProfileAction::SshRemove { id: profile_id })?;
+            return Ok(self.ssh_profiles());
+        }
         SSHStore::from_support_dir(self.support_dir.clone()).delete(profile_id)
     }
 
@@ -23,22 +37,45 @@ impl RuntimeService {
         request: SSHProfileUpsertRequest,
         runtime_assets: PathBuf,
     ) -> Result<SSHProfileTestResult, String> {
+        if let Some(m) = &self.machine {
+            let ok = m.test_profile(machine::ProfileAction::SshTest { draft: request })?;
+            return Ok(SSHProfileTestResult {
+                ok,
+                message: if ok { "OK" } else { "Failed" }.into(),
+            });
+        }
         SSHStore::from_support_dir(self.support_dir.clone()).test_profile(request, &runtime_assets)
     }
 
     pub fn ssh_launch_command(&self, profile_id: String) -> Result<SSHLaunchCommand, String> {
+        if let Some(m) = &self.machine {
+            m.controller()?;
+            return m
+                .profiles
+                .read()
+                .launch(&profile_id, &m.identity.host.platform);
+        }
         SSHStore::from_support_dir(self.support_dir.clone()).launch_command(profile_id)
     }
 
     pub fn ssh_launch_context(&self, codux_ssh_command: Option<String>) -> Option<String> {
+        if self.machine.is_some() {
+            return None;
+        }
         render_ssh_launch_context_from_support_dir(self.support_dir.clone(), codux_ssh_command)
     }
 
     pub fn reload_db(&self, runtime_assets: PathBuf, project_id: Option<&str>) -> DBSummary {
+        if let Some(m) = &self.machine {
+            return m.profiles.read().db_summary(project_id);
+        }
         load_db(&self.support_dir, runtime_assets, project_id)
     }
 
     pub fn db_profiles(&self, project_id: Option<&str>) -> DBProfilesSnapshot {
+        if let Some(m) = &self.machine {
+            return m.profiles.read().db_drafts(project_id);
+        }
         DBStore::from_support_dir(self.support_dir.clone()).snapshot(project_id)
     }
 
@@ -46,6 +83,11 @@ impl RuntimeService {
         &self,
         request: DBProfileUpsertRequest,
     ) -> Result<DBProfilesSnapshot, String> {
+        if let Some(m) = &self.machine {
+            let project = request.project_id.clone();
+            m.profiles_call(machine::ProfileAction::DbSave { draft: request })?;
+            return Ok(self.db_profiles(Some(&project)));
+        }
         DBStore::from_support_dir(self.support_dir.clone()).upsert(request)
     }
 
@@ -54,6 +96,13 @@ impl RuntimeService {
         project_id: &str,
         profile_id: String,
     ) -> Result<DBProfilesSnapshot, String> {
+        if let Some(m) = &self.machine {
+            m.profiles_call(machine::ProfileAction::DbRemove {
+                project_id: project_id.to_owned(),
+                id: profile_id,
+            })?;
+            return Ok(self.db_profiles(Some(project_id)));
+        }
         DBStore::from_support_dir(self.support_dir.clone()).delete(project_id, profile_id)
     }
 
@@ -62,14 +111,35 @@ impl RuntimeService {
         request: DBProfileUpsertRequest,
         runtime_assets: PathBuf,
     ) -> Result<DBQueryResult, String> {
+        if let Some(m) = &self.machine {
+            let ok = m.test_profile(machine::ProfileAction::DbTest { draft: request })?;
+            return Ok(DBQueryResult {
+                ok,
+                message: if ok { "OK" } else { "Failed" }.into(),
+            });
+        }
         DBStore::from_support_dir(self.support_dir.clone()).test_profile(request, &runtime_assets)
     }
 
     pub fn reload_terminal_layout(&self, project_id: Option<&str>) -> TerminalLayoutSummary {
+        if let Some(m) = &self.machine {
+            return project_id
+                .and_then(|id| m.index.read().layouts.get(id).cloned())
+                .unwrap_or_default();
+        }
         load_terminal_layout(&self.support_dir, project_id)
     }
 
     pub fn terminal_layout_runtime_revision(&self, layout_key: &str) -> u64 {
+        if let Some(m) = &self.machine {
+            return m
+                .index
+                .read()
+                .revisions
+                .get(layout_key)
+                .copied()
+                .unwrap_or_default();
+        }
         TerminalLayoutService::new(self.support_dir.clone()).runtime_revision(layout_key)
     }
 
@@ -80,14 +150,29 @@ impl RuntimeService {
     where
         I: IntoIterator<Item = &'a str>,
     {
+        if let Some(m) = &self.machine {
+            let index = m.index.read();
+            return project_ids
+                .into_iter()
+                .filter_map(|id| Some((id.to_string(), index.layouts.get(id)?.clone())))
+                .collect();
+        }
         TerminalLayoutService::new(self.support_dir.clone()).load_many(project_ids)
     }
 
     pub fn delete_terminal_layout(&self, project_id: &str) -> Result<bool, String> {
+        if let Some(m) = &self.machine {
+            return Ok(m.index.write().layouts.remove(project_id).is_some());
+        }
         TerminalLayoutService::new(self.support_dir.clone()).delete(project_id)
     }
 
     pub fn reload_file_editor_layout(&self, owner_id: Option<&str>) -> FileEditorLayoutSummary {
+        if let Some(m) = &self.machine {
+            return owner_id
+                .and_then(|id| m.index.read().file_layouts.get(id).cloned())
+                .unwrap_or_default();
+        }
         FileEditorLayoutService::new(self.support_dir.clone()).load(owner_id)
     }
 
@@ -138,6 +223,11 @@ impl RuntimeService {
         project_id: Option<&str>,
         project_path: Option<&str>,
     ) -> WorktreeSummary {
+        if let Some(m) = &self.machine {
+            return project_id
+                .and_then(|id| m.index.read().worktrees.get(id).cloned())
+                .unwrap_or_default();
+        }
         let hosted_paths = project_path
             .and_then(|path| {
                 ProjectStore::new(self.support_dir.clone())
@@ -266,8 +356,11 @@ impl RuntimeService {
         project_id: &str,
         project_path: &str,
     ) -> Result<WorktreeSummary, String> {
-        let summary =
-            WorktreeService::new(self.support_dir.clone()).sync_from_git(project_id, project_path)?;
+        if self.machine.is_some() {
+            return Ok(self.reload_worktrees(Some(project_id), Some(project_path)));
+        }
+        let summary = WorktreeService::new(self.support_dir.clone())
+            .sync_from_git(project_id, project_path)?;
         self.sync_pet_project_memberships();
         Ok(summary)
     }
@@ -323,6 +416,18 @@ impl RuntimeService {
         top_ratios: Vec<f64>,
         bottom_ratio: f64,
     ) -> Result<TerminalLayoutSummary, String> {
+        if self.machine.is_some() {
+            return self.save_terminal_layout_with_grid(
+                project_id,
+                TerminalLayoutSummary {
+                    tabs,
+                    top_panes,
+                    top_ratios,
+                    bottom_ratio,
+                    ..Default::default()
+                },
+            );
+        }
         TerminalLayoutService::new(self.support_dir.clone()).save_from_gpui(
             project_id,
             tabs,
@@ -337,9 +442,15 @@ impl RuntimeService {
         project_id: &str,
         layout: TerminalLayoutSummary,
     ) -> Result<TerminalLayoutSummary, String> {
-        TerminalLayoutService::new(self.support_dir.clone()).save_from_gpui_with_grid(
-            project_id, layout,
-        )
+        if let Some(m) = &self.machine {
+            m.index
+                .write()
+                .layouts
+                .insert(project_id.into(), layout.clone());
+            return Ok(layout);
+        }
+        TerminalLayoutService::new(self.support_dir.clone())
+            .save_from_gpui_with_grid(project_id, layout)
     }
 
     pub fn save_desktop_terminal_layout_snapshot(
@@ -348,8 +459,19 @@ impl RuntimeService {
         layout: TerminalLayoutSummary,
         runtime_revision: u64,
     ) -> Result<bool, String> {
-        TerminalLayoutService::new(self.support_dir.clone())
-            .save_desktop_snapshot(layout_key, layout, runtime_revision)
+        if let Some(m) = &self.machine {
+            let mut index = m.index.write();
+            if index.revisions.get(layout_key).copied().unwrap_or_default() != runtime_revision {
+                return Ok(false);
+            }
+            index.layouts.insert(layout_key.into(), layout);
+            return Ok(true);
+        }
+        TerminalLayoutService::new(self.support_dir.clone()).save_desktop_snapshot(
+            layout_key,
+            layout,
+            runtime_revision,
+        )
     }
 
     pub fn save_file_editor_layout(
@@ -358,6 +480,18 @@ impl RuntimeService {
         tabs: Vec<FileEditorTabSummary>,
         active_path: Option<String>,
     ) -> Result<FileEditorLayoutSummary, String> {
+        if let Some(m) = &self.machine {
+            let layout = FileEditorLayoutSummary {
+                tabs,
+                active_path,
+                error: None,
+            };
+            m.index
+                .write()
+                .file_layouts
+                .insert(owner_id.into(), layout.clone());
+            return Ok(layout);
+        }
         FileEditorLayoutService::new(self.support_dir.clone()).save_from_gpui(
             owner_id,
             tabs,
@@ -378,6 +512,19 @@ impl RuntimeService {
             value.get("defaultBaseBranch").and_then(Value::as_str),
             prefer_payload_selection,
         )?;
+        if self.machine.is_none() {
+            if let Some(project) = ProjectStore::new(self.support_dir.clone())
+                .projects_snapshot()
+                .into_iter()
+                .find(|p| {
+                    p.id == project_id
+                        && matches!(p.runtime_target, ProjectRuntimeTarget::Wsl { .. })
+                })
+            {
+                self.remote_host
+                    .broadcast_worktree_list_change(project_id, &project.path);
+            }
+        }
         Ok(snapshot)
     }
 
@@ -396,6 +543,19 @@ impl RuntimeService {
             value.get("defaultBaseBranch").and_then(Value::as_str),
             true,
         )?;
+        if self.machine.is_none() {
+            if let Some(project) = ProjectStore::new(self.support_dir.clone())
+                .projects_snapshot()
+                .into_iter()
+                .find(|p| {
+                    p.id == project_id
+                        && matches!(p.runtime_target, ProjectRuntimeTarget::Wsl { .. })
+                })
+            {
+                self.remote_host
+                    .broadcast_worktree_list_change(project_id, &project.path);
+            }
+        }
         Ok(snapshot)
     }
 }

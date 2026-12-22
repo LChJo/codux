@@ -92,23 +92,18 @@ pub(in crate::app) struct TerminalRestorePlan {
     pub(in crate::app) active_terminal_id: Option<String>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub(in crate::app) enum WorkspaceView {
     Terminal,
     Files,
     Review,
     Blackboard,
-    Stats,
     Triggers,
+    Stats,
+    Desktop,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(in crate::app) enum StatsTimeRange {
-    Today,
-    SevenDays,
-    ThirtyDays,
-    All,
-}
+pub(in crate::app) use codux_runtime::remote::StatsRange as StatsTimeRange;
 
 /// Secondary panel shown alongside the terminal workspace when a file is opened
 /// in split mode. The body composes the existing full-body workspace views as

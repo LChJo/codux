@@ -30,6 +30,7 @@ pub(crate) struct TerminalBaselineIntegrity {
     /// Conservative primary-grid origin proof, not raw history completeness.
     /// False includes unproved origin and failed worker requests.
     pub(crate) primary_origin_complete: bool,
+    pub(crate) retained_generation: Option<u64>,
     /// None on the raw fallback path; no compact export was sampled.
     pub(crate) compact_export: Option<CompactExportTruncation>,
 }
@@ -53,14 +54,21 @@ impl PendingTerminalBaseline {
         screen: &parking_lot::Mutex<HeadlessTerminalScreen>,
         max_chars: usize,
         viewport_max_lines: Option<usize>,
+        paired: bool,
     ) -> Self {
         let _commit = output_commit.lock();
         let raw = history.lock().snapshot_tail(max_chars);
-        let request = screen.lock().baseline_snapshot_request(
-            max_chars,
-            REMOTE_SCREEN_SCROLLBACK_CAP,
-            viewport_max_lines,
-        );
+        let request = if paired {
+            screen
+                .lock()
+                .paired_baseline_request(max_chars, REMOTE_SCREEN_SCROLLBACK_CAP)
+        } else {
+            screen.lock().baseline_snapshot_request(
+                max_chars,
+                REMOTE_SCREEN_SCROLLBACK_CAP,
+                viewport_max_lines,
+            )
+        };
         Self { raw, request }
     }
 
@@ -114,7 +122,13 @@ impl TerminalBaselineSnapshot {
             primary_origin_complete: self.integrity.primary_origin_complete,
             line_limit_truncated: export.map(|e| e.line_limit_truncated),
             char_limit_truncated: export.map(|e| e.char_limit_truncated),
-            history_scope: codux_protocol::TerminalHistoryScope::Full,
+            history_scope: match self.integrity.retained_generation {
+                Some(generation) => codux_protocol::TerminalHistoryScope::Retained {
+                    generation,
+                    alternate: self.screen.input_mode.alternate_screen,
+                },
+                None => codux_protocol::TerminalHistoryScope::Full,
+            },
         }
     }
 
@@ -125,6 +139,7 @@ impl TerminalBaselineSnapshot {
         let (raw_data, raw_offset, raw_buffer_length, buffer_end) = raw;
         let integrity = TerminalBaselineIntegrity {
             primary_origin_complete: sample.primary_origin_complete,
+            retained_generation: sample.retained_generation,
             compact_export: sample
                 .history
                 .as_ref()
@@ -225,8 +240,8 @@ impl TerminalPtySession {
         // The wrapper environment and runtime registry must identify the same
         // process instance, including launches without a preassigned UUID.
         config.session_instance_id = session_instance_id.clone();
-        let cols = config.cols.unwrap_or(100).max(20);
-        let rows = config.rows.unwrap_or(32).max(8);
+        let (cols, rows) =
+            TerminalPtyConfig::viewport_grid(config.cols.unwrap_or(100), config.rows.unwrap_or(32));
         let shell = config
             .shell
             .as_deref()
@@ -586,12 +601,22 @@ impl TerminalPtySession {
         max_chars: usize,
         viewport_max_lines: Option<usize>,
     ) -> TerminalBaselineSnapshot {
+        self.baseline_for_viewer(max_chars, viewport_max_lines, false)
+    }
+
+    pub(super) fn baseline_for_viewer(
+        &self,
+        max_chars: usize,
+        viewport_max_lines: Option<usize>,
+        paired: bool,
+    ) -> TerminalBaselineSnapshot {
         let mut baseline = PendingTerminalBaseline::queue(
             &self.output_commit,
             &self.history,
             &self.screen,
             max_chars,
             viewport_max_lines,
+            paired,
         )
         .finish();
         baseline.session_instance_id = Some(self.history_instance_id.clone());
@@ -947,8 +972,7 @@ impl TerminalPtySessionHandle {
         rows: u16,
     ) -> Result<Option<TerminalViewportState>> {
         let owner = terminal_viewport_owner(owner);
-        let cols = cols.max(20);
-        let rows = rows.max(8);
+        let (cols, rows) = TerminalPtyConfig::viewport_grid(cols, rows);
         // The current owner drives the FULL grid. Ownership is a HANDOFF token:
         // whoever is actively using the session (the desktop, or a remote device
         // it was handed off to) holds it, and the PTY reflows to THAT device's

@@ -75,7 +75,6 @@ impl CoduxApp {
         let terminal_pane_registry = HashMap::new();
         // Restore pane identities without launching shells. Only sessions that
         // already exist can be mounted; dormant panes start on user action.
-        let mut boot_pending_terminals = Vec::new();
         let (terminals, active_terminal_id, next_terminal_index) = spawn_terminal_tabs(
             SpawnTerminalTabsInput {
                 plan: &restore_plan,
@@ -84,7 +83,6 @@ impl CoduxApp {
                 base_pty_config: &base_pty_config,
                 terminal_config,
                 terminal_pane_registry: &terminal_pane_registry,
-                pending_out: Some(&mut boot_pending_terminals),
             },
             cx,
         )?;
@@ -153,6 +151,7 @@ impl CoduxApp {
             pet_sprite_path_cache(&runtime.source_root, &state.support_dir, &pet_catalog);
         let ai_history_active_index_count = runtime_service.active_ai_history_index_count();
         let mut app = Self {
+            machine: super::machine::MachineWindow::local(&runtime_service),
             blackboard: super::blackboard::BlackboardWorkspace::default(),
             trigger_workspace: super::triggers::TriggerWorkspaceState::new(
                 state.support_dir.clone(),
@@ -167,7 +166,6 @@ impl CoduxApp {
             terminal_attach_in_flight: std::collections::HashSet::new(),
             hosted_terminal_rebind_in_flight: HashSet::new(),
             terminal_manager,
-            boot_pending_terminals,
             terminal_layout_loading: false,
             terminal_layout_runtime_revision: None,
             active_terminal_id,
@@ -516,17 +514,6 @@ impl CoduxApp {
         Ok(app)
     }
 
-    /// Attach any remote-hosted terminals restored at boot. Called once right
-    /// after the entity is created, when a `Context<Self>` is available to drive
-    /// the async attach chokepoint. A no-op for the common local-only boot.
-    pub fn attach_boot_pending_terminals(&mut self, cx: &mut Context<Self>) {
-        if self.boot_pending_terminals.is_empty() {
-            return;
-        }
-        let pending = std::mem::take(&mut self.boot_pending_terminals);
-        self.spawn_attach_pending_terminals(None, pending, cx);
-    }
-
     pub(crate) fn observe_main_window_appearance(
         &mut self,
         app_entity: gpui::Entity<CoduxApp>,
@@ -704,12 +691,17 @@ impl CoduxApp {
             return;
         }
         self.is_exiting = true;
+        self.shutdown_machine_views(cx);
         self.close_desktop_pet_window(cx);
         self.close_auxiliary_windows(cx);
         self.shutdown_runtime_state();
     }
 
     pub(super) fn request_quit(&mut self, cx: &mut Context<Self>) {
+        if let Some(owner) = self.machine.owner() {
+            cx.defer(move |cx| owner.update(cx, |app, cx| app.request_quit(cx)));
+            return;
+        }
         const QUIT_CONFIRM_WINDOW: Duration = Duration::from_secs(2);
 
         let now = Instant::now();

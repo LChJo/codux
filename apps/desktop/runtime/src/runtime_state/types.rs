@@ -80,6 +80,9 @@ impl ProjectInfo {
 
 #[derive(Clone)]
 pub struct RuntimeService {
+    machine: Option<Arc<machine::MachineWorkspace>>,
+    /// Copied with the calling view. Do not resolve in-flight work against later selections.
+    machine_project_id: Option<String>,
     support_dir: PathBuf,
     ai_history_indexer: AIHistoryIndexer,
     project_activity: Arc<ProjectActivityCoordinator>,

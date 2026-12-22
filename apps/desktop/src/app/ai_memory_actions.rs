@@ -286,6 +286,12 @@ impl CoduxApp {
     }
 
     pub(super) fn refresh_ai_global_history_summary(&mut self, cx: &mut Context<Self>) {
+        if self.runtime_service.machine_identity().is_some() {
+            if self.workspace_view == WorkspaceView::Stats {
+                self.load_machine_stats(cx);
+            }
+            return;
+        }
         if self.ai_global_history_refreshing {
             self.ai_global_history_refresh_pending = true;
             return;
@@ -306,6 +312,8 @@ impl CoduxApp {
                 app.ai_global_history_refreshing = false;
                 if let Ok(summary) = result {
                     app.state.set_ai_global_history(summary);
+                    app.runtime_service
+                        .notify_workspace_change(true, app_now_seconds() as u64);
                 }
                 let rerun = app.ai_global_history_refresh_pending;
                 app.ai_global_history_refresh_pending = false;

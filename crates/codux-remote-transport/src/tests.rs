@@ -167,6 +167,7 @@ async fn local_memory_transport_broadcasts_and_targets_messages() {
 #[test]
 fn transport_pong_for_ping_uses_fallback_device_id() {
     let ping = codux_protocol::RemoteEnvelope {
+        route: None,
         kind: REMOTE_TRANSPORT_PING.to_string(),
         device_id: None,
         session_id: None,
@@ -193,6 +194,7 @@ fn transport_pong_for_ping_uses_fallback_device_id() {
 #[test]
 fn pairing_handshake_rejects_conflicting_device_ids() {
     let envelope = RemoteEnvelope {
+        route: None,
         kind: codux_protocol::REMOTE_PAIRING_REQUEST.to_string(),
         device_id: Some("device-a".to_string()),
         session_id: None,

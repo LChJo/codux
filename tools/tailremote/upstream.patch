@@ -1,0 +1,984 @@
+diff --git a/web/api.js b/web/api.js
+index 06dd9e9..f6600cb 100644
+--- a/web/api.js
++++ b/web/api.js
+@@ -54,7 +54,7 @@ export async function api(path, method = 'GET', body, { signal } = {}) {
+       window.__trStatusFetch = null;
+       response = await prefetched;
+     } else {
+-      response = await fetch(path, {
++      response = await window.coduxViewer.fetch(path, {
+         method,
+         cache: 'no-store',
+         headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
+diff --git a/web/app.js b/web/app.js
+index 7f884de..d3afb7b 100644
+--- a/web/app.js
++++ b/web/app.js
+@@ -332,8 +332,8 @@ function startViewer() {
+         return;
+       }
+       const routeID =
+-        location.pathname.split('/')[1] === 'display'
+-          ? decodeURIComponent(location.pathname.split('/')[2] || '')
++        location.pathname.slice(window.coduxViewer.root.length).split('/')[1] === 'display'
++          ? decodeURIComponent(location.pathname.slice(window.coduxViewer.root.length).split('/')[2] || '')
+           : null;
+       const id = routeID ?? localStorage.getItem('tailremote.lastDisplay');
+       let next = host.displays.find((d) => d.id === id);
+@@ -347,7 +347,7 @@ function startViewer() {
+         return;
+       }
+       if (fellBackFromRoute) {
+-        history.replaceState(null, '', '/display/' + encodeURIComponent(next.id));
++        history.replaceState(null, '', window.coduxViewer.root + '/display/' + encodeURIComponent(next.id));
+       }
+       await selectDisplay(next, false, generation);
+     } catch (error) {
+@@ -403,7 +403,7 @@ function startViewer() {
+     const hostCodecs = Array.isArray(host.codecs) ? host.codecs : [];
+     if (prefs.codec !== 'auto' && !hostCodecs.includes(prefs.codec)) prefs.codec = 'auto';
+     localStorage.setItem('tailremote.lastDisplay', display.id);
+-    const path = '/display/' + encodeURIComponent(display.id);
++    const path = window.coduxViewer.root + '/display/' + encodeURIComponent(display.id);
+     if (push) history.pushState(null, '', path);
+     else if (location.pathname !== path) history.replaceState(null, '', path);
+     document.title =
+@@ -475,7 +475,7 @@ function startViewer() {
+         } else {
+           const fallback = status.displays.find((d) => d.primary) || status.displays[0];
+           if (fallback) {
+-            history.replaceState(null, '', '/display/' + encodeURIComponent(fallback.id));
++            history.replaceState(null, '', window.coduxViewer.root + '/display/' + encodeURIComponent(fallback.id));
+             await selectDisplay(fallback, false, beginSelection(), false);
+           } else {
+             panels?.closePanel();
+@@ -602,11 +602,22 @@ function startViewer() {
+     mode: () => (prefs?.touch === 'direct' ? 'direct' : 'mouse'),
+     getHost,
+     getSwapCtrlCmd,
+-    send: (data) => getCurrent()?.sendInput(data) ?? false,
++    send: (data) => window.coduxViewer.enabled() && (getCurrent()?.sendInput(data) ?? false),
+     cancelPending: () => getCurrent()?.sendInput.cancelPending?.(),
+     onBeforePaste: transfer.syncClipboardBeforePaste,
+     onRemoteClipboardAction: transfer.noteRemoteClipboardAction,
+   });
++  window.coduxViewer.attach({
++    clear() {
++      input.releaseAll(false);
++      getCurrent()?.sendInput?.cancelPending?.();
++      transfer.resetSession();
++      stage.blur();
++      if (document.pointerLockElement) document.exitPointerLock();
++    },
++    blur() { input.releaseAll(); },
++    stop() { session.setSuppressAutoReconnect(true); session.stopSession(); },
++  });
+   panels = installPanels({
+     panel,
+     toolbar,
+diff --git a/web/display-mode.js b/web/display-mode.js
+index bd0c3b0..151aaf1 100644
+--- a/web/display-mode.js
++++ b/web/display-mode.js
+@@ -224,7 +224,7 @@ export function displayModeControls(content, id, onChange, initialHost) {
+         const route = hasVirtual ? '/api/displays/virtual/mode' : '/api/displays';
+         const next = await api(route, 'POST', target(matchScale() === '2', true));
+         if (!active()) return;
+-        location.assign('/display/' + encodeURIComponent(next.id));
++        location.assign(window.coduxViewer.root + '/display/' + encodeURIComponent(next.id));
+         return;
+       }
+       const body =
+diff --git a/web/index.html b/web/index.html
+index 6a64cc3..4a3caa7 100644
+--- a/web/index.html
++++ b/web/index.html
+@@ -2,47 +2,38 @@
+ <html lang="en">
+   <head>
+     <meta charset="utf-8" />
++    <base href="__CODUX_ROOT__" />
+     <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content" />
+     <meta name="color-scheme" content="dark" />
+     <meta name="theme-color" content="#09090b" />
+     <meta name="apple-itunes-app" content="app-id=6843180609" />
+     <title>TailRemote</title>
+-    <link rel="manifest" href="/viewer.webmanifest" />
+-    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+-    <link rel="apple-touch-icon" href="/icon-180.png" />
+-    <link rel="stylesheet" href="/style.css" />
+-    <link rel="modulepreload" href="/app.js" />
+-    <link rel="modulepreload" href="/api.js" />
+-    <link rel="modulepreload" href="/codec.js" />
+-    <link rel="modulepreload" href="/display-mode.js" />
+-    <link rel="modulepreload" href="/display-switcher.js" />
+-    <link rel="modulepreload" href="/i18n.js" />
+-    <link rel="modulepreload" href="/input.js" />
+-    <link rel="modulepreload" href="/input-sender.js" />
+-    <link rel="modulepreload" href="/input-soft-keyboard.js" />
+-    <link rel="modulepreload" href="/input-touch.js" />
+-    <link rel="modulepreload" href="/mobile-ui.js" />
+-    <link rel="modulepreload" href="/overlay.js" />
+-    <link rel="modulepreload" href="/panel-stream.js" />
+-    <link rel="modulepreload" href="/panels.js" />
+-    <link rel="modulepreload" href="/presentation-watchdog.js" />
+-    <link rel="modulepreload" href="/session.js" />
+-    <link rel="modulepreload" href="/transfer.js" />
+-    <link rel="modulepreload" href="/transfer-clipboard.js" />
+-    <link rel="modulepreload" href="/transfer-queue.js" />
+-    <link rel="modulepreload" href="/zoom.js" />
+-    <script>
+-      if (location.search.includes('token=')) {
+-        const u = new URL(location.href);
+-        u.searchParams.delete('token');
+-        history.replaceState(null, '', u.pathname + u.search + u.hash);
+-      }
+-      if (!window.__trInitialStatus) {
+-        window.__trStatusFetch = fetch('/api/status', { cache: 'no-store' });
+-        window.__trStatusFetch.catch(() => {});
+-      }
+-    </script>
+-    <script type="module" src="/app.js"></script>
++    <link rel="manifest" href="viewer.webmanifest" />
++    <link rel="icon" type="image/svg+xml" href="icon.svg" />
++    <link rel="apple-touch-icon" href="icon-180.png" />
++    <link rel="stylesheet" href="style.css" />
++    <link rel="modulepreload" href="app.js" />
++    <link rel="modulepreload" href="api.js" />
++    <link rel="modulepreload" href="codec.js" />
++    <link rel="modulepreload" href="display-mode.js" />
++    <link rel="modulepreload" href="display-switcher.js" />
++    <link rel="modulepreload" href="i18n.js" />
++    <link rel="modulepreload" href="input.js" />
++    <link rel="modulepreload" href="input-sender.js" />
++    <link rel="modulepreload" href="input-soft-keyboard.js" />
++    <link rel="modulepreload" href="input-touch.js" />
++    <link rel="modulepreload" href="mobile-ui.js" />
++    <link rel="modulepreload" href="overlay.js" />
++    <link rel="modulepreload" href="panel-stream.js" />
++    <link rel="modulepreload" href="panels.js" />
++    <link rel="modulepreload" href="presentation-watchdog.js" />
++    <link rel="modulepreload" href="session.js" />
++    <link rel="modulepreload" href="transfer.js" />
++    <link rel="modulepreload" href="transfer-clipboard.js" />
++    <link rel="modulepreload" href="transfer-queue.js" />
++    <link rel="modulepreload" href="zoom.js" />
++    <script type="module" src="codux.js"></script>
++    <script type="module" src="app.js"></script>
+   </head>
+   <body class="view-mode">
+     <main id="viewer" class="booting">
+@@ -136,7 +127,7 @@
+       <div id="connection" role="status">
+         <div class="connectionCard">
+           <div class="connectionBrand">
+-            <img src="/icon.svg" alt="" width="24" height="24" />
++            <img src="icon.svg" alt="" width="24" height="24" />
+             <span>TailRemote</span>
+           </div>
+           <div class="connectionBadge" aria-hidden="true">
+@@ -235,6 +226,7 @@
+           </svg>
+         </button>
+         <span class="divider" aria-hidden="true"></span>
++        <a href="source.zip" download="CoduxTailRemote-source.zip" style="font-size:11px;color:inherit;white-space:nowrap;padding:6px" title="Download corresponding source code">AGPL-3.0 ↓</a>
+         <button id="full" aria-label="Toggle full screen" data-i18n-aria="toolbar.fullscreenAria">
+           <svg class="icon icon-enter" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+             <path d="M2.5 5.75V2.5h3.25M10.25 2.5h3.25v3.25M13.5 10.25v3.25h-3.25M5.75 13.5H2.5v-3.25" />
+diff --git a/web/input-sender.js b/web/input-sender.js
+index f1cad77..6a7cf98 100644
+--- a/web/input-sender.js
++++ b/web/input-sender.js
+@@ -481,6 +481,8 @@ export function inputSender(channel, mouseChannel) {
+     }
+   }
+   function cancelPending() {
++    unreliableSinceBarrier = false;
++    lastHoverEvent = null;
+     clearMovePending();
+     pendingWheel = null;
+     if (wheelPaceTimer) {
+diff --git a/web/overlay.js b/web/overlay.js
+index c204c9a..f071b6e 100644
+--- a/web/overlay.js
++++ b/web/overlay.js
+@@ -293,7 +293,7 @@ export function initOverlay({
+         return;
+       }
+       try {
+-        const response = await fetch('/api/status', { cache: 'no-store', signal: AbortSignal.timeout(Math.min(remaining, 2000)) });
++        const response = await window.coduxViewer.fetch('/api/status', { cache: 'no-store', signal: AbortSignal.timeout(Math.min(remaining, 2000)) });
+         if (!hostUpdating || pollGeneration !== updatePollGeneration) return;
+         if (response.ok) {
+           const status = await response.json();
+diff --git a/web/panels.js b/web/panels.js
+index 0d5fe54..c1de513 100644
+--- a/web/panels.js
++++ b/web/panels.js
+@@ -248,7 +248,7 @@ export function installPanels({
+                 const fallback = refreshed.displays.find((item) => item.primary) || refreshed.displays[0];
+                 if (fallback) await selectDisplay(fallback, true);
+                 else {
+-                  history.replaceState(null, '', '/');
++                  history.replaceState(null, '', window.coduxViewer.root + '/');
+                   await load();
+                 }
+               }
+@@ -260,14 +260,6 @@ export function installPanels({
+           actions.append(remove);
+         }
+
+-        const link = el('a', null, 'rowIconBtn');
+-        link.href = '/display/' + encodeURIComponent(d.id);
+-        link.target = '_blank';
+-        link.rel = 'noopener';
+-        link.title = t('panel.openNewTab');
+-        link.setAttribute('aria-label', t('panel.openNamedNewTab', { name: d.name }));
+-        link.append(rowIconSvg('M5.5 4.5h6v6M11.5 4.5l-7 7'));
+-        actions.append(link);
+         row.append(main, actions);
+         nodes.push(row);
+       }
+diff --git a/web/session.js b/web/session.js
+index eb18a6f..65780a4 100644
+--- a/web/session.js
++++ b/web/session.js
+@@ -235,10 +235,11 @@ export function initSession({
+       getInput().releaseAll();
+       getTransfer?.()?.resetSession?.();
+     }
++    window.coduxViewer.disconnect(session);
+     session.pc.close();
+     if (deleteRemote && session.id) {
+       const path = '/api/sessions/' + encodeURIComponent(session.id);
+-      fetch(path, { method: 'DELETE', keepalive: pageExit }).catch(() => {});
++      window.coduxViewer.fetch(path, { method: 'DELETE', keepalive: pageExit }).catch(() => {});
+     }
+   }
+
+@@ -267,19 +268,8 @@ export function initSession({
+     resetRemoteCursor();
+   };
+
+-  const tabId = Math.random().toString(36).slice(2);
+-  const tabChannel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('tailremote.sessions') : null;
+-  const claimTab = (displayId) => tabChannel?.postMessage({ type: 'claim', tabId, displayId });
+-  if (tabChannel) {
+-    tabChannel.onmessage = ({ data }) => {
+-      if (!data || data.type !== 'claim' || data.tabId === tabId) return;
+-      const display = getDisplay();
+-      if (!display || data.displayId !== display.id || !current) return;
+-      suppressAutoReconnect = true;
+-      stopSession();
+-      ov()?.showConnection(t('conn.activeOtherTab'), true);
+-    };
+-  }
++  // Other launches are independent, including on the same monitor.
++  const claimTab = () => {};
+
+   async function connect(switchDirection = false) {
+     suppressAutoReconnect = false;
+@@ -317,7 +307,7 @@ export function initSession({
+       const mouseChannel = pc.createDataChannel('mouse', { ordered: false, maxRetransmits: 0 });
+       const session = {
+         pc,
+-        sendInput: inputSender(channel, mouseChannel),
++        sendInput: inputSender(window.coduxViewer.channel(channel), window.coduxViewer.channel(mouseChannel)),
+         sendRaw: (text) => {
+           if (channel.readyState !== 'open') return false;
+           channel.send(text);
+@@ -339,6 +329,8 @@ export function initSession({
+       channel.onmessage = async ({ data }) => {
+         if (session !== current) return;
+         if (data instanceof ArrayBuffer || ArrayBuffer.isView(data)) {
++          data = window.coduxViewer.received(data);
++          if (!data) return;
+           const msg = decodeHostMessage(data);
+           if (!msg || current !== session) return;
+           if (msg.type === 'host-update-state') {
+@@ -375,6 +367,7 @@ export function initSession({
+       const markFirstFrameReady = () => {
+         if (firstFrameReady) return;
+         firstFrameReady = true;
++        window.coduxViewer.frame(session);
+         clearFirstFrameWatchdog(session, true);
+         const acknowledge = () => session.sendRaw('video-ready');
+         if (channel.readyState === 'open') acknowledge();
+@@ -629,6 +622,8 @@ export function initSession({
+         retire(session);
+         return;
+       }
++      await window.coduxViewer.connect(session, channel);
++      if (generation !== version || current !== session) return;
+       await pc.setRemoteDescription({ type: 'answer', sdp: answer.sdp });
+       if (generation !== version) return;
+       $('sound').disabled = false;
+diff --git a/web/transfer-clipboard.js b/web/transfer-clipboard.js
+index 4562b3c..173cc08 100644
+--- a/web/transfer-clipboard.js
++++ b/web/transfer-clipboard.js
+@@ -154,7 +154,8 @@ export function installClipboard({
+
+   function sessionKey(sess) {
+     if (!sess) return null;
+-    return sess.id !== undefined ? sess.id : sess;
++    const epoch = window.coduxViewer.stamp();
++    return epoch && sess.id ? sess.id + '/' + epoch : null;
+   }
+
+   function abortClipboardGet() {
+@@ -699,7 +700,7 @@ export function installClipboard({
+           if (activeSessionKey() !== sessKey) return;
+           for (const file of files) {
+             const link = document.createElement('a');
+-            link.href = '/api/files/download?token=' + encodeURIComponent(file.token);
++            link.href = window.coduxViewer.download(file.token);
+             link.download = file.name;
+             document.body.append(link);
+             link.click();
+diff --git a/web/transfer-queue.js b/web/transfer-queue.js
+index 53f37ac..9d741b4 100644
+--- a/web/transfer-queue.js
++++ b/web/transfer-queue.js
+@@ -62,7 +62,7 @@ function sendUploadXhr({ file, isDir = false, name = '', relPath, destination, d
+     };
+     const onAbort = () => xhr.abort();
+     if (signal) signal.addEventListener('abort', onAbort, { once: true });
+-    xhr.open('POST', '/api/files/upload');
++    window.coduxViewer.openUpload(xhr);
+     const leafName = isDir ? (name || 'folder') : (file?.name || name || 'file');
+     xhr.setRequestHeader('X-Filename', encodeURIComponent(leafName));
+     if (isDir) xhr.setRequestHeader('X-Entry-Type', 'directory');
+@@ -586,5 +586,15 @@ export function createTransferQueue(showTransferToast, commitDroppedFiles) {
+     pumpScheduler();
+   }
+
++  enqueueDropJob.cancelAll = () => {
++    for (const job of jobs.splice(0)) {
++      clearTimeout(job.queueTimer);
++      clearTimeout(job.dismissTimer);
++      job.status = 'cancelled';
++      for (const xhr of job.xhrs) xhr.abort();
++      job.xhrs.clear();
++    }
++    scheduleRenderQueue();
++  };
+   return enqueueDropJob;
+ }
+diff --git a/web/transfer.js b/web/transfer.js
+index 21c86f1..5a735a1 100644
+--- a/web/transfer.js
++++ b/web/transfer.js
+@@ -370,7 +370,7 @@ export function installTransfer({ stage, zoom, getCurrent, getDisplay, getHostNa
+       y: norm.y.toFixed(4),
+     });
+     if (displayId) params.set('display', displayId);
+-    const res = await fetch('/api/drop-target?' + params.toString(), {
++    const res = await window.coduxViewer.fetch('/api/drop-target?' + params.toString(), {
+       cache: 'no-store',
+       signal,
+     });
+@@ -495,7 +495,7 @@ export function installTransfer({ stage, zoom, getCurrent, getDisplay, getHostNa
+   }
+
+   window.addEventListener('dragenter', (e) => {
+-    if (!hasFiles(e) || !getCurrent()) return;
++    if (!hasFiles(e) || !getCurrent() || !window.coduxViewer.enabled()) return;
+     e.preventDefault();
+     dragDepth++;
+     dropDock.hidden = false;
+@@ -506,7 +506,7 @@ export function installTransfer({ stage, zoom, getCurrent, getDisplay, getHostNa
+     scheduleDropProbe(e.clientX, e.clientY);
+   });
+   window.addEventListener('dragover', (e) => {
+-    if (!hasFiles(e) || !getCurrent()) return;
++    if (!hasFiles(e) || !getCurrent() || !window.coduxViewer.enabled()) return;
+     e.preventDefault();
+     e.dataTransfer.dropEffect = 'copy';
+     lastDragClient = { x: e.clientX, y: e.clientY };
+@@ -535,7 +535,7 @@ export function installTransfer({ stage, zoom, getCurrent, getDisplay, getHostNa
+   }
+
+   window.addEventListener('drop', async (e) => {
+-    if (!hasFiles(e) || !getCurrent()) return;
++    if (!hasFiles(e) || !getCurrent() || !window.coduxViewer.enabled()) return;
+     e.preventDefault();
+     // Synchronously snapshot DataTransfer entries/files and drop coordinates before any await.
+     const entries = Array.from(e.dataTransfer?.items || [])
+@@ -632,6 +632,7 @@ export function installTransfer({ stage, zoom, getCurrent, getDisplay, getHostNa
+         };
+       }
+     }
++    if (!dropSessionKey || dropSessionKey !== clipboard.activeSessionKey()) return;
+     enqueueDropJob(items, topLevelNames, destination, jobOpts);
+     if (destination === 'clipboard') {
+       stage.focus({ preventScroll: true });
+@@ -642,7 +643,11 @@ export function installTransfer({ stage, zoom, getCurrent, getDisplay, getHostNa
+     showToast: (text, opts) =>
+       showTransferToast(text, typeof opts === 'number' ? { autoHideMs: opts } : (opts || {})),
+     hideToast: hideTransferToast,
+-    resetSession: clipboard.resetSession,
++    resetSession() {
++      enqueueDropJob.cancelAll();
++      clearDragVisuals();
++      clipboard.resetSession();
++    },
+     hasActionToast: () => !$('transferToast').hidden && (!$('transferToastAction').hidden || surfaceOpen),
+     syncClipboardBeforePaste: clipboard.syncClipboardBeforePaste,
+     noteRemoteClipboardAction: clipboard.noteRemoteClipboardAction,
+diff --git a/windows/CMakeLists.txt b/windows/CMakeLists.txt
+index 3dacf6f..d9574f1 100644
+--- a/windows/CMakeLists.txt
++++ b/windows/CMakeLists.txt
+@@ -290,3 +290,12 @@ if(TAILREMOTE_BUILD_TESTS)
+     endforeach()
+   endif()
+ endif()
++
++# Codux builds only this opt-in, user-session host and its offline tests.
++add_executable(codux-managed-test tests/native.cpp)
++target_include_directories(codux-managed-test PRIVATE host)
++add_executable(CoduxTailRemote host/CoduxMain.cpp)
++target_link_libraries(CoduxTailRemote PRIVATE host user32 userenv)
++tv_add_version_rc(CoduxTailRemote "Codux managed TailRemote" "CoduxTailRemote" "CoduxTailRemote.exe")
++add_executable(codux-managed-host-test tests/managed_host.cpp)
++target_link_libraries(codux-managed-host-test PRIVATE host user32 userenv)
+diff --git a/windows/host/HostAuth.cpp b/windows/host/HostAuth.cpp
+index 3b99c03..4416b0e 100644
+--- a/windows/host/HostAuth.cpp
++++ b/windows/host/HostAuth.cpp
+@@ -1,5 +1,6 @@
+ #include <winsock2.h>
+ #include "HostInternal.h"
++#include "CoduxEntry.h"
+ #include "WinFs.h"
+ #include <iphlpapi.h>
+ #include <tlhelp32.h>
+@@ -274,6 +275,10 @@ void registerTailnetAuth(http::Server& server, HostState& state) {
+             replyError(res, "Private same-origin connection required", 403);
+             return http::Server::HandlerResponse::Handled;
+         }
++        if (!codux::authorize(state,r,res)) {
++            replyError(res,"Desktop authorization required",403);
++            return http::Server::HandlerResponse::Handled;
++        }
+         if (!checkBodyLimit(r, res)) {
+             return http::Server::HandlerResponse::Handled;
+         }
+diff --git a/windows/host/HostInternal.h b/windows/host/HostInternal.h
+index 077a1fb..62baa97 100644
+--- a/windows/host/HostInternal.h
++++ b/windows/host/HostInternal.h
+@@ -48,6 +48,7 @@ struct HostState {
+     Transfer transfer;
+     updater::RemoteManager updaterMgr;
+     SessionMap sessions;
++    std::unordered_map<std::string,std::shared_ptr<codux::Grant>> launches;
+     bool restorePending = false;
+     std::optional<std::chrono::steady_clock::time_point> idleSince;
+     std::function<bool(const Req&)> local;
+diff --git a/windows/host/HostRoutes.cpp b/windows/host/HostRoutes.cpp
+index 1a2a870..91420b7 100644
+--- a/windows/host/HostRoutes.cpp
++++ b/windows/host/HostRoutes.cpp
+@@ -182,7 +182,7 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
+     auto& lastSessionErrorAtMs = state.lastSessionErrorAtMs;
+     auto& restorePending = state.restorePending;
+     auto& idleSince = state.idleSince;
+-    auto ownerOf = [isDirect](const Req& r) { return isDirect ? directPeerIP(r) : peerIP(r); };
++    auto ownerOf = [](const Req& r) {return r.grant->id;};
+     auto writeLanList = [](MutJsonVal arr, const std::vector<LanInterface>& lans) {
+         for (const auto& iface : lans) {
+             auto row = arr.pushObj();
+@@ -249,6 +249,7 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
+             netError = net.error;
+             sessionRows.reserve(sessions.size());
+             for (const auto& [sid, active] : sessions) {
++                if (!r.grant || active.owner!=r.grant->id) continue;
+                 SessionRow row;
+                 row.id = sid;
+                 row.direct = active.direct;
+@@ -303,7 +304,7 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
+         payload.set("connections", static_cast<uint64_t>(sessionRows.size()))
+                .set("networkError", netError)
+                .set("launchAtLogin", loginLaunch)
+-               .set("remoteUnlock", hasService)
++               .set("remoteUnlock", false)
+                .set("displayModes", physicalModes)
+                .set("virtualDisplays", physicalModes)
+                .set("virtualDisplayDriverInstalled", vddState != vdd::DriverState::NotInstalled)
+@@ -576,6 +577,7 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
+             restorePending = true;
+             idleSince.reset();
+             for (const auto& [key, active] : sessions) {
++                if (active.owner!=reqOwner) continue;
+                 const auto activeDisplayId = active.session->currentDisplayId();
+                 auto matches = [&](auto& disp){ return disp.id == activeDisplayId; };
+                 auto old = std::find_if(before.begin(), before.end(), matches);
+@@ -721,6 +723,10 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
+             std::string html = readSmallFile(fs::join(web, L"index.html"));
+             auto pos = html.find("<script");
+             if (!html.empty() && pos != std::string::npos) {
++                auto marker=html.find("__CODUX_ROOT__");
++                if (marker==html.npos) return replyError(res,"Missing managed viewer",500);
++                html.replace(marker,14,"/codux/"+r.grant->id+"/");
++                pos=html.find("<script");
+                 auto statusDoc = buildStatusDoc(r);
+                 std::string safeJson = escapeInlineJson(statusDoc.dump());
+                 html.insert(pos, "<script>window.__trInitialStatus=" + safeJson + ";</script>");
+diff --git a/windows/host/HostSessionRoutes.cpp b/windows/host/HostSessionRoutes.cpp
+index 889d85f..91558fd 100644
+--- a/windows/host/HostSessionRoutes.cpp
++++ b/windows/host/HostSessionRoutes.cpp
+@@ -1,5 +1,7 @@
+ #include "transfer/DropTargetProbe.h"
+ #include "HostInternal.h"
++#include "CoduxEntry.h"
++#include "CoduxUpload.h"
+ #include "I18n.h"
+ #include "Service.h"
+ #include "WinFs.h"
+@@ -88,13 +90,13 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
+     auto& mutex = state.mutex;
+     auto& net = state.net;
+     auto& rtc = state.rtc;
+-    auto& transfer = state.transfer;
++    codux::controlRoutes(srv,state);
+     auto& sessions = state.sessions;
+     auto& directCfg = state.directCfg;
+     auto& lastSessionError = state.lastSessionError;
+     auto& lastSessionErrorAtMs = state.lastSessionErrorAtMs;
+     auto& idleSince = state.idleSince;
+-    auto ownerOf = [isDirect](const Req& r) { return isDirect ? directPeerIP(r) : peerIP(r); };
++    auto ownerOf = [](const Req& r) {return r.grant->id;};
+     auto control = [&, ownerOf](const Req& r, Res& res){
+         std::vector<std::shared_ptr<Session>> kicked;
+         bool active = false;
+@@ -126,6 +128,8 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
+     srv.Post("/api/control-state", control);
+     srv.Post("/api/offer", [&, isDirect, ownerOf](const Req& r, Res& res){
+         if (!isDirect && !test && local(r)) return replyError(res, "Open TailRemote from another tailnet device", 403);
++        auto negotiation=r.grant->offer();
++        if(!negotiation) return replyError(res,"Launch closed",403);
+         if (!test) wakeDisplay();
+         auto offerDoc = parseBody(r.body);
+         if (!offerDoc) return replyError(res, "Invalid JSON body", 400);
+@@ -154,18 +158,9 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
+                 if (clientId.size() > 64) clientId.resize(64);
+             }
+         }
+-        auto survivingSessions = [&]() -> size_t {
+-            if (clientId.empty()) return sessions.size();
+-            size_t count = 0;
+-            for (const auto& [sid, active] : sessions) {
+-                if (active.clientId == clientId) ++count;
+-            }
+-            return count;
+-        };
+         Display targetDisplay{};
+         {
+             std::lock_guard lock(mutex);
+-            if (survivingSessions() >= 8) return replyError(res, "Host session limit reached", 429);
+             if (isDirect) {
+                 if (!directCfg.enabled || !isDirectCookieValid(r, directCfg.token)) {
+                     return replyError(res, "Authentication required.", 401);
+@@ -177,7 +172,7 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
+                 if (ip.empty()) return replyError(res, "No Tailscale IPv4 address", 400);
+                 if (!test) {
+                     for (const auto& peer : net.peers) for (const auto& address : peer.ips)
+-                        if (address == owner) dns = peer.dns;
++                        if (address == peerIP(r)) dns = peer.dns;
+                 }
+             }
+             auto outputs=available();
+@@ -190,29 +185,10 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
+         if (!session->valid()) {
+             return replyError(res, "TailRTC initialization failed", 400);
+         }
+-        int rejectStatus = 0;
+-        const char* rejectMsg = nullptr;
+-        {
+-            std::lock_guard lock(mutex);
+-            if (survivingSessions() >= 8) {
+-                rejectStatus = 429;
+-                rejectMsg = "Host session limit reached";
+-            } else if (isDirect && (!directCfg.enabled || !isDirectCookieValid(r, directCfg.token))) {
+-                rejectStatus = 401;
+-                rejectMsg = "Authentication required.";
+-            } else {
+-                sessions.emplace(key, Active{owner, ip, clientId, isDirect, session});
+-                idleSince.reset();
+-            }
+-        }
+-        if (rejectStatus != 0) {
+-            session.reset();
+-            return replyError(res, rejectMsg, rejectStatus);
+-        }
++        session->bindManaged(r.grant,key);
+         auto failOffer = [&](const std::string& msg) {
+             {
+                 std::lock_guard lock(mutex);
+-                sessions.erase(key);
+                 lastSessionError = msg;
+                 state.lastSessionErrorCode.clear();
+                 lastSessionErrorAtMs = GetTickCount64();
+@@ -221,15 +197,10 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
+         };
+         if (!isDirect && !test && reverseActive(dns, offer.boolean("switchDirection",false))) {
+             std::lock_guard lock(mutex);
+-            sessions.erase(key);
+             auto doc = MutJsonDoc::object();
+             doc.root().set("code", "reverse-control").set("error", "The other desktop is controlling this one.");
+             return reply(res, doc, 409);
+         }
+-        {
+-            std::lock_guard lock(mutex);
+-            if (!sessions.contains(key)) return replyError(res, "Session closed", 404);
+-        }
+         if (!offer["sdp"].isString()) return failOffer("Missing sdp");
+         std::string codec = offer.str("codec");
+         std::string preferred = offer.str("preferredCodec");
+@@ -257,29 +228,21 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
+         std::vector<std::shared_ptr<Session>> displaced;
+         {
+             std::lock_guard lock(mutex);
+-            if (isDirect && (!directCfg.enabled || !isDirectCookieValid(r, directCfg.token))) {
+-                sessions.erase(key);
+-                return replyError(res, "Authentication required.", 401);
++            auto launch=state.launches.find(owner);
++            if (launch==state.launches.end() || launch->second!=r.grant || !r.grant->commit(key,negotiation))
++                return replyError(res,"Offer superseded",409);
++            for (auto it=sessions.begin();it!=sessions.end();) {
++                if (it->second.owner==owner) {
++                    it->second.session->retireManaged();
++                    displaced.push_back(std::move(it->second.session));
++                    it=sessions.erase(it);
++                } else ++it;
+             }
+-            if (sessions.find(key) == sessions.end()) {
+-                return replyError(res, isDirect ? "Authentication required." : "Session closed", isDirect ? 401 : 404);
+-            }
+-            if (!clientId.empty()) {
+-                for (auto it = sessions.begin(); it != sessions.end(); ) {
+-                    if (it->first != key && it->second.clientId != clientId) {
+-                        displaced.push_back(std::move(it->second.session));
+-                        it = sessions.erase(it);
+-                    } else {
+-                        ++it;
+-                    }
+-                }
+-            }
+-        }
+-        if (!displaced.empty()) {
+-            const std::string msg = "session-replaced";
+-            for (const auto& s : displaced) s->sendMessage(msg);
+-            displaced.clear();
++            sessions.emplace(key, Active{owner,ip,clientId,false,session});
++            session->commitManaged();
++            idleSince.reset();
+         }
++        displaced.clear();
+         auto doc = MutJsonDoc::object();
+         doc.root().set("sessionID", key)
+                   .set("sdp", sdp);
+@@ -301,6 +264,8 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
+                 networkPath = lookupPeerNetworkInfo(net.peers, i->second.owner).networkPath;
+             }
+             if (r.method == "DELETE") {
++                r.grant->detach(r.segment);
++                session->retireManaged();
+                 recordSessionDiagLocked(state, session->diagnostics());
+                 sessions.erase(i);
+             }
+@@ -368,7 +333,7 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
+         if (!networkPath.empty()) doc.root().set("networkPath", networkPath);
+         reply(res, doc);
+     };
+-    auto handleDropTarget = [&transfer](double normX, double normY, const std::string& displayId, Res& res) {
++    auto handleDropTarget = [](Transfer& transfer,double normX, double normY, const std::string& displayId, Res& res) {
+         if (!std::isfinite(normX) || !std::isfinite(normY)) {
+             return replyError(res, "Supply finite x and y coordinates.", 400);
+         }
+@@ -390,7 +355,7 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
+             !parseFiniteDouble(r.get_param_value("y"), normY)) {
+             return replyError(res, "Supply finite x and y coordinates.", 400);
+         }
+-        handleDropTarget(normX, normY, r.get_param_value("display"), res);
++        handleDropTarget(static_cast<codux::Desktop&>(*r.grant).transfer,normX, normY, r.get_param_value("display"), res);
+     });
+     srv.Post("/api/drop-target", [handleDropTarget](const Req& r, Res& res){
+         auto bodyDoc = parseBody(r.body);
+@@ -400,14 +365,16 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
+             return replyError(res, "Supply finite x and y coordinates.", 400);
+         }
+         const std::string displayId = body["display"].isString() ? body.str("display") : "";
+-        handleDropTarget(body.num("x"), body.num("y"), displayId, res);
++        handleDropTarget(static_cast<codux::Desktop&>(*r.grant).transfer,body.num("x"), body.num("y"), displayId, res);
+     });
+-    srv.Get("/api/clipboard", [&](const Req&, Res& res){
++    srv.Get("/api/clipboard", [&](const Req& r, Res& res){
++        auto& transfer=static_cast<codux::Desktop&>(*r.grant).transfer;
+         auto doc = MutJsonDoc::object();
+         doc.root().set("text", transfer.clipboardText());
+         reply(res, doc);
+     });
+     srv.Post("/api/clipboard", [&](const Req& r, Res& res){
++        auto& transfer=static_cast<codux::Desktop&>(*r.grant).transfer;
+         auto bodyDoc = parseBody(r.body);
+         if (!bodyDoc) return replyError(res, "Invalid JSON body", 400);
+         auto body = bodyDoc.root();
+@@ -453,6 +420,8 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
+         return replyError(res, "Expected clipboard text, html, or files", 400);
+     });
+     srv.Post("/api/files/upload", [&](const Req& r, Res& res, const http::ContentReader& reader){
++        if(!r.grant) return replyError(res,"Launch closed",403);
++        auto& transfer=static_cast<codux::Desktop&>(*r.grant).transfer;
+         std::string filename = r.get_header_value("X-Filename");
+         if (filename.empty()) filename = "file";
+         std::string relativePath = r.get_header_value("X-Relative-Path");
+@@ -467,8 +436,9 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
+         std::string uploadErr;
+         int uploadStatus = 500;
+         if (entryType == "directory") {
+-            reader([](const char*, size_t) { return true; });
+-            if (!transfer.createUploadDirectory(filename, destination, upload, &uploadErr, relativePath, transferId, &uploadStatus, destinationPath)) {
++            if (!reader([](const char*, size_t) { return true; })) return replyError(res,"Upload cancelled",400);
++            bool made=false;
++            if (!r.grant->write(r.inputEpoch,[&]{made=transfer.createUploadDirectory(filename, destination, upload, &uploadErr, relativePath, transferId, &uploadStatus, destinationPath);}) || !made) {
+                 replyError(res, uploadErr.empty() ? "Could not create destination directory" : uploadErr, uploadStatus);
+                 return;
+             }
+@@ -481,45 +451,10 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
+             reply(res, doc);
+             return;
+         }
+-        if (!transfer.createUploadFile(filename, destination, upload, &uploadErr, relativePath, transferId, &uploadStatus, destinationPath)) {
+-            replyError(res, uploadErr.empty() ? "Could not create destination file" : uploadErr, uploadStatus);
+-            return;
+-        }
+-        struct FolderLeaseGuard {
+-            const Transfer* t;
+-            std::wstring key;
+-            ~FolderLeaseGuard() { if (t && !key.empty()) t->releaseProbedFolderLease(key); }
+-        } folderLeaseGuard{&transfer, upload.folderLeaseKey};
+-        uint64_t bytes = 0;
+-        bool writeOk = true;
+-        bool ok = reader([&](const char* data, size_t len) {
+-            http::globalTransferPacer().pace(len, res.stopFlag);
+-            if (res.stopFlag && res.stopFlag->load(std::memory_order_relaxed)) {
+-                writeOk = false;
+-                return false;
+-            }
+-            size_t offset = 0;
+-            while (offset < len) {
+-                DWORD chunk = static_cast<DWORD>(std::min<size_t>(len - offset, 1u << 20));
+-                DWORD written = 0;
+-                if (!WriteFile(upload.handle, data + offset, chunk, &written, nullptr) || written == 0) {
+-                    writeOk = false;
+-                    return false;
+-                }
+-                offset += written;
+-                bytes += written;
+-            }
+-            return true;
+-        });
+-        if (!ok || !writeOk) {
+-            // Delete via the open file handle before closing.
+-            FILE_DISPOSITION_INFO disp{TRUE};
+-            SetFileInformationByHandle(upload.handle, FileDispositionInfo, &disp, sizeof(disp));
+-            CloseHandle(upload.handle);
+-            replyError(res, "File upload failed", 500);
+-            return;
+-        }
+-        CloseHandle(upload.handle);
++        uint64_t bytes=0;
++        if (!codux::receiveUpload(r,res,reader,transfer,upload,bytes,[&]{
++            return transfer.createUploadFile(filename,destination,upload,&uploadErr,relativePath,transferId,&uploadStatus,destinationPath);
++        })) return replyError(res,"File upload cancelled or failed",uploadStatus);
+         const std::string utf8Name = i18n::toUtf8(fs::filename(upload.path));
+         auto doc = MutJsonDoc::object();
+         doc.root().set("name", utf8Name)
+@@ -529,6 +464,7 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
+         reply(res, doc);
+     });
+     srv.Get("/api/files/download", [&](const Req& r, Res& res){
++        auto& transfer=static_cast<codux::Desktop&>(*r.grant).transfer;
+         auto token = r.get_param_value("token");
+         auto opened = token.empty() ? std::nullopt : transfer.openDownload(token);
+         if (!opened) return replyError(res, "File is no longer available.", 404);
+diff --git a/windows/host/TailHTTP.cpp b/windows/host/TailHTTP.cpp
+index eb4e845..da96a9b 100644
+--- a/windows/host/TailHTTP.cpp
++++ b/windows/host/TailHTTP.cpp
+@@ -1,4 +1,5 @@
+ #include "TailHTTP.h"
++#include "CoduxEntry.h"
+ #include "WinFs.h"
+ #include <ws2tcpip.h>
+ #include <algorithm>
+@@ -469,8 +470,24 @@ void Server::serve(SOCKET s, std::string peer, int port) {
+                     } bodyReset{input};
+                     ok = read([&](const char* p, size_t n){ req.body.append(p, n); return true; });
+                 }
+-                if (ok) route->handler(req, res);
+-                else res.status = 400;
++                if (!ok) res.status=400;
++                else if (!req.grant) res.status=403;
++                else if (codux::transferPath(req.path)) {
++                    // Recheck after reading the entire body. Clipboard, paste
++                    // and folder probes are serialized with release and revoke.
++                    if (!req.grant->write(req.inputEpoch,[&]{route->handler(req,res);})) res.status=403;
++                    if (req.path=="/api/files/download" && res.provider) {
++                        res.provider=[g=req.grant,e=req.inputEpoch,stream=std::move(res.provider)](const Sink& sink) {
++                            return stream([&](const char* p,size_t n) {
++                                return g->write(e,[]{}) && sink(p,n);
++                            });
++                        };
++                    }
++                } else {
++                    codux::Grant::Visit visit(*req.grant);
++                    if (visit) route->handler(req,res);
++                    else res.status=403;
++                }
+             }
+         }
+         close |= !consumed;
+diff --git a/windows/host/TailHTTP.h b/windows/host/TailHTTP.h
+index 2c59abf..1061973 100644
+--- a/windows/host/TailHTTP.h
++++ b/windows/host/TailHTTP.h
+@@ -1,5 +1,6 @@
+ #pragma once
+ #include "SmallContainers.h"
++#include "CoduxGrant.h"
+ #include "../../shared/transfer_pacer.h"
+ #include <winsock2.h>
+ #include <atomic>
+@@ -33,7 +34,10 @@ TransferPacer& globalTransferPacer();
+
+ using Fields = tv::FlatMap<std::string, std::string>;
+ struct Request {
+-    std::string method, path, segment, body, remote_addr;
++    std::string method, segment, body, remote_addr;
++    mutable std::string path;
++    mutable std::shared_ptr<codux::Grant> grant;
++    mutable uint32_t inputEpoch = 0;
+     int remote_port{};
+     uint64_t contentLength{};
+     Fields headers, params;
+diff --git a/windows/host/rtc/Session.cpp b/windows/host/rtc/Session.cpp
+index 4ba9154..4f62c54 100644
+--- a/windows/host/rtc/Session.cpp
++++ b/windows/host/rtc/Session.cpp
+@@ -155,8 +155,12 @@ void Session::onDataChannelMessageCb(void* ud, const uint8_t* data, size_t len)
+     auto* self = static_cast<Session*>(ud);
+     if (!data || len == 0 || self->closed_.load(std::memory_order_acquire)) return;
+     self->peerEventCount_.fetch_add(1, std::memory_order_relaxed);
+-    if (data[0] >= 0x01 && data[0] <= 0x08) {
+-        self->input_.receiveBinary(data, len);
++    // Check the connection's current launch and the input epoch at injection,
++    // on both the ordered channel and the unordered pointer channel.
++    if (self->grant_ && data[0]=='C') {
++        self->grant_->input(self->sessionId_,data,len,[&](const uint8_t* bytes,size_t n) {
++            if (bytes[0]>=1 && bytes[0]<=8) self->input_.receiveBinary(bytes,n);
++        });
+         return;
+     }
+     std::string_view msg(reinterpret_cast<const char*>(data), len);
+@@ -173,22 +177,7 @@ void Session::onDataChannelMessageCb(void* ud, const uint8_t* data, size_t len)
+         }
+         return;
+     }
+-    if (msg == "sas") {
+-        const uint64_t now = GetTickCount64();
+-        uint64_t prev = self->lastSasReqMs_.load(std::memory_order_relaxed);
+-        while (prev == 0 || (now >= prev && (now - prev) >= 500ULL)) {
+-            const uint64_t next = now == 0 ? 1ULL : now;
+-            if (self->lastSasReqMs_.compare_exchange_weak(
+-                    prev, next, std::memory_order_acq_rel, std::memory_order_relaxed)) {
+-                self->input_.release();
+-                const bool ok = triggerRemoteSas();
+-                const uint8_t frame[2] = {0x14u, ok ? uint8_t{1} : uint8_t{0}};
+-                self->sendBinary(frame, sizeof(frame));
+-                break;
+-            }
+-        }
+-        return;
+-    }
++    // No privileged service operations in the interactive-session build.
+ }
+
+ void Session::startVideoLocked(VideoCodec codec, H264Profile h264Profile, CaptureFitPolicy fitPolicy, bool hdr) {
+@@ -204,7 +193,7 @@ void Session::startVideoLocked(VideoCodec codec, H264Profile h264Profile, Captur
+     auto pipeline = std::make_unique<VideoPipeline>(
+         display_, stats, codec, h264Profile, fitPolicy, initialRate,
+         [this](const EncodedPacket& p, uint32_t rtpTs90k) {
+-            if (!transport_ || !p.data || p.size == 0) return;
++            if (!published_.load() || closed_.load() || !transport_ || !p.data || p.size == 0) return;
+             tailrtc_video_frame_t vf{};
+             vf.codec = negotiatedCodec_;
+             vf.data = p.data;
+@@ -242,7 +231,7 @@ void Session::syncAudioLocked(bool wantAudio) {
+     if (wantAudio) {
+         if (!loopback_.running()) {
+             loopback_.start([this](const uint8_t* opusData, size_t len, uint32_t rtpTs48k) {
+-                if (!transport_ || !opusData || len == 0) return;
++                if (!published_.load() || closed_.load() || !transport_ || !opusData || len == 0) return;
+                 tailrtc_send_audio_packet(transport_, opusData, len, rtpTs48k);
+             });
+         }
+@@ -461,12 +450,12 @@ void Session::displayChanged() {
+ }
+
+ void Session::sendMessage(const std::string& text) {
+-    if (!transport_ || !dcOpen_.load(std::memory_order_acquire)) return;
++    if (!published_.load() || closed_.load() || !transport_ || !dcOpen_.load(std::memory_order_acquire)) return;
+     tailrtc_send_datachannel(transport_, text.data(), text.size());
+ }
+
+ void Session::sendBinary(const uint8_t* data, size_t len) {
+-    if (!transport_ || !dcOpen_.load(std::memory_order_acquire) || !data || len == 0) return;
++    if (!published_.load() || closed_.load() || !transport_ || !dcOpen_.load(std::memory_order_acquire) || !data || len == 0) return;
+     tailrtc_send_datachannel_binary(transport_, data, len);
+ }
+
+diff --git a/windows/host/rtc/Session.h b/windows/host/rtc/Session.h
+index 13f7700..b7af25c 100644
+--- a/windows/host/rtc/Session.h
++++ b/windows/host/rtc/Session.h
+@@ -1,6 +1,7 @@
+ #pragma once
+ #include "media/CapturePolicy.h"
+ #include "Input.h"
++#include "../CoduxGrant.h"
+ #include "Loopback.h"
+ #include "RtcMedia.h"
+ #include <tailrtc.h>
+@@ -49,6 +50,16 @@ public:
+     Session(Rtc&, Display, int fps, int maxBitrate, bool showCursor = false,
+             Input::InputSink inputSink = nullptr, void* inputSinkCtx = nullptr);
+     ~Session();
++    void bindManaged(std::shared_ptr<codux::Grant> grant, std::string session) {
++        grant_=std::move(grant);
++        sessionId_=std::move(session);
++    }
++    void commitManaged() {
++        published_.store(true,std::memory_order_release);
++        stats->forceKeyFrame.store(true,std::memory_order_release);
++    }
++    void releaseManagedInput() {input_.release();}
++    void retireManaged() {closeSession();}
+     bool valid() const { return transport_ != nullptr; }
+
+     bool updateStream(std::optional<int> fps, std::optional<int> maxBitrate,
+@@ -87,6 +98,9 @@ private:
+     Rtc& rtc_;
+     Display display_;
+     Input input_;
++    std::atomic<bool> published_{false};
++    std::shared_ptr<codux::Grant> grant_;
++    std::string sessionId_;
+     tailrtc_t* transport_ = nullptr;
+     tailrtc_video_codec_t negotiatedCodec_ = TAILRTC_CODEC_H264;
+     CaptureFitPolicy fitPolicy_{};

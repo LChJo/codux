@@ -123,13 +123,18 @@ impl CoduxApp {
 
     pub(in crate::app) fn workspace_assistant_snapshot(&self) -> WorkspaceAssistantSnapshot {
         WorkspaceAssistantSnapshot {
-            panel: if self.workspace_view == WorkspaceView::Review {
+            panel: if matches!(
+                self.workspace_view,
+                WorkspaceView::Review | WorkspaceView::Desktop
+            ) {
                 None
             } else {
                 self.assistant_panel
             },
-            show_docked_git: self.workspace_view != WorkspaceView::Review
-                && self.git_sidebar_visible()
+            show_docked_git: !matches!(
+                self.workspace_view,
+                WorkspaceView::Review | WorkspaceView::Desktop
+            ) && self.git_sidebar_visible()
                 && self.state.selected_project.is_some(),
             has_project: self.state.selected_project.is_some(),
             is_remote_project: self

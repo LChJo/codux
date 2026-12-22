@@ -18,6 +18,7 @@ impl CoduxApp {
         self.invalidate_status_bar(cx);
 
         let runtime_service = self.runtime_service.clone();
+        let origin = runtime_service.clone();
         let project_id = project.id.clone();
         let project_path = project.path.clone();
         let worktree = super::ai_runtime_status::selected_worktree_info(&self.state);
@@ -76,7 +77,13 @@ impl CoduxApp {
             .ok();
 
             let _ = this.update(cx, |app, cx| {
+                if !app.runtime_service.same_workspace(&origin) {
+                    return;
+                }
                 app.task_column_refreshing = false;
+                if app.project_switch_generation != generation {
+                    return;
+                }
                 if let Some((task_load, primary_load)) = result {
                     app.apply_project_switch_task_load(task_load, cx);
                     app.apply_project_switch_primary_load(primary_load, cx);

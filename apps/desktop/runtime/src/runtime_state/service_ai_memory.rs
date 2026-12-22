@@ -1,3 +1,5 @@
+use codux_protocol::workspace::MemoryAction;
+
 impl RuntimeService {
     fn memory_extraction_output_locale(&self) -> String {
         let language = SettingsService::new(self.support_dir.clone())
@@ -7,6 +9,26 @@ impl RuntimeService {
     }
 
     pub fn reload_project_ai_history(&self, project_path: &str) -> AIHistorySummary {
+        if self.machine.is_some() {
+            let Some(project) = self.machine.as_ref().and_then(|m| {
+                m.index
+                    .read()
+                    .project_for_path(project_path, self.machine_project_id.as_deref())
+                    .cloned()
+            }) else {
+                return Default::default();
+            };
+            return self
+                .indexed_project_ai_history_summary(AIHistoryProjectRequest {
+                    id: project.id,
+                    name: project.name,
+                    path: project_path.to_owned(),
+                })
+                .ok()
+                .and_then(|s| s.snapshot)
+                .map(crate::ai_history::project_summary_from_normalized_snapshot)
+                .unwrap_or_default();
+        }
         load_ai_history(&self.support_dir, project_path)
     }
 
@@ -78,6 +100,18 @@ impl RuntimeService {
     }
 
     pub fn reload_memory(&self, project_id: Option<&str>) -> MemorySummary {
+        if let Some(m) = &self.machine {
+            if m.identity.supports("workspaceMemory") || project_id.is_none() {
+                return m
+                    .memory_call(MemoryAction::Summary {
+                        project_id: project_id.map(str::to_owned),
+                    })
+                    .unwrap_or_else(|error| MemorySummary {
+                        error: Some(error),
+                        ..Default::default()
+                    });
+            }
+        }
         if let Some(pid) = project_id
             && let Some(result) = self.remote_memory_read(pid, "summary", Default::default()) {
                 return match result {
@@ -115,6 +149,9 @@ impl RuntimeService {
         project_name: &str,
         workspace_path: &str,
     ) -> Option<crate::memory::MemoryLaunchArtifacts> {
+        if self.machine.is_some() {
+            return None;
+        }
         Self::prepare_memory_launch_artifacts_at(
             &self.support_dir,
             project_id,
@@ -165,6 +202,9 @@ impl RuntimeService {
         &self,
         session: &crate::ai_runtime::AISessionSnapshot,
     ) -> Result<MemoryEnqueueResult, String> {
+        if self.machine.is_some() {
+            return Err("The selected host owns the automatic memory queue.".into());
+        }
         let settings = SettingsService::new(self.support_dir.clone()).ai_settings();
         let projects = self.memory_project_workspaces();
         MemoryService::new(self.support_dir.clone()).enqueue_completed_session_if_ready(
@@ -175,6 +215,9 @@ impl RuntimeService {
     }
 
     pub fn memory_extraction_status(&self) -> Result<MemoryExtractionStatusSnapshot, String> {
+        if let Some(m) = &self.machine {
+            return m.memory_call(MemoryAction::Status);
+        }
         MemoryService::new(self.support_dir.clone()).extraction_status_snapshot()
     }
 
@@ -187,6 +230,12 @@ impl RuntimeService {
         &self,
         project_id: &str,
     ) -> Result<MemoryExtractionStatusSnapshot, String> {
+        if let Some(m) = &self.machine {
+            if !m.index.read().projects.iter().any(|p| p.id == project_id) {
+                return Err("Unknown project on the host.".into());
+            }
+            return m.memory_call(MemoryAction::Process);
+        }
         let (device_id, _path) = self
             .remote_project_for_id(project_id)
             .ok_or_else(|| "Project is not remote-hosted.".to_string())?;
@@ -200,6 +249,9 @@ impl RuntimeService {
     }
 
     pub fn automatic_memory_extraction_available(&self) -> bool {
+        if self.machine.is_some() {
+            return false;
+        }
         let settings = SettingsService::new(self.support_dir.clone()).ai_settings();
         crate::memory::extraction::select_memory_provider(
             &crate::memory::memory_config(&settings),
@@ -215,6 +267,11 @@ impl RuntimeService {
     /// processing gates bounce silently and pending tasks look stuck forever
     /// (the kimiCode-kind case: selectable nowhere, error shown nowhere).
     pub fn memory_queue_blocked_error(&self) -> Option<String> {
+        if let Some(m) = &self.machine {
+            return m
+                .memory_call(MemoryAction::QueueIssue)
+                .unwrap_or_else(|e| Some(e));
+        }
         let settings = SettingsService::new(self.support_dir.clone()).ai_settings();
         let config = crate::memory::memory_config(&settings);
         if !config.memory.enabled {
@@ -228,18 +285,27 @@ impl RuntimeService {
     }
 
     pub fn cancel_memory_extraction_queue(&self) -> Result<MemoryExtractionStatusSnapshot, String> {
+        if let Some(m) = &self.machine {
+            return m.memory_call(MemoryAction::Cancel);
+        }
         MemoryService::new(self.support_dir.clone()).cancel_extraction_queue()
     }
 
     pub fn recover_interrupted_memory_extraction_queue(
         &self,
     ) -> Result<MemoryExtractionStatusSnapshot, String> {
+        if self.machine.is_some() {
+            return Err("The selected host owns the automatic memory queue.".into());
+        }
         MemoryService::new(self.support_dir.clone()).recover_interrupted_extraction_tasks()
     }
 
     pub fn clear_memory_extraction_failures(
         &self,
     ) -> Result<MemoryExtractionStatusSnapshot, String> {
+        if let Some(m) = &self.machine {
+            return m.memory_call(MemoryAction::ClearFailures);
+        }
         MemoryService::new(self.support_dir.clone()).clear_extraction_failures()
     }
 
@@ -247,6 +313,11 @@ impl RuntimeService {
         &self,
         task_id: &str,
     ) -> Result<MemoryExtractionStatusSnapshot, String> {
+        if let Some(m) = &self.machine {
+            return m.memory_call(MemoryAction::ClearFailed {
+                task_id: task_id.into(),
+            });
+        }
         MemoryService::new(self.support_dir.clone()).clear_extraction_task(task_id, &["failed"])
     }
 
@@ -254,6 +325,11 @@ impl RuntimeService {
         &self,
         task_id: &str,
     ) -> Result<MemoryExtractionStatusSnapshot, String> {
+        if let Some(m) = &self.machine {
+            return m.memory_call(MemoryAction::ClearPending {
+                task_id: task_id.into(),
+            });
+        }
         MemoryService::new(self.support_dir.clone())
             .clear_extraction_task(task_id, &["queued", "pending"])
     }
@@ -262,12 +338,20 @@ impl RuntimeService {
         &self,
         task_id: &str,
     ) -> Result<MemoryExtractionStatusSnapshot, String> {
+        if let Some(m) = &self.machine {
+            return m.memory_call(MemoryAction::Retry {
+                task_id: task_id.into(),
+            });
+        }
         MemoryService::new(self.support_dir.clone()).retry_failed_extraction_task(task_id)
     }
 
     pub fn enqueue_automatic_memory_extraction_candidates(
         &self,
     ) -> Result<MemoryExtractionEnqueueResult, String> {
+        if self.machine.is_some() {
+            return Err("The selected host owns the automatic memory queue.".into());
+        }
         let settings = SettingsService::new(self.support_dir.clone()).ai_settings();
         let memory_service = MemoryService::new(self.support_dir.clone());
         let status = memory_service.extraction_status_snapshot()?;
@@ -296,6 +380,9 @@ impl RuntimeService {
     pub async fn process_memory_sessions_now(
         &self,
     ) -> Result<MemoryExtractionStatusSnapshot, String> {
+        if let Some(m) = &self.machine {
+            return m.memory_call(MemoryAction::Process);
+        }
         let settings = SettingsService::new(self.support_dir.clone()).ai_settings();
         let output_locale = self.memory_extraction_output_locale();
         let projects = self.memory_project_workspaces();
@@ -318,6 +405,9 @@ impl RuntimeService {
     pub async fn process_next_memory_extraction_task(
         &self,
     ) -> Result<MemoryExtractionStatusSnapshot, String> {
+        if self.machine.is_some() {
+            return Err("The selected host owns the automatic memory queue.".into());
+        }
         let settings = SettingsService::new(self.support_dir.clone()).ai_settings();
         let output_locale = self.memory_extraction_output_locale();
         let projects = self.memory_project_workspaces();
@@ -333,6 +423,9 @@ impl RuntimeService {
     pub async fn process_memory_extraction_queue(
         &self,
     ) -> Result<MemoryExtractionStatusSnapshot, String> {
+        if self.machine.is_some() {
+            return Err("The selected host owns the automatic memory queue.".into());
+        }
         let settings = SettingsService::new(self.support_dir.clone()).ai_settings();
         let output_locale = self.memory_extraction_output_locale();
         let projects = self.memory_project_workspaces();
@@ -349,6 +442,9 @@ impl RuntimeService {
         &self,
         limit: usize,
     ) -> Result<MemoryExtractionStatusSnapshot, String> {
+        if self.machine.is_some() {
+            return Err("The selected host owns the automatic memory queue.".into());
+        }
         let settings = SettingsService::new(self.support_dir.clone()).ai_settings();
         let output_locale = self.memory_extraction_output_locale();
         let projects = self.memory_project_workspaces();
@@ -445,6 +541,17 @@ impl RuntimeService {
         &self,
         request: MemoryManagementRequest,
     ) -> Result<MemoryManagementSnapshot, String> {
+        if let Some(m) = &self.machine {
+            if m.identity.supports("workspaceMemory") || request.project_id.is_none() {
+                return m.memory_call(MemoryAction::Management {
+                    project_id: request.project_id,
+                    scope: request.scope,
+                    tier: request.tier,
+                    status: request.status,
+                    limit: request.limit,
+                });
+            }
+        }
         if let Some(pid) = request.project_id.clone() {
             let mut args = serde_json::Map::new();
             args.insert("scope".to_string(), request.scope.clone().into());
@@ -471,6 +578,21 @@ impl RuntimeService {
         projects: &[ProjectInfo],
         request: MemoryManagerSnapshotRequest,
     ) -> MemoryManagerSnapshot {
+        if let Some(m) = &self.machine {
+            if m.identity.supports("workspaceMemory") || request.project_id.is_none() {
+                return m
+                    .memory_call(MemoryAction::Manager {
+                        project_id: request.project_id,
+                        scope: request.scope,
+                        tab: request.tab,
+                        limit: request.limit,
+                    })
+                    .unwrap_or_else(|error| MemoryManagerSnapshot {
+                        error: Some(error),
+                        ..Default::default()
+                    });
+            }
+        }
         if let Some(pid) = request.project_id.clone() {
             let mut args = serde_json::Map::new();
             args.insert("scope".to_string(), request.scope.clone().into());
@@ -502,6 +624,12 @@ impl RuntimeService {
         project_id: Option<&str>,
         entry_id: &str,
     ) -> Result<MemorySummary, String> {
+        if let Some(m) = &self.machine {
+            return m.memory_call(MemoryAction::Archive {
+                project_id: project_id.map(str::to_owned),
+                entry_id: entry_id.into(),
+            });
+        }
         MemoryService::new(self.support_dir.clone())
             .set_entry_status(project_id, entry_id, "archived")
     }
@@ -511,6 +639,12 @@ impl RuntimeService {
         project_id: Option<&str>,
         entry_id: &str,
     ) -> Result<MemorySummary, String> {
+        if let Some(m) = &self.machine {
+            return m.memory_call(MemoryAction::Restore {
+                project_id: project_id.map(str::to_owned),
+                entry_id: entry_id.into(),
+            });
+        }
         MemoryService::new(self.support_dir.clone())
             .set_entry_status(project_id, entry_id, "active")
     }
@@ -520,6 +654,12 @@ impl RuntimeService {
         project_id: Option<&str>,
         entry_id: &str,
     ) -> Result<MemorySummary, String> {
+        if let Some(m) = &self.machine {
+            return m.memory_call(MemoryAction::DeleteEntry {
+                project_id: project_id.map(str::to_owned),
+                entry_id: entry_id.into(),
+            });
+        }
         MemoryService::new(self.support_dir.clone()).delete_entry(project_id, entry_id)
     }
 
@@ -528,14 +668,30 @@ impl RuntimeService {
         project_id: Option<&str>,
         summary_id: &str,
     ) -> Result<MemorySummary, String> {
+        if let Some(m) = &self.machine {
+            return m.memory_call(MemoryAction::DeleteSummary {
+                project_id: project_id.map(str::to_owned),
+                summary_id: summary_id.into(),
+            });
+        }
         MemoryService::new(self.support_dir.clone()).delete_summary(project_id, summary_id)
     }
 
     pub fn delete_memory_project_profile(&self, project_id: &str) -> Result<MemorySummary, String> {
+        if let Some(m) = &self.machine {
+            return m.memory_call(MemoryAction::DeleteProfile {
+                project_id: project_id.into(),
+            });
+        }
         MemoryService::new(self.support_dir.clone()).delete_project_profile(project_id)
     }
 
     pub fn delete_memory_project(&self, project_id: &str) -> Result<MemorySummary, String> {
+        if let Some(m) = &self.machine {
+            return m.memory_call(MemoryAction::DeleteProject {
+                project_id: project_id.into(),
+            });
+        }
         MemoryService::new(self.support_dir.clone()).delete_project_memory(project_id)
     }
 
@@ -543,6 +699,13 @@ impl RuntimeService {
         &self,
         request: MemoryProjectMigrationRequest,
     ) -> Result<MemorySummary, String> {
+        if let Some(m) = &self.machine {
+            return m.memory_call(MemoryAction::Migrate {
+                from_project_id: request.from_project_id,
+                to_project_id: request.to_project_id,
+                overwrite: request.overwrite,
+            });
+        }
         MemoryService::new(self.support_dir.clone()).migrate_project_memory(request)
     }
 
@@ -550,6 +713,13 @@ impl RuntimeService {
         &self,
         request: MemorySummaryUpdateRequest,
     ) -> Result<MemorySummaryRow, String> {
+        if let Some(m) = &self.machine {
+            return m.memory_call(MemoryAction::EditSummary {
+                summary_id: request.summary_id,
+                content: request.content,
+                max_versions: request.max_versions,
+            });
+        }
         MemoryService::new(self.support_dir.clone()).update_summary(request)
     }
 
@@ -557,6 +727,11 @@ impl RuntimeService {
         &self,
         project_id: &str,
     ) -> Result<MemoryProjectProfile, String> {
+        if let Some(m) = &self.machine {
+            return m.memory_call(MemoryAction::GenerateProfile {
+                project_id: project_id.into(),
+            });
+        }
         let project = self
             .memory_project_infos()
             .into_iter()
@@ -571,6 +746,11 @@ impl RuntimeService {
         &self,
         project_id: &str,
     ) -> Result<MemoryProjectProfileRefreshResult, String> {
+        if let Some(m) = &self.machine {
+            return m.memory_call(MemoryAction::RefreshProfile {
+                project_id: project_id.into(),
+            });
+        }
         let settings = SettingsService::new(self.support_dir.clone()).ai_settings();
         let project = self
             .memory_project_infos()

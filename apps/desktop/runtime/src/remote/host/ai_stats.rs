@@ -23,6 +23,47 @@ impl RemoteHostRuntime {
             .filter(|value| !value.trim().is_empty())
             .unwrap_or(&project.id)
             .to_string();
+        if !project.runtime_target.is_local() {
+            if envelope.payload["snapshotOnly"] != true
+                || !self.workspace_owns(&project.runtime_target)
+            {
+                self.send_error(
+                    envelope,
+                    "This host does not own the requested AI session scope.",
+                );
+                return;
+            }
+            if current_session_scope_id != project.id
+                && !project_store
+                    .snapshot()
+                    .worktrees
+                    .iter()
+                    .any(|w| w.project_id == project.id && w.id == current_session_scope_id)
+            {
+                self.send_error(envelope, "Unknown WSL worktree.");
+                return;
+            }
+            let result = self
+                .workspace_wsl_client(&project.runtime_target)
+                .and_then(|client| {
+                    client.request(
+                        "ai.currentSessions",
+                        json!({"projectId":project.id,"worktreeId":current_session_scope_id}),
+                    )
+                });
+            match result {
+                Ok(payload) => self.reply_resource_payload(
+                    envelope,
+                    REMOTE_AI_STATS,
+                    REMOTE_RESOURCE_AI_STATS,
+                    Some(project_id),
+                    None,
+                    payload,
+                ),
+                Err(error) => self.send_error(envelope, &error),
+            }
+            return;
+        }
         let request = AIHistoryProjectRequest {
             id: project.id.clone(),
             name: project.name.clone(),
@@ -43,10 +84,13 @@ impl RemoteHostRuntime {
                 // Register the requesting device as a watcher of this project so
                 // we re-push fresh stats when the live AI runtime changes (and,
                 // for a cold-on-request index, once the refresh completes).
-                if let Some(device_id) = envelope
-                    .device_id
-                    .as_deref()
-                    .filter(|value| !value.trim().is_empty())
+                // A machine view refreshes its own project and worktree on
+                // invalidation. Preserve the legacy watcher of the same device.
+                if envelope.payload["snapshotOnly"] != true
+                    && let Some(device_id) = envelope
+                        .device_id
+                        .as_deref()
+                        .filter(|value| !value.trim().is_empty())
                 {
                     self.register_ai_stats_watcher(
                         &state.project_id,
@@ -130,9 +174,24 @@ impl RemoteHostRuntime {
         watchers.retain(|_, devices| !devices.is_empty());
     }
 
+    fn notify_machine_sessions(&self, project: Option<&str>) {
+        for device in self
+            .resource_subscriptions
+            .devices_for(REMOTE_RESOURCE_PROJECTS, None, None)
+        {
+            self.send(
+                codux_protocol::workspace::SESSIONS_CHANGED,
+                Some(&device),
+                None,
+                json!({"projectId":project}),
+            );
+        }
+    }
+
     /// Re-push fresh `ai.stats` to every watcher. Called when the live AI runtime
     /// state changes so remote views tick like the desktop's local view.
     pub fn push_ai_stats_to_watchers(&self) {
+        self.notify_machine_sessions(None);
         let snapshot = match self.ai_stats_watchers.lock() {
             Ok(watchers) => watchers.clone(),
             Err(_) => return,
@@ -152,6 +211,7 @@ impl RemoteHostRuntime {
             Ok(watchers) => watchers.clone(),
             Err(_) => return,
         };
+        self.notify_machine_sessions(Some(&state.project_id));
         self.push_ai_stats_for_project(&state.project_id, &snapshot);
     }
 
@@ -219,12 +279,14 @@ impl RemoteHostRuntime {
             .as_ref()
             .map(|provider| provider.current_sessions(current_session_scope_id))
             .unwrap_or_default();
-        runtime_ai_stats::ai_stats_payload_from_state(
+        let mut payload = runtime_ai_stats::ai_stats_payload_from_state(
             project_id,
             project_name,
             state,
             current_sessions,
-        )
+        )?;
+        payload["worktreeId"] = json!(current_session_scope_id);
+        Ok(payload)
     }
 
     /// Serve the full `AIHistoryProjectState` for a desktop controller, indexed

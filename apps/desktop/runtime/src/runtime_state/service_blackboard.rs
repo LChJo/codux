@@ -5,7 +5,8 @@ impl RuntimeService {
         operation: &str,
         mut payload: Value,
     ) -> Result<Value, String> {
-        if matches!(operation, "refresh" | "poll")
+        if self.machine.is_none()
+            && matches!(operation, "refresh" | "poll")
             && matches!(project.runtime_target, ProjectRuntimeTarget::Local)
         {
             return serde_json::to_value(codux_runtime_live::blackboard::poll_snapshot(
@@ -24,7 +25,27 @@ impl RuntimeService {
         }
         payload["projectId"] = project.id.clone().into();
         payload["projectPath"] = project.path.clone().into();
-        match self.hosted_runtime_for_target_blocking(&project.runtime_target)? {
+        let runtime = if let Some(machine) = &self.machine {
+            let index = machine.index.read();
+            if !index.projects.iter().any(|p| {
+                p.id == project.id
+                    && p.path == project.path
+                    && p.runtime_target == project.runtime_target
+            }) {
+                return Err("Unknown remote blackboard project.".into());
+            }
+            if index.wsl_projects.contains(&project.id) {
+                Some(HostedProjectRuntime::Wsl(HostedWsl::Paired {
+                    machine: machine.clone(),
+                    project_id: project.id.clone(),
+                }))
+            } else {
+                Some(HostedProjectRuntime::Remote(machine.controller()?))
+            }
+        } else {
+            self.hosted_runtime_for_target_blocking(&project.runtime_target)?
+        };
+        match runtime {
             Some(HostedProjectRuntime::Wsl(client)) => {
                 client.request(&format!("blackboard.{operation}"), payload)
             }

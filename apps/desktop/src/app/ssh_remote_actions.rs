@@ -377,6 +377,13 @@ impl CoduxApp {
             }
         };
         let requested_id = request.id.clone();
+        if self.runtime_service.machine_identity().is_some() {
+            return self.change_machine_profile(
+                true,
+                move |svc| svc.upsert_ssh_profile(request).map(|_| ()),
+                cx,
+            );
+        }
         match self.runtime_service.upsert_ssh_profile(request) {
             Ok(snapshot) => {
                 self.state.ssh = self.runtime_service.reload_ssh(self.runtime.root.clone());
@@ -390,6 +397,7 @@ impl CoduxApp {
                 self.normalize_selected_ssh_profile();
                 self.ssh_draft_open = false;
                 self.status_message = "SSH profile saved".to_string();
+                self.runtime_service.notify_profiles_changed();
                 publish_ssh_update();
                 publish_child_window_update(ChildWindowUpdateKind::Ssh);
                 if self.window_mode == AppWindowMode::SshProfileEditor {
@@ -415,8 +423,16 @@ impl CoduxApp {
             self.invalidate_remote_panel(cx);
             return;
         };
+        if self.runtime_service.machine_identity().is_some() {
+            return self.change_machine_profile(
+                false,
+                move |svc| svc.delete_ssh_profile(profile_id).map(|_| ()),
+                cx,
+            );
+        }
         match self.runtime_service.delete_ssh_profile(profile_id) {
             Ok(_) => {
+                self.runtime_service.notify_profiles_changed();
                 self.state.ssh = self.runtime_service.reload_ssh(self.runtime.root.clone());
                 self.normalize_selected_ssh_profile();
                 self.ssh_draft_open = false;
@@ -1244,6 +1260,11 @@ impl CoduxApp {
         let mut changed_worktree_projects = HashMap::new();
         for event in &remote_events {
             match event {
+                RemoteHostEvent::ProfilesChanged => self.install_machine_profiles(cx),
+                RemoteHostEvent::WorkspaceSettingsChanged => {
+                    self.apply_settings_summary(self.runtime_service.reload_settings());
+                    self.invalidate_ui_region(cx, UiRegion::WorkspaceBody);
+                }
                 RemoteHostEvent::Summary(remote) => {
                     remote_summary_events += 1;
                     self.state.remote = remote.as_ref().clone();
@@ -1341,6 +1362,14 @@ impl CoduxApp {
             {
                 self.process_queued_memory_extraction_async(cx);
             }
+        }
+        if ai_activity_changed
+            || pane_lifecycle_changed
+            || applied_pet_events > 0
+            || applied_pet_update_events > 0
+            || applied_runtime_pet_update
+        {
+            self.runtime_service.notify_machine_activity();
         }
         let changed = applied_project_events > 0
             || applied_file_events > 0

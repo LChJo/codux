@@ -74,6 +74,7 @@ pub(in crate::app) fn settings_with_active_restart_locked_values(
 }
 
 pub struct CoduxApp {
+    pub(in crate::app) machine: super::machine::MachineWindow,
     pub(in crate::app) blackboard: super::blackboard::BlackboardWorkspace,
     pub(in crate::app) trigger_workspace: super::triggers::TriggerWorkspaceState,
     pub(in crate::app) window_mode: AppWindowMode,
@@ -99,14 +100,6 @@ pub struct CoduxApp {
     pub(in crate::app) terminal_attach_in_flight: std::collections::HashSet<String>,
     pub(in crate::app) hosted_terminal_rebind_in_flight: HashSet<ProjectRuntimeTarget>,
     pub(in crate::app) terminal_manager: Arc<TerminalManager>,
-    /// Remote-hosted terminals restored at boot. Boot runs during construction,
-    /// before a `Context<Self>` exists to drive the async attach chokepoint, so
-    /// they are collected here and attached once via `attach_boot_pending_terminals`
-    /// right after the entity is created. Empty for the common local-only boot.
-    pub(in crate::app) boot_pending_terminals: Vec<(
-        codux_runtime::terminal_pty::TerminalPtyConfig,
-        crate::terminal::PendingTerminalAttach,
-    )>,
     pub(in crate::app) terminal_layout_loading: bool,
     pub(in crate::app) terminal_layout_runtime_revision: Option<(String, u64)>,
     pub(in crate::app) active_terminal_id: usize,
@@ -797,7 +790,9 @@ pub(in crate::app) fn resize_git_credentials_window(window: &mut Window, expande
 
 impl Drop for CoduxApp {
     fn drop(&mut self) {
-        if self.window_mode == AppWindowMode::Main {
+        if self.window_mode == AppWindowMode::Main
+            && self.runtime_service.machine_identity().is_none()
+        {
             self.shutdown_runtime_state_from_drop();
         }
     }

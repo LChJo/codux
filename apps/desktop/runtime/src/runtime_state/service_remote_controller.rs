@@ -185,17 +185,11 @@ impl RuntimeService {
 
     /// Fetch a remote host's identity/capabilities (also a reachability check).
     pub fn remote_host_info(&self, device_id: &str) -> Result<serde_json::Value, String> {
-        self.remote_controllers
-            .controller_for(device_id)?
-            .host_info()
+        self.remote_controller_for_device(device_id)?.host_info()
     }
 
-    pub fn remote_host_info_blocking(
-        &self,
-        device_id: &str,
-    ) -> Result<serde_json::Value, String> {
-        self.remote_controllers
-            .controller_for_blocking(device_id, REMOTE_CONNECT_TIMEOUT)?
+    pub fn remote_host_info_blocking(&self, device_id: &str) -> Result<serde_json::Value, String> {
+        self.remote_controller_for_device_blocking(device_id)?
             .host_info()
     }
 
@@ -203,8 +197,7 @@ impl RuntimeService {
         &self,
         device_id: &str,
     ) -> Result<codux_protocol::RemoteHostMetrics, String> {
-        self.remote_controllers
-            .controller_for_blocking(device_id, REMOTE_CONNECT_TIMEOUT)?
+        self.remote_controller_for_device_blocking(device_id)?
             .host_metrics()
     }
 
@@ -214,6 +207,12 @@ impl RuntimeService {
         &self,
         device_id: &str,
     ) -> Result<std::sync::Arc<crate::remote::RemoteController>, String> {
+        if let Some(m) = &self.machine {
+            if m.identity.host.device_id != device_id {
+                return Err("Computer identity does not match this workspace.".into());
+            }
+            return m.controller();
+        }
         self.remote_controllers.controller_for(device_id)
     }
 
@@ -228,18 +227,21 @@ impl RuntimeService {
         &self,
         device_id: &str,
     ) -> Result<std::sync::Arc<crate::remote::RemoteController>, String> {
+        if self.machine.is_some() {
+            return self.remote_controller_for_device(device_id);
+        }
         self.remote_controllers
             .controller_for_blocking(device_id, REMOTE_CONNECT_TIMEOUT)
     }
 
-    /// The device hosting the project at `project_path`, if it is a remote
-    /// project. Used to route a project's domains over the controller.
-    pub(crate) fn host_device_for_project_path(&self, project_path: &str) -> Option<String> {
-        self.remote_project_for_path(project_path)
-            .map(|(device_id, _)| device_id)
-    }
-
     pub(crate) fn remote_project_for_path(&self, project_path: &str) -> Option<(String, String)> {
+        if let Some(m) = &self.machine {
+            return m
+                .index
+                .read()
+                .project_for_path(project_path, self.machine_project_id.as_deref())
+                .map(|p| (m.identity.host.device_id.clone(), p.id.clone()));
+        }
         crate::project_store::ProjectStore::new(self.support_dir.clone())
             .projects_snapshot()
             .into_iter()
@@ -256,6 +258,15 @@ impl RuntimeService {
     /// if it is remote-hosted. Memory methods key on project id; the host needs
     /// the path to resolve its own project (its memory store uses host ids).
     pub(crate) fn remote_project_for_id(&self, project_id: &str) -> Option<(String, String)> {
+        if let Some(m) = &self.machine {
+            return m
+                .index
+                .read()
+                .projects
+                .iter()
+                .find(|p| p.id == project_id)
+                .map(|p| (m.identity.host.device_id.clone(), p.path.clone()));
+        }
         crate::project_store::ProjectStore::new(self.support_dir.clone())
             .projects_snapshot()
             .into_iter()
@@ -277,11 +288,23 @@ impl RuntimeService {
         include_cached: bool,
     ) -> Option<Result<Vec<crate::ai_history::AIHistoryCurrentSessionView>, String>> {
         let (device_id, project_id) = self.remote_project_for_path(project_path)?;
-        let controller = match self.remote_controllers.controller_for(&device_id) {
+        let controller = match self.remote_controller_for_device(&device_id) {
             Ok(controller) => controller,
             Err(error) => return Some(Err(error)),
         };
-        Some(controller.ai_stats(&project_id, scope_id).map(|payload| {
+        let result = if self
+            .machine_identity()
+            .is_some_and(|i| i.supports("sessionSnapshots"))
+        {
+            controller.machine_request(
+                codux_protocol::REMOTE_AI_STATS,
+                codux_protocol::REMOTE_AI_STATS,
+                json!({"projectId":project_id,"worktreeId":scope_id,"snapshotOnly":true}),
+            )
+        } else {
+            controller.ai_stats(&project_id, scope_id)
+        };
+        Some(result.map(|payload| {
             crate::ai_history::ai_current_session_views(
                 codux_runtime_core::ai_stats::current_sessions_from_payload(&payload),
                 include_cached,
@@ -297,9 +320,16 @@ impl RuntimeService {
         project_path: &str,
         include_cached: bool,
     ) -> Option<Vec<crate::ai_history::AIHistoryCurrentSessionView>> {
-        let device_id = self.host_device_for_project_path(project_path)?;
-        let controller = self.remote_controllers.controller_for(&device_id).ok()?;
-        let payload = controller.drain_pushed_ai_stats().pop()?;
+        if self.machine.is_some() {
+            return None;
+        }
+        let (device_id, project_id) = self.remote_project_for_path(project_path)?;
+        let controller = self.remote_controller_for_device(&device_id).ok()?;
+        let payload = controller
+            .drain_pushed_ai_stats()
+            .into_iter()
+            .rev()
+            .find(|v| v["projectId"].as_str() == Some(&project_id))?;
         Some(crate::ai_history::ai_current_session_views(
             codux_runtime_core::ai_stats::current_sessions_from_payload(&payload),
             include_cached,
@@ -315,8 +345,13 @@ impl RuntimeService {
         op: &str,
         mut args: serde_json::Map<String, serde_json::Value>,
     ) -> Option<Result<serde_json::Value, String>> {
-        let (device_id, project_path) = self.remote_project_for_id(project_id)?;
-        let controller = match self.remote_controllers.controller_for(&device_id) {
+        let Some((device_id, project_path)) = self.remote_project_for_id(project_id) else {
+            return self
+                .machine
+                .as_ref()
+                .map(|_| Err("Unknown project on this computer.".into()));
+        };
+        let controller = match self.remote_controller_for_device(&device_id) {
             Ok(controller) => controller,
             Err(error) => return Some(Err(error)),
         };

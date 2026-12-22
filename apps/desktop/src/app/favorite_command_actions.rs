@@ -1,6 +1,9 @@
 use super::favorite_command_column::favorite_text;
 use super::*;
-use codux_runtime::favorite_commands::{FavoriteCommand, FavoriteCommandStore};
+use codux_runtime::{
+    favorite_commands::FavoriteCommand,
+    runtime_state::WorkspaceCommandStore as FavoriteCommandStore,
+};
 use gpui_component::{
     Selectable, WindowExt,
     dialog::{DialogAction, DialogClose, DialogFooter},
@@ -22,10 +25,14 @@ struct FavoriteCommandEditor {
     global: bool,
     store: std::result::Result<FavoriteCommandStore, String>,
     error: Option<String>,
+    saving: bool,
 }
 
 impl FavoriteCommandEditor {
-    fn save(&mut self, cx: &mut Context<Self>) -> bool {
+    fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.saving {
+            return false;
+        }
         let command = FavoriteCommand {
             id: self.id.clone(),
             title: self.name.read(cx).value().to_string(),
@@ -36,6 +43,37 @@ impl FavoriteCommandEditor {
                 self.project_id.clone()
             },
         };
+        if let Ok(store) = &self.store
+            && store.remote()
+        {
+            self.saving = true;
+            let store = store.clone();
+            let handle = window.window_handle();
+            cx.spawn(async move |this: gpui::WeakEntity<Self>, cx| {
+                let result =
+                    codux_runtime::async_runtime::spawn_blocking(move || store.upsert(command))
+                        .await
+                        .map_err(|e| e.to_string())
+                        .and_then(|r| r);
+                let close = this
+                    .update(cx, |view, cx| {
+                        view.saving = false;
+                        if let Err(reason) = result {
+                            view.error = Some(favorite_text(&view.language, &reason, &reason));
+                            cx.notify();
+                            false
+                        } else {
+                            true
+                        }
+                    })
+                    .unwrap_or(false);
+                if close {
+                    let _ = handle.update(cx, |_, window, cx| window.close_dialog(cx));
+                }
+            })
+            .detach();
+            return false;
+        }
         let result = self
             .store
             .as_ref()
@@ -172,6 +210,7 @@ impl CoduxApp {
             global,
             store,
             error: None,
+            saving: false,
         });
         window.open_dialog(cx, move |dialog, _, _| {
             let save_view = view.clone();
@@ -183,7 +222,9 @@ impl CoduxApp {
                     save_label.clone(),
                     cancel_label.clone(),
                 ))
-                .on_ok(move |_, _, cx| save_view.update(cx, |editor, cx| editor.save(cx)))
+                .on_ok(move |_, window, cx| {
+                    save_view.update(cx, |editor, cx| editor.save(window, cx))
+                })
                 .child(view.clone())
         });
         name_focus.update(cx, |input, cx| input.focus(window, cx));
@@ -264,8 +305,10 @@ impl CoduxApp {
         let delete_label = self.text("common.delete", "Delete");
         let cancel_label = self.text("common.cancel", "Cancel");
         let app = cx.entity();
+        let original = self.runtime_service.clone();
         window.open_dialog(cx, move |dialog, _, _| {
             let app = app.clone();
+            let original = original.clone();
             let id = command.id.clone();
             dialog
                 .title(title.clone())
@@ -276,6 +319,27 @@ impl CoduxApp {
                 ))
                 .on_ok(move |_, _, cx| {
                     app.update(cx, |app, cx| {
+                        if !app.runtime_service.same_workspace(&original) {
+                            return true;
+                        }
+                        if original.machine_identity().is_some() {
+                            let service = original.clone();
+                            let id = id.clone();
+                            cx.spawn(async move |this: gpui::WeakEntity<CoduxApp>, cx| {
+                                let result =
+                                    codux_runtime::async_runtime::spawn_blocking(move || {
+                                        service.favorite_command_store()?.remove(&id)
+                                    })
+                                    .await
+                                    .map_err(|e| e.to_string())
+                                    .and_then(|r| r);
+                                if let Err(error) = result {
+                                    let _ = this.update(cx, |app, cx| app.show_toast(error, cx));
+                                }
+                            })
+                            .detach();
+                            return true;
+                        }
                         match app
                             .runtime_service
                             .favorite_command_store()

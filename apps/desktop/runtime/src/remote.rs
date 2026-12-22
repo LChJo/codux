@@ -3,8 +3,13 @@ mod controller_manager;
 mod controller_store;
 mod crypto;
 mod devices;
+mod desktop;
+pub use codux_protocol::desktop::{DesktopLaunch, DesktopMode, DesktopState, DesktopStatus};
+pub use desktop::{DesktopSettings, DesktopChange, desktop_origin};
 mod envelope;
 mod host;
+pub(crate) mod operations;
+mod domains;
 mod protocol;
 mod registration;
 mod relay;
@@ -24,7 +29,12 @@ pub use controller::{
 pub use controller_manager::{ControllerLinkPath, ControllerLinkState, RemoteControllerManager};
 pub use controller_store::{RemoteControllerStore, SavedRemoteHost, SavedRemoteTransport};
 pub use crypto::remote_host_name;
-pub use host::RemoteHostRuntime;
+pub use host::{RemoteHostRuntime, WorkspaceCall, WorkspaceCommand};
+pub use codux_protocol::workspace::{
+    DbQuery, DbExecute, DbRows, MemoQuery, MemoUpdate, TaskMemo, WorkspaceSettings, WorkspacePatch,
+    StatisticsMode, StatsRange, StatsRequest, TriggerAction, TriggerApply, WriteResult,
+    OperationState, OperationQuery,
+};
 pub use protocol::REMOTE_PROTOCOL_VERSION;
 pub use relay::{
     GLOBAL_RELAY_SERVER_URL, normalize_remote_relay_preset, remote_relay_preset_for_url,

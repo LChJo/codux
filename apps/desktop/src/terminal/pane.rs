@@ -179,6 +179,8 @@ impl TerminalPane {
                 session: session.clone(),
             },
             PendingTerminalAttach {
+                existing_only: false,
+                joined: false,
                 session,
                 output_tx,
                 session_event_tx,
@@ -271,17 +273,54 @@ impl TerminalPane {
         terminal_config: TerminalConfig,
         pending: PendingTerminalAttach,
     ) -> Result<String> {
+        if pending.joined {
+            return pending
+                .terminal_id
+                .ok_or_else(|| anyhow::anyhow!("Missing shared terminal id"));
+        }
         let initial_layout = pending.wait_for_initial_layout();
+        if pending.session.detached() {
+            anyhow::bail!("The terminal view has closed.");
+        }
         let config = terminal_pty_config_with_view(pty_config, &terminal_config);
         let mut remote_config = config.clone();
         if let Some((cols, rows)) = initial_layout {
             remote_config.cols = Some(cols);
             remote_config.rows = Some(rows);
         }
+        if pending.existing_only {
+            let id = config
+                .terminal_id
+                .clone()
+                .ok_or_else(|| anyhow::anyhow!("Missing terminal identity"))?;
+            // The proof-bearing buffer request registers a viewer on the host.
+            // Never issue a create if the host session ended after terminal.list.
+            if !hosted_terminal_exists(controller.as_ref(), &id).map_err(anyhow::Error::msg)? {
+                anyhow::bail!("The remote terminal has ended.");
+            }
+            if pending.session.detached() {
+                anyhow::bail!("The terminal view has closed.");
+            }
+            if let Some((cols, rows)) = initial_layout {
+                controller.terminal_resize(&id, cols, rows);
+            }
+            pending.session.attach_hosted(
+                controller,
+                id.clone(),
+                pending.output_tx,
+                pending.session_event_tx,
+                pending.session_event_wake_tx,
+                remote_config,
+            );
+            return Ok(id);
+        }
         // Reserve the stable session route before create. The uncorrelated
         // create seed is compact history, not a live cursor/mode transaction;
         // the post-create authority snapshot covers all output up to its watermark.
-        let pre_registered_terminal_id = config.terminal_id.clone();
+        let pre_registered_terminal_id = config
+            .terminal_id
+            .clone()
+            .filter(|_| config.runtime_target.remote_device_id().is_none());
         if let Some(terminal_id) = pre_registered_terminal_id.as_deref() {
             controller.register_terminal_frames(terminal_id, Box::new(|_| {}));
             let emit = terminal_ui_event_sink(pending.session_event_tx.clone(), pending.session_event_wake_tx.clone());
@@ -375,6 +414,8 @@ impl TerminalPane {
 }
 
 pub struct PendingTerminalAttach {
+    existing_only: bool,
+    joined: bool,
     session: TerminalSessionBinding,
     output_tx: flume::Sender<RuntimeTerminalOutput>,
     session_event_tx: flume::Sender<TerminalUiEvent>,
@@ -384,6 +425,10 @@ pub struct PendingTerminalAttach {
 }
 
 impl PendingTerminalAttach {
+    pub(crate) fn existing_only(mut self) -> Self {
+        self.existing_only = true;
+        self
+    }
     pub fn terminal_id(&self) -> Option<&str> {
         self.terminal_id.as_deref()
     }
@@ -446,6 +491,7 @@ impl Write for TerminalSessionWriter {
 
 #[derive(Clone)]
 struct TerminalSessionBinding {
+    view: Option<uuid::Uuid>,
     inner: Arc<Mutex<TerminalSessionBindingInner>>,
 }
 
@@ -455,6 +501,7 @@ struct TerminalSessionBinding {
 /// controller after a reconnect (rebind to the same runtime session).
 #[derive(Clone)]
 struct HostedTerminalBackend {
+    stream: Option<u64>,
     controller: Arc<dyn RuntimeTerminalController>,
     session_id: String,
     output_tx: flume::Sender<RuntimeTerminalOutput>,
@@ -506,6 +553,9 @@ fn restore_hosted_session(
     if hosted_terminal_exists(controller, current_session_id)? {
         return Ok(current_session_id.to_string());
     }
+    if config.runtime_target.remote_device_id().is_some() {
+        return Err("The remote terminal has ended.".into());
+    }
     let pre_registered_terminal_id = config.terminal_id.as_deref();
     if let Some(terminal_id) = pre_registered_terminal_id {
         register_hosted_terminal(
@@ -540,11 +590,16 @@ fn hosted_terminal_exists(
                     .or_else(|| terminal.get("sessionId"))
                     .and_then(|value| value.as_str())
                     == Some(session_id)
+                    && terminal
+                        .get("isRunning")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(true)
             })
         }))
 }
 
 struct TerminalSessionBindingInner {
+    views: HostedViewSet,
     session: Option<Arc<TerminalPtySession>>,
     hosted: Option<HostedTerminalBackend>,
     pending_match_config: Option<TerminalPtyConfig>,
@@ -583,9 +638,16 @@ impl TerminalSessionBinding {
 
     fn pending(config: TerminalPtyConfig) -> (Self, mpsc::Receiver<(u16, u16)>) {
         let (initial_layout_tx, initial_layout_rx) = mpsc::channel();
+        let mut views = HostedViewSet::default();
+        let view = config
+            .runtime_target
+            .remote_device_id()
+            .map(|_| views.add());
         (
             Self {
+                view,
                 inner: Arc::new(Mutex::new(TerminalSessionBindingInner {
+                    views,
                     session: None,
                     hosted: None,
                     pending_match_config: Some(config),
@@ -601,7 +663,9 @@ impl TerminalSessionBinding {
 
     fn attached(session: Arc<TerminalPtySession>) -> Self {
         Self {
+            view: None,
             inner: Arc::new(Mutex::new(TerminalSessionBindingInner {
+                views: Default::default(),
                 session: Some(session),
                 hosted: None,
                 pending_match_config: None,
@@ -632,6 +696,10 @@ impl TerminalSessionBinding {
         Ok(())
     }
 
+    fn detached(&self) -> bool {
+        self.view.is_some() && self.inner.lock().views.positions.is_empty()
+    }
+
     /// Wire this pending binding to a hosted runtime session.
     fn attach_hosted(
         &self,
@@ -644,27 +712,40 @@ impl TerminalSessionBinding {
     ) {
         let (pending_writes, last_resize) = {
             let mut inner = self.inner.lock();
-            if let Some(hosted) = &inner.hosted {
-                if !Arc::ptr_eq(&hosted.controller, &controller) || hosted.session_id != session_id
-                {
-                    unregister_hosted_terminal(hosted.controller.as_ref(), &hosted.session_id);
-                    register_hosted_terminal(
-                        controller.as_ref(),
-                        &session_id,
-                        &output_tx,
-                        &session_event_tx,
-                        &session_event_wake_tx,
-                    );
-                }
-            } else {
-                let tx = output_tx.clone();
-                controller.register_terminal_recovery(&session_id, Box::new(move |frame| {
-                    let _ = tx.send(frame);
-                }));
-                let emit = terminal_ui_event_sink(session_event_tx.clone(), session_event_wake_tx.clone());
-                controller.register_terminal_events(&session_id, Box::new(move |event| { emit(event); }));
+            if self.view.is_some() && inner.views.positions.is_empty() {
+                return;
             }
+            if let Some(hosted) = &inner.hosted {
+                if Arc::ptr_eq(&hosted.controller, &controller) && hosted.session_id == session_id {
+                    return;
+                }
+                if let Some(token) = hosted.stream {
+                    hosted
+                        .controller
+                        .unbind_terminal_stream(&hosted.session_id, token);
+                } else {
+                    unregister_hosted_terminal(hosted.controller.as_ref(), &hosted.session_id);
+                }
+            }
+            let tx = output_tx.clone();
+            let output = Box::new(move |frame| {
+                let _ = tx.send(frame);
+            });
+            let stream = if inner.hosted.is_none() && self.view.is_some() {
+                controller.bind_initial_stream(&session_id, output)
+            } else {
+                controller.bind_terminal_stream(&session_id, output)
+            };
+            let emit =
+                terminal_ui_event_sink(session_event_tx.clone(), session_event_wake_tx.clone());
+            controller.register_terminal_events(
+                &session_id,
+                Box::new(move |event| {
+                    emit(event);
+                }),
+            );
             inner.hosted = Some(HostedTerminalBackend {
+                stream,
                 controller: controller.clone(),
                 session_id: session_id.clone(),
                 output_tx,
@@ -685,8 +766,8 @@ impl TerminalSessionBinding {
         }
     }
 
-    /// Rebind a hosted terminal to its runtime's current controller. A runtime
-    /// restart loses the PTY, so recreate its stable id from the saved config.
+    /// A paired host owns the process. Only a local hosted runtime can
+    /// recreate a missing PTY from the saved config during reconnect.
     fn rebind_hosted(&self, controller: Arc<dyn RuntimeTerminalController>) -> bool {
         let (
             old_controller,
@@ -721,6 +802,9 @@ impl TerminalSessionBinding {
 
         let binding = self.clone();
         codux_runtime::async_runtime::spawn_blocking(move || {
+            if binding.detached() {
+                return;
+            }
             let next_session_id = restore_hosted_session(
                 controller.as_ref(),
                 &old_session_id,
@@ -733,16 +817,20 @@ impl TerminalSessionBinding {
                 binding.finish_hosted_rebind(&old_session_id, None, None, None, None, None);
                 return;
             };
-            // Stop the previous producer before installing the new recovery forwarder.
-            unregister_hosted_terminal(old_controller.as_ref(), &old_session_id);
-            binding.finish_hosted_rebind(
+            // The model unbinds only its own token in finish_hosted_rebind.
+            if config.runtime_target.remote_device_id().is_none() {
+                unregister_hosted_terminal(old_controller.as_ref(), &old_session_id);
+            }
+            if !binding.finish_hosted_rebind(
                 &old_session_id,
                 Some(controller.clone()),
                 Some(session_id.clone()),
                 Some(output_tx),
                 Some(session_event_tx),
                 Some(session_event_wake_tx),
-            );
+            ) {
+                return;
+            }
             if old_session_id != session_id {
                 unregister_hosted_terminal(controller.as_ref(), &old_session_id);
             }
@@ -761,14 +849,17 @@ impl TerminalSessionBinding {
         output_tx: Option<flume::Sender<RuntimeTerminalOutput>>,
         session_event_tx: Option<flume::Sender<TerminalUiEvent>>,
         session_event_wake_tx: Option<flume::Sender<()>>,
-    ) {
+    ) -> bool {
         let mut inner = self.inner.lock();
+        if self.view.is_some() && inner.views.positions.is_empty() {
+            return false;
+        }
         let Some(hosted) = inner.hosted.as_mut() else {
-            return;
+            return false;
         };
         if hosted.session_id != expected_session_id {
             hosted.reconnecting = false;
-            return;
+            return false;
         }
         let mut reconnected = None;
         if let (
@@ -784,13 +875,29 @@ impl TerminalSessionBinding {
             session_event_tx,
             session_event_wake_tx,
         ) {
-            if session_id == expected_session_id {
+            if let Some(token) = hosted.stream.take() {
+                hosted
+                    .controller
+                    .unbind_terminal_stream(&hosted.session_id, token);
+            }
+            if session_id == expected_session_id
+                || hosted.config.runtime_target.remote_device_id().is_some()
+            {
                 let tx = output_tx.clone();
-                controller.register_terminal_recovery(&session_id, Box::new(move |frame| {
-                    let _ = tx.send(frame);
-                }));
-                let emit = terminal_ui_event_sink(session_event_tx.clone(), session_event_wake_tx.clone());
-                controller.register_terminal_events(&session_id, Box::new(move |event| { emit(event); }));
+                hosted.stream = controller.bind_terminal_stream(
+                    &session_id,
+                    Box::new(move |frame| {
+                        let _ = tx.send(frame);
+                    }),
+                );
+                let emit =
+                    terminal_ui_event_sink(session_event_tx.clone(), session_event_wake_tx.clone());
+                controller.register_terminal_events(
+                    &session_id,
+                    Box::new(move |event| {
+                        emit(event);
+                    }),
+                );
             } else {
                 register_hosted_terminal(controller.as_ref(), &session_id, &output_tx,
                     &session_event_tx, &session_event_wake_tx);
@@ -810,7 +917,9 @@ impl TerminalSessionBinding {
         if let Some((event_tx, wake_tx)) = reconnected {
             let _ = event_tx.send(TerminalUiEvent::Reconnected);
             let _ = wake_tx.try_send(());
+            return true;
         }
+        false
     }
 
     fn hosted_runtime_target(&self) -> Option<ProjectRuntimeTarget> {
@@ -869,6 +978,9 @@ impl TerminalSessionBinding {
     }
 
     fn resize(&self, cols: u16, rows: u16) -> Result<()> {
+        if !self.may_resize() {
+            return Ok(());
+        }
         let (session, hosted, initial_layout_tx) = {
             let mut inner = self.inner.lock();
             inner.last_resize = Some((cols, rows));
@@ -957,6 +1069,12 @@ impl TerminalSessionBinding {
     }
 
     fn record_layout(&self, cols: u16, rows: u16) -> TerminalLayoutRecord {
+        if !self.may_resize() {
+            return TerminalLayoutRecord {
+                initialized: false,
+                resized: false,
+            };
+        }
         let (initial_layout_tx, record) = {
             let mut inner = self.inner.lock();
             let previous = inner.last_resize;

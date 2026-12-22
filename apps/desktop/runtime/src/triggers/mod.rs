@@ -254,7 +254,8 @@ fn validate_data(data: &TriggerData) -> Result<(), String> {
     Ok(())
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum TerminalState {
     Idle,
     Busy,
@@ -313,6 +314,17 @@ impl TriggerEngine {
             ..Default::default()
         })
     }
+    pub fn project_revision(&self, id: &str) -> u64 {
+        // Revisions remain stable across host restarts and distinguish edits
+        // made locally as well as changes from another controller.
+        let Some(project) = self.project(id) else {
+            return 0;
+        };
+        let digest =
+            crate::remote::operations::digest(project).expect("serializable trigger project");
+        u64::from_le_bytes(digest[..8].try_into().unwrap())
+    }
+
     pub fn project(&self, id: &str) -> Option<&TriggerProject> {
         self.data.projects.get(id)
     }

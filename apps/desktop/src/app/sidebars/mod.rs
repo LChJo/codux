@@ -138,6 +138,11 @@ impl CoduxApp {
                 .selected_project
                 .as_ref()
                 .and_then(|project| project.remote_device_id().map(str::to_string))
+                .or_else(|| {
+                    self.runtime_service
+                        .machine_identity()
+                        .map(|m| m.host.device_id.clone())
+                })
                 .map(server_info::ServerInfoTarget::Remote)
                 .unwrap_or(server_info::ServerInfoTarget::Local),
         }

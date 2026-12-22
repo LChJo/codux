@@ -1,5 +1,7 @@
 use super::terminal_dispatch::sanitized_remote_upload_name;
 use super::*;
+use codux_protocol::RemotePeerRoute;
+use codux_remote_transport::RemotePeerEvent;
 
 // Only terminal operations share a FIFO. Git, files and other synchronous
 // control handlers must not block terminal input or transport.ping.
@@ -67,13 +69,75 @@ impl RemoteHostRuntime {
         device: String,
         data: Vec<u8>,
     ) {
-        if generation != self.connection_generation.load(Ordering::SeqCst) {
+        self.enqueue_peer_message(generation, device, data, None)
+    }
+
+    fn handle_peer(self: &Arc<Self>, generation: u64, event: RemotePeerEvent) {
+        let route = |peer_id| RemotePeerRoute {
+            transport_generation: generation,
+            peer_id,
+        };
+        match event {
+            RemotePeerEvent::Message {
+                peer_id,
+                device_id,
+                data,
+            } => self.enqueue_peer_message(generation, device_id, data, Some(route(peer_id))),
+            RemotePeerEvent::Closed { peer_id, device_id } => {
+                let route = route(peer_id);
+                {
+                    let mut registry = self.managed_desktop.lock().unwrap();
+                    registry.retire(&device_id, Some(route));
+                    self.publish_desktop_counts(&registry);
+                }
+                if let Ok(mut guard) = self.receive_seq_by_device.lock() {
+                    guard.remove(&(device_id.clone(), Some(route)));
+                }
+            }
+        }
+    }
+
+    pub(super) fn route_active(&self, request: &RemoteEnvelope) -> bool {
+        request
+            .route
+            .is_none_or(|r| self.peer_active(r, request.device_id.as_deref().unwrap_or_default()))
+    }
+
+    pub(super) fn peer_active(&self, route: RemotePeerRoute, device: &str) -> bool {
+        route.transport_generation == self.connection_generation.load(Ordering::SeqCst)
+            && self
+                .transport
+                .lock()
+                .ok()
+                .and_then(|t| t.clone())
+                .is_some_and(|t| t.peer_active(route.peer_id, device))
+    }
+
+    pub(crate) fn retire_device(&self, device: &str) {
+        self.authorization.refresh_after_persisted_write();
+        self.managed_desktop.lock().unwrap().retire(device, None);
+        let transport = self.transport.lock().ok().and_then(|t| t.clone());
+        if let Some(t) = transport {
+            t.retire_device(device)
+        }
+    }
+
+    fn enqueue_peer_message(
+        self: &Arc<Self>,
+        generation: u64,
+        device: String,
+        data: Vec<u8>,
+        route: Option<RemotePeerRoute>,
+    ) {
+        if generation != self.connection_generation.load(Ordering::SeqCst)
+            || route.is_some_and(|r| !self.peer_active(r, &device))
+        {
             return;
         }
         let epoch = self.incoming_messages.epoch(&device);
         // Apply the receive guard before independent handlers can overtake one
         // another. Terminal frames are then enqueued before any task is spawned.
-        let Some(envelope) = self.prepare_transport_message(&device, &data) else {
+        let Some(envelope) = self.prepare_transport_message(&device, &data, route) else {
             return;
         };
         let runtime = Arc::clone(self);
@@ -122,6 +186,18 @@ impl RemoteHostRuntime {
         request_id: Option<&str>,
         payload: Value,
     ) -> bool {
+        self.send_on_route(None, kind, device_id, session_id, request_id, payload)
+    }
+
+    pub(super) fn send_on_route(
+        &self,
+        route: Option<RemotePeerRoute>,
+        kind: &str,
+        device_id: Option<&str>,
+        session_id: Option<&str>,
+        request_id: Option<&str>,
+        payload: Value,
+    ) -> bool {
         let Some(data) =
             self.outgoing_transport_text(kind, device_id, session_id, request_id, payload)
         else {
@@ -146,7 +222,17 @@ impl RemoteHostRuntime {
             return false;
         };
         let bytes = data.into_bytes();
-        let ok = if codux_protocol::is_terminal_stream_message(kind) {
+        let ok = if let Some(route) = route {
+            route.transport_generation == self.connection_generation.load(Ordering::SeqCst)
+                && device_id.is_some_and(|d| {
+                    transport.send_peer(
+                        route.peer_id,
+                        d,
+                        bytes,
+                        codux_protocol::is_terminal_stream_message(kind),
+                    )
+                })
+        } else if codux_protocol::is_terminal_stream_message(kind) {
             transport.send_terminal(bytes, device_id)
         } else {
             transport.send(bytes, device_id)
@@ -292,6 +378,11 @@ impl RemoteHostRuntime {
     }
 
     pub(super) fn take_transport(&self) -> Option<Arc<dyn RemoteTransport>> {
+        {
+            let mut registry = self.managed_desktop.lock().unwrap();
+            registry.stop_transport();
+            self.publish_desktop_counts(&registry);
+        }
         self.transport
             .lock()
             .ok()
@@ -386,6 +477,7 @@ impl RemoteHostRuntime {
             return Ok(());
         }
         let weak_for_message = Arc::downgrade(self);
+        let weak_for_peer = Arc::downgrade(self);
         let weak_for_upload = Arc::downgrade(self);
         let weak_for_state = Arc::downgrade(self);
         let weak_for_pairing = Arc::downgrade(self);
@@ -399,6 +491,11 @@ impl RemoteHostRuntime {
             Arc::new(move |device_id, data| {
                 if let Some(runtime) = weak_for_message.upgrade() {
                     runtime.enqueue_transport_message(generation, device_id, data);
+                }
+            }),
+            Arc::new(move |event| {
+                if let Some(runtime) = weak_for_peer.upgrade() {
+                    runtime.handle_peer(generation, event);
                 }
             }),
             Arc::new(move |upload| {
@@ -452,13 +549,18 @@ impl RemoteHostRuntime {
     }
 
     pub(super) fn handle_transport_message(self: Arc<Self>, device_id: String, data: Vec<u8>) {
-        let Some(envelope) = self.prepare_transport_message(&device_id, &data) else {
+        let Some(envelope) = self.prepare_transport_message(&device_id, &data, None) else {
             return;
         };
         self.dispatch_transport_envelope(&device_id, envelope);
     }
 
-    fn prepare_transport_message(&self, device_id: &str, data: &[u8]) -> Option<RemoteEnvelope> {
+    fn prepare_transport_message(
+        &self,
+        device_id: &str,
+        data: &[u8],
+        route: Option<RemotePeerRoute>,
+    ) -> Option<RemoteEnvelope> {
         let Ok(mut raw) = serde_json::from_slice::<RemoteEnvelope>(data) else {
             crate::runtime_trace::runtime_trace(
                 "remote",
@@ -474,6 +576,7 @@ impl RemoteHostRuntime {
         if !device_id.trim().is_empty() {
             raw.device_id = Some(device_id.to_owned());
         }
+        raw.route = route;
         let envelope = {
             if let Some(seq) = raw.seq {
                 let Ok(mut received) = self.receive_seq_by_device.lock() else {
@@ -487,7 +590,7 @@ impl RemoteHostRuntime {
                     return None;
                 };
                 let guard = received
-                    .entry(device_id.to_owned())
+                    .entry((device_id.to_owned(), route))
                     .or_insert_with(|| RemoteSequenceGuard::new(128));
                 if !guard.accept(&raw.kind, raw.session_id.as_deref(), Some(seq)) {
                     crate::runtime_trace::runtime_trace(
@@ -506,6 +609,9 @@ impl RemoteHostRuntime {
     }
 
     fn dispatch_transport_envelope(self: &Arc<Self>, device_id: &str, envelope: RemoteEnvelope) {
+        if !self.route_active(&envelope) {
+            return;
+        }
         crate::runtime_trace::runtime_trace(
             "remote",
             &format!(

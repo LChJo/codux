@@ -39,7 +39,7 @@ use super::controller_store::{SavedRemoteHost, SavedRemoteTransport};
 use super::transport_factory::RemoteTransportFactory;
 use crate::runtime_terminal::{RuntimeTerminalBaseline, RuntimeTerminalFrameForwarder, RuntimeTerminalOutput, RuntimeTerminalRecoveryAck};
 
-const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
+pub(super) const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 const CONTROLLER_EVENT_LIMIT: usize = 1024;
 /// Memory reads run inside the project-switch load on the single blocking
 /// worker. A host that doesn't implement memory (e.g. a desktop host) never
@@ -196,6 +196,7 @@ pub(super) fn new_device_id() -> String {
 }
 
 struct Waiter {
+    require_id: bool,
     request_id: String,
     expect: String,
     tx: Sender<Result<Value, String>>,
@@ -204,15 +205,38 @@ struct Waiter {
 type TerminalSink = Box<dyn Fn(Value) + Send + Sync>;
 type TerminalOutputForwarder = Box<dyn Fn(Vec<u8>) + Send + Sync>;
 
+struct MachineListener {
+    sender: flume::Sender<(String, Value)>,
+    resources: std::collections::HashSet<(String, Option<String>)>,
+}
+
+impl MachineListener {
+    fn new(sender: flume::Sender<(String, Value)>) -> Self {
+        Self {
+            sender,
+            resources: Default::default(),
+        }
+    }
+}
+
+struct PendingResponse {
+    id: String,
+    receiver: mpsc::Receiver<Result<Value, String>>,
+}
+
 #[derive(Default)]
 struct ControllerInner {
     waiters: Mutex<Vec<Waiter>>,
+    // Independent listeners keep machine windows from draining events owned by
+    // hosted projects, pairing dialogs or another window.
+    machine_listeners: Mutex<HashMap<u64, MachineListener>>,
     events: Mutex<VecDeque<(String, Value)>>,
     // Raw full-envelope sink (used by tests that drive a RemoteOutputRouter).
     terminal_sink: Mutex<Option<TerminalSink>>,
     // Per-session byte forwarders for terminal.output — the desktop terminal UI
     // registers one per remote session and the model parses the bytes itself.
     terminal_outputs: Mutex<HashMap<String, RuntimeTerminalFrameForwarder>>,
+    shared_streams: Mutex<HashMap<String, u64>>,
     terminal_recoveries: Mutex<HashMap<String, TerminalRecovery>>,
 }
 
@@ -229,6 +253,9 @@ struct TerminalRecovery {
     sequence: u64,
     failed: bool,
     committed: bool,
+    fresh_screen: bool,
+    #[cfg(feature = "smoke-loopback")]
+    commits: u64,
     history_proof: Option<codux_protocol::TerminalHistoryProof>,
     snapshot_id: Option<String>,
     chunks: BTreeMap<u64, Value>,
@@ -248,6 +275,9 @@ impl TerminalRecovery {
             sequence: 0,
             failed: false,
             committed: false,
+            fresh_screen: false,
+            #[cfg(feature = "smoke-loopback")]
+            commits: 0,
             history_proof: None,
             snapshot_id: None,
             chunks: BTreeMap::new(),
@@ -338,13 +368,27 @@ impl TerminalRecovery {
             self.fail(payload["baselineError"].as_str().unwrap_or("Host rejected terminal history recovery"), forward);
             return;
         }
-        let proof = match codux_protocol::validate_terminal_history_proof(session_id, request_id, &payload) {
-            Ok(proof) => proof,
-            Err(message) => { self.fail(message, forward); return; }
-        };
-        if proof.history_scope == codux_protocol::TerminalHistoryScope::Screen {
+        let proof =
+            match codux_protocol::validate_paired_history_proof(session_id, request_id, &payload) {
+                Ok(proof) => proof,
+                Err(message) => {
+                    self.fail(message, forward);
+                    return;
+                }
+            };
+        if proof.history_scope == codux_protocol::TerminalHistoryScope::Screen && !self.fresh_screen
+        {
             // This viewer keeps its retained history and cannot merge a
             // screen-only baseline with it, so it stays a reported failure.
+            #[cfg(feature = "smoke-loopback")]
+            if std::env::var_os("CODUX_T36_HOSTED_ROOT").is_some()
+                && std::env::var_os("CODUX_T36_RETENTION").is_some()
+            {
+                println!(
+                    "retention refusal generation={} scope=screen",
+                    self.generation
+                );
+            }
             self.fail("Hosted recovery received a screen-only baseline; this viewer requires proven history", forward);
             return;
         }
@@ -458,7 +502,14 @@ impl TerminalRecovery {
             }
         }
         self.committed = true;
-        for frame in frames { forward(frame); }
+        self.fresh_screen = false;
+        #[cfg(feature = "smoke-loopback")]
+        {
+            self.commits += 1;
+        }
+        for frame in frames {
+            forward(frame);
+        }
     }
 }
 
@@ -470,6 +521,7 @@ impl Drop for TerminalRecovery {
 }
 
 impl ControllerInner {
+    #[cfg(test)]
     fn begin_terminal_recovery(&self, session_id: &str, request_id: &str) {
         self.terminal_recoveries.lock().unwrap().insert(session_id.to_owned(), TerminalRecovery::new(request_id));
     }
@@ -561,10 +613,11 @@ impl ControllerInner {
                             .position(|waiter| waiter.request_id == request_id)
                     })
                     .or_else(|| {
-                        request_id
-                            .is_none()
-                            .then_some(0)
-                            .filter(|_| !waiters.is_empty())
+                        if request_id.is_none() {
+                            waiters.iter().position(|waiter| !waiter.require_id)
+                        } else {
+                            None
+                        }
                     });
                 if let Some(index) = index {
                     let waiter = waiters.remove(index);
@@ -578,12 +631,54 @@ impl ControllerInner {
                 }
             } else if let Some(index) = waiters.iter().position(|waiter| {
                 request_id.map_or_else(
-                    || waiter.expect == kind,
+                    || !waiter.require_id && waiter.expect == kind,
                     |request_id| waiter.request_id == request_id && waiter.expect == kind,
                 )
             }) {
                 let waiter = waiters.remove(index);
                 let _ = waiter.tx.send(Ok(payload));
+                return;
+            }
+        }
+        // A late one-time credential must never enter generic event queues.
+        if kind == codux_protocol::desktop::DESKTOP_OPENED {
+            return;
+        }
+        if request_id.is_none()
+            && matches!(
+                kind.as_str(),
+                REMOTE_PROJECT_LIST
+                    | REMOTE_TERMINAL_LIST
+                    | REMOTE_TERMINAL_STATUS
+                    | REMOTE_WORKTREE_LIST
+                    | REMOTE_WORKTREE_UPDATED
+                    | REMOTE_AI_STATS
+                    | "desktop.revoked"
+                    | "trigger.changed"
+                    | "workspace.stats.changed"
+                    | codux_protocol::workspace::SESSIONS_CHANGED
+                    | "workspace.profiles.changed"
+                    | "workspace.activity.changed"
+                    | "workspace.favorites.changed"
+            )
+        {
+            let listeners = self.machine_listeners.lock().unwrap();
+            for listener in listeners.values() {
+                let _ = listener.sender.send((kind.clone(), payload.clone()));
+            }
+            if !listeners.is_empty()
+                && matches!(
+                    kind.as_str(),
+                    REMOTE_PROJECT_LIST
+                        | "desktop.revoked"
+                        | "trigger.changed"
+                        | "workspace.stats.changed"
+                        | codux_protocol::workspace::SESSIONS_CHANGED
+                        | "workspace.profiles.changed"
+                        | "workspace.activity.changed"
+                        | "workspace.favorites.changed"
+                )
+            {
                 return;
             }
         }
@@ -814,10 +909,42 @@ impl RemoteController {
         payload: Value,
         timeout: Duration,
     ) -> Result<Value, String> {
+        self.request_inner(expect, kind, payload, timeout, false)
+    }
+
+    pub(crate) fn machine_request(
+        &self,
+        expect: &str,
+        kind: &str,
+        payload: Value,
+    ) -> Result<Value, String> {
+        self.request_inner(expect, kind, payload, DEFAULT_REQUEST_TIMEOUT, true)
+    }
+
+    fn request_inner(
+        &self,
+        expect: &str,
+        kind: &str,
+        payload: Value,
+        timeout: Duration,
+        require_id: bool,
+    ) -> Result<Value, String> {
+        let pending = self.start_request(expect, kind, payload, require_id)?;
+        self.finish_request(pending, expect, timeout)
+    }
+
+    fn start_request(
+        &self,
+        expect: &str,
+        kind: &str,
+        payload: Value,
+        require_id: bool,
+    ) -> Result<PendingResponse, String> {
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         let request_id = id.to_string();
         let (tx, rx) = mpsc::channel();
         self.inner.waiters.lock().unwrap().push(Waiter {
+            require_id,
             request_id: request_id.clone(),
             expect: expect.to_string(),
             tx,
@@ -834,10 +961,22 @@ impl RemoteController {
             self.inner.remove_waiter(&request_id);
             return Err(format!("failed to send {kind} to remote host"));
         }
-        match rx.recv_timeout(timeout) {
+        Ok(PendingResponse {
+            id: request_id,
+            receiver: rx,
+        })
+    }
+
+    fn finish_request(
+        &self,
+        pending: PendingResponse,
+        expect: &str,
+        timeout: Duration,
+    ) -> Result<Value, String> {
+        match pending.receiver.recv_timeout(timeout) {
             Ok(result) => result,
             Err(_) => {
-                self.inner.remove_waiter(&request_id);
+                self.inner.remove_waiter(&pending.id);
                 Err(format!("timed out waiting for {expect} from remote host"))
             }
         }
@@ -889,7 +1028,7 @@ impl RemoteController {
         events.retain(|(kind, payload)| {
             if matches!(
                 kind.as_str(),
-                REMOTE_WORKTREE_UPDATED | REMOTE_TERMINAL_LIST
+                REMOTE_WORKTREE_LIST | REMOTE_WORKTREE_UPDATED | REMOTE_TERMINAL_LIST
             ) {
                 updates.push((kind.clone(), payload.clone()));
                 false
@@ -1226,6 +1365,66 @@ impl RemoteController {
         required_remote_result(value, "AI session")
     }
 
+    pub(crate) fn listen_machine(&self) -> (u64, flume::Receiver<(String, Value)>) {
+        let id = self.next_id.fetch_add(1, Ordering::SeqCst);
+        let (tx, rx) = flume::unbounded();
+        self.inner
+            .machine_listeners
+            .lock()
+            .unwrap()
+            .insert(id, MachineListener::new(tx));
+        (id, rx)
+    }
+
+    /// The host owns a subscription per resource key and device. Serialize only
+    /// the enqueue with detach so an old window cannot unsubscribe a newer one.
+    pub(crate) fn subscribe_machine(
+        &self,
+        id: u64,
+        resource: &str,
+        project: Option<&str>,
+        expect: &str,
+        mut payload: Value,
+    ) -> Result<Value, String> {
+        let pending = {
+            let mut listeners = self.inner.machine_listeners.lock().unwrap();
+            let view = listeners.get_mut(&id).ok_or("Computer view has closed.")?;
+            payload["resource"] = json!(resource);
+            if let Some(project) = project {
+                payload["projectId"] = json!(project);
+            }
+            let pending = self.start_request(
+                expect,
+                codux_protocol::REMOTE_RESOURCE_SUBSCRIBE,
+                payload,
+                true,
+            )?;
+            view.resources
+                .insert((resource.to_owned(), project.map(str::to_owned)));
+            pending
+        };
+        self.finish_request(pending, expect, DEFAULT_REQUEST_TIMEOUT)
+    }
+
+    pub(crate) fn unlisten_machine(&self, id: u64) {
+        let mut listeners = self.inner.machine_listeners.lock().unwrap();
+        let Some(view) = listeners.remove(&id) else {
+            return;
+        };
+        for key in view.resources {
+            if listeners
+                .values()
+                .any(|other| other.resources.contains(&key))
+            {
+                continue;
+            }
+            self.fire(
+                codux_protocol::REMOTE_RESOURCE_UNSUBSCRIBE,
+                json!({"resource":key.0,"projectId":key.1}),
+            );
+        }
+    }
+
     pub fn project_list(&self) -> Result<Value, String> {
         self.request(REMOTE_PROJECT_LIST, REMOTE_PROJECT_LIST, json!({}))
     }
@@ -1323,11 +1522,83 @@ impl RemoteController {
         }
     }
 
-    pub fn register_terminal_recovery(&self, session_id: &str, forwarder: RuntimeTerminalFrameForwarder) {
+    #[cfg(feature = "smoke-loopback")]
+    pub fn smoke_stream(&self, id: &str) -> Option<(u64, String, u64, u64)> {
+        let token = self.inner.shared_streams.lock().ok()?.get(id).copied()?;
+        let recoveries = self.inner.terminal_recoveries.lock().ok()?;
+        let recovery = recoveries.get(id)?;
+        Some((
+            token,
+            recovery.generation.clone(),
+            recovery.commits,
+            recovery.sequence,
+        ))
+    }
+
+    pub(crate) fn bind_shared_stream(
+        &self,
+        id: &str,
+        forwarder: RuntimeTerminalFrameForwarder,
+    ) -> u64 {
+        self.bind_stream(id, forwarder, false)
+    }
+
+    pub(crate) fn bind_stream(
+        &self,
+        id: &str,
+        forwarder: RuntimeTerminalFrameForwarder,
+        fresh: bool,
+    ) -> u64 {
+        let mut streams = self.inner.shared_streams.lock().unwrap();
+        let token = self.next_id.fetch_add(1, Ordering::SeqCst);
+        streams.insert(id.into(), token);
+        self.recover_stream(id, forwarder, fresh);
+        token
+    }
+
+    pub(crate) fn release_shared_stream(&self, id: &str, token: u64, detach: bool) {
+        let mut streams = self.inner.shared_streams.lock().unwrap();
+        if streams.get(id) != Some(&token) {
+            return;
+        }
+        self.fire(
+            codux_protocol::REMOTE_TERMINAL_VIEWPORT_RELEASE,
+            json!({"sessionId":id}),
+        );
+        if detach {
+            streams.remove(id);
+            self.unregister_terminal_output(id);
+            self.fire(
+                codux_protocol::REMOTE_RESOURCE_UNSUBSCRIBE,
+                json!({"resource":codux_protocol::REMOTE_RESOURCE_TERMINALS,"sessionId":id}),
+            );
+        }
+    }
+
+    pub fn register_terminal_recovery(
+        &self,
+        session_id: &str,
+        forwarder: RuntimeTerminalFrameForwarder,
+    ) {
+        self.recover_stream(session_id, forwarder, false)
+    }
+
+    fn recover_stream(
+        &self,
+        session_id: &str,
+        forwarder: RuntimeTerminalFrameForwarder,
+        fresh: bool,
+    ) {
         let request_id = uuid::Uuid::new_v4().to_string();
         {
             let mut guard = self.inner.terminal_outputs.lock().unwrap();
-            self.inner.begin_terminal_recovery(session_id, &request_id);
+            let mut recovery = TerminalRecovery::new(&request_id);
+            recovery.fresh_screen = fresh;
+            self.inner
+                .terminal_recoveries
+                .lock()
+                .unwrap()
+                .insert(session_id.to_owned(), recovery);
             guard.insert(session_id.to_owned(), forwarder);
         }
         let transport = Arc::downgrade(&self.transport);
@@ -1338,7 +1609,10 @@ impl RemoteController {
                 "sessionId": session_id, "offset": 0, "maxChars": REMOTE_TERMINAL_BUFFER_MAX_CHARS,
                 "tail": true, "requestId": request_id, "chunkChars": 16384,
                 "historyProofVersion": codux_protocol::TERMINAL_HISTORY_PROOF_VERSION,
-            }), None);
+                "retainedGridVersion": codux_protocol::RETAINED_GRID_VERSION,
+            }),
+            None,
+        );
         crate::async_runtime::spawn(async move {
             let mut id = request_id;
             let mut attempt = 0;
@@ -1388,7 +1662,11 @@ impl RemoteController {
                 }
                 id = uuid::Uuid::new_v4().to_string();
                 request["payload"]["requestId"] = json!(id);
-                recoveries.insert(session_id.clone(), TerminalRecovery::new(&id));
+                let mut next = TerminalRecovery::new(&id);
+                next.fresh_screen = recoveries
+                    .get(&session_id)
+                    .is_some_and(|prior| prior.fresh_screen && !prior.committed);
+                recoveries.insert(session_id.clone(), next);
             }
         });
     }
@@ -1494,7 +1772,7 @@ impl RemoteController {
     }
 
     /// Send an envelope without awaiting a reply.
-    fn fire(&self, kind: &str, payload: Value) -> bool {
+    pub(crate) fn fire(&self, kind: &str, payload: Value) -> bool {
         let envelope = self.envelope_with_request_id(kind, payload, None);
         match serde_json::to_vec(&envelope) {
             Ok(bytes) => self.transport.send(bytes, None),
@@ -1642,6 +1920,7 @@ mod e2e {
             let host = Shared::connect_host(
                 &config,
                 RemoteHostTransportHandlers {
+                    on_peer: None,
                     on_message,
                     on_upload: Arc::new(|_| Ok(())),
                     on_state: Arc::new(|_, _| {}),
@@ -1758,6 +2037,7 @@ mod e2e {
             let host = codux_remote_transport::RemoteTransportFactory::connect_host(
                 &config,
                 RemoteHostTransportHandlers {
+                    on_peer: None,
                     on_message,
                     on_upload: Arc::new(|_| Ok(())),
                     on_state: Arc::new(|_, _| {}),
@@ -1886,6 +2166,7 @@ mod e2e {
             let host = codux_remote_transport::RemoteTransportFactory::connect_host(
                 &config,
                 RemoteHostTransportHandlers {
+                    on_peer: None,
                     on_message,
                     on_upload: Arc::new(|_| Ok(())),
                     on_state: Arc::new(|_, _| {}),
@@ -2046,6 +2327,7 @@ mod e2e {
             let host = codux_remote_transport::RemoteTransportFactory::connect_host(
                 &config,
                 RemoteHostTransportHandlers {
+                    on_peer: None,
                     on_message,
                     on_upload: Arc::new(|_| Ok(())),
                     on_state: Arc::new(|_, _| {}),
@@ -2190,6 +2472,12 @@ mod tests {
                 self.inner.route(&serde_json::to_vec(&response).unwrap());
             };
             match envelope.get("type").and_then(Value::as_str) {
+                Some(codux_protocol::REMOTE_RESOURCE_SUBSCRIBE) => {
+                    reply(
+                        REMOTE_WORKTREE_LIST,
+                        json!({"projectId":envelope["payload"]["projectId"]}),
+                    );
+                }
                 Some(REMOTE_TERMINAL_CREATE) => {
                     reply(REMOTE_TERMINAL_CREATED, json!({ "sessionId": "session-1" }));
                 }
@@ -2228,11 +2516,95 @@ mod tests {
     fn waiter(inner: &ControllerInner, expect: &str) -> mpsc::Receiver<Result<Value, String>> {
         let (tx, rx) = mpsc::channel();
         inner.waiters.lock().unwrap().push(Waiter {
+            require_id: false,
             request_id: "1".to_string(),
             expect: expect.to_string(),
             tx,
         });
         rx
+    }
+
+    #[test]
+    fn project_push_never_completes_a_machine_request_or_steals_another_view() {
+        let inner = ControllerInner::default();
+        let (response, rx) = mpsc::channel();
+        inner.waiters.lock().unwrap().push(Waiter {
+            request_id: "id".into(),
+            require_id: true,
+            expect: REMOTE_PROJECT_LIST.into(),
+            tx: response,
+        });
+        let (a, a_rx) = flume::unbounded();
+        let (b, b_rx) = flume::unbounded();
+        inner
+            .machine_listeners
+            .lock()
+            .unwrap()
+            .extend([(1, MachineListener::new(a)), (2, MachineListener::new(b))]);
+        inner.route(br#"{"type":"project.list","payload":{"version":3}}"#);
+        assert!(rx.try_recv().is_err());
+        assert_eq!(a_rx.try_recv().unwrap().1["version"], 3);
+        assert_eq!(b_rx.try_recv().unwrap().1["version"], 3);
+        inner.route(br#"{"type":"project.list","requestId":"id","payload":{"version":2}}"#);
+        assert_eq!(rx.try_recv().unwrap().unwrap()["version"], 2);
+        assert!(a_rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn machine_listeners_release_only_their_last_resource_and_drop_unmatched_tickets() {
+        let inner = Arc::new(ControllerInner::default());
+        let transport = Arc::new(CapturingReplyTransport::new(inner.clone()));
+        let controller = RemoteController {
+            device_id: "paired".into(),
+            inner: inner.clone(),
+            transport: transport.clone(),
+            next_id: AtomicU64::new(1),
+        };
+        let (a, first) = controller.listen_machine();
+        let (b, second) = controller.listen_machine();
+        for (view, project) in [(a, "p"), (a, "p"), (a, "q"), (b, "p")] {
+            let snapshot = controller
+                .subscribe_machine(
+                    view,
+                    codux_protocol::REMOTE_RESOURCE_WORKTREES,
+                    Some(project),
+                    REMOTE_WORKTREE_LIST,
+                    json!({}),
+                )
+                .unwrap();
+            assert_eq!(snapshot["projectId"], project);
+        }
+        let dropped = || {
+            transport
+                .sent()
+                .into_iter()
+                .filter(|e| e["type"] == codux_protocol::REMOTE_RESOURCE_UNSUBSCRIBE)
+                .map(|e| e["payload"]["projectId"].clone())
+                .collect::<Vec<_>>()
+        };
+        controller.unlisten_machine(a);
+        controller.unlisten_machine(a);
+        assert_eq!(dropped(), [json!("q")]);
+        assert!(
+            controller
+                .subscribe_machine(
+                    a,
+                    codux_protocol::REMOTE_RESOURCE_WORKTREES,
+                    Some("q"),
+                    REMOTE_WORKTREE_LIST,
+                    json!({})
+                )
+                .is_err()
+        );
+        inner.route(
+            br#"{"type":"desktop.opened","requestId":"expired","payload":{"ticket":"discard"}}"#,
+        );
+        assert!(controller.drain_events().is_empty() && second.is_empty());
+        inner.route(br#"{"type":"worktree.list","payload":{"projectId":"p"}}"#);
+        assert!(first.is_disconnected());
+        assert_eq!(second.try_recv().unwrap().0, REMOTE_WORKTREE_LIST);
+        controller.unlisten_machine(b);
+        assert_eq!(dropped(), [json!("q"), json!("p")]);
     }
 
     #[test]
@@ -2261,11 +2633,13 @@ mod tests {
         {
             let mut waiters = inner.waiters.lock().unwrap();
             waiters.push(Waiter {
+                require_id: false,
                 request_id: "request-1".to_string(),
                 expect: REMOTE_MEMORY_RESULT.to_string(),
                 tx: tx1,
             });
             waiters.push(Waiter {
+                require_id: false,
                 request_id: "request-2".to_string(),
                 expect: REMOTE_MEMORY_RESULT.to_string(),
                 tx: tx2,
@@ -2370,6 +2744,30 @@ mod tests {
         inner
             .route(br#"{"type":"terminal.output","sessionId":"session-1","payload":{"data":"y"}}"#);
         assert!(rx.recv_timeout(Duration::from_millis(100)).is_err());
+    }
+
+    #[test]
+    fn stale_stream_token_cannot_remove_a_new_recovery_or_viewport() {
+        let inner = Arc::new(ControllerInner::default());
+        let controller = RemoteController {
+            transport: Arc::new(NoopTransport),
+            device_id: "paired".into(),
+            inner: inner.clone(),
+            next_id: AtomicU64::new(1),
+        };
+        let a = controller.bind_shared_stream("x", Box::new(|_| {}));
+        let b = controller.bind_shared_stream("x", Box::new(|_| {}));
+        assert_ne!(a, b);
+        controller.release_shared_stream("x", a, true);
+        controller.release_shared_stream("x", a, false);
+        assert_eq!(inner.shared_streams.lock().unwrap()["x"], b);
+        assert!(inner.terminal_outputs.lock().unwrap().contains_key("x"));
+        assert!(inner.terminal_recoveries.lock().unwrap().contains_key("x"));
+        controller.release_shared_stream("x", b, false);
+        assert!(inner.terminal_recoveries.lock().unwrap().contains_key("x"));
+        controller.release_shared_stream("x", b, true);
+        assert!(inner.terminal_outputs.lock().unwrap().is_empty());
+        assert!(inner.terminal_recoveries.lock().unwrap().is_empty());
     }
 
     #[test]
@@ -2666,6 +3064,26 @@ mod tests {
         recovery.poll_ack(&forward);
         assert!(rx.try_recv().unwrap().baseline.unwrap().is_err());
         assert!(rx.try_recv().is_err(), "no prefix of an inconsistent held batch may escape");
+    }
+
+    #[test]
+    fn terminal_output_recovery_fresh_model_accepts_proven_screen_once() {
+        let mut recovery = TerminalRecovery::new("req");
+        recovery.fresh_screen = true;
+        let (tx, rx) = mpsc::channel();
+        let forward: RuntimeTerminalFrameForwarder = Box::new(move |frame| tx.send(frame).unwrap());
+        let mut screen = proven_history(json!({
+            "buffer":true,"tail":true,"requestId":"req","data":"",
+            "screenData":"key","bufferEnd":7,"outputSeq":1
+        }));
+        screen["historyScope"] = json!("screen");
+        screen["historyProof"]["historyScope"] = json!("screen");
+        screen["historyProof"]["primaryOriginComplete"] = json!(false);
+        recovery.accept("session-1", screen.clone(), &forward);
+        recovery.accept("session-1", screen, &forward);
+        let frame = rx.try_recv().unwrap();
+        assert!(frame.baseline.unwrap().is_ok());
+        assert!(rx.try_recv().is_err());
     }
 
     #[test]
@@ -3045,11 +3463,13 @@ mod tests {
         {
             let mut waiters = inner.waiters.lock().unwrap();
             waiters.push(Waiter {
+                require_id: false,
                 request_id: "1".to_string(),
                 expect: REMOTE_FILE_LIST.to_string(),
                 tx: tx1,
             });
             waiters.push(Waiter {
+                require_id: false,
                 request_id: "2".to_string(),
                 expect: REMOTE_FILE_LIST.to_string(),
                 tx: tx2,
@@ -3075,11 +3495,13 @@ mod tests {
         {
             let mut waiters = inner.waiters.lock().unwrap();
             waiters.push(Waiter {
+                require_id: false,
                 request_id: "request-1".to_string(),
                 expect: REMOTE_FILE_LIST.to_string(),
                 tx: tx1,
             });
             waiters.push(Waiter {
+                require_id: false,
                 request_id: "request-2".to_string(),
                 expect: REMOTE_FILE_LIST.to_string(),
                 tx: tx2,

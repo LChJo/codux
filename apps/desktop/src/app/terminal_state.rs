@@ -18,7 +18,7 @@ use codux_runtime::{
         normalize_split_ratios, normalize_split_tree, normalize_top_grid, single_row_top_grid,
         split_tree_leaf_count, top_grid_from_split_tree,
     },
-    terminal_pty::{TerminalManager, TerminalOutputSnapshot, TerminalPtyConfig},
+    terminal_pty::{TerminalManager, TerminalPtyConfig},
     terminal_runtime::{TerminalRuntimeSessionSummary, TerminalRuntimeSummary},
     worktree::WorktreeInfo,
 };
@@ -1053,8 +1053,6 @@ pub(in crate::app) struct SpawnTerminalTabsInput<'a> {
     pub(in crate::app) base_pty_config: &'a TerminalPtyConfig,
     pub(in crate::app) terminal_config: TerminalConfig,
     pub(in crate::app) terminal_pane_registry: &'a HashMap<String, TerminalPane>,
-    pub(in crate::app) pending_out:
-        Option<&'a mut Vec<(TerminalPtyConfig, crate::terminal::PendingTerminalAttach)>>,
 }
 
 pub(in crate::app) fn spawn_terminal_tabs<C>(
@@ -1071,7 +1069,6 @@ where
         base_pty_config,
         terminal_config,
         terminal_pane_registry,
-        mut pending_out,
     } = input;
     let (mut tabs, active_terminal_id, next_id) =
         restore_terminal_tabs_skeleton(plan, launch_context);
@@ -1085,7 +1082,6 @@ where
             base_pty_config,
             &terminal_config,
             terminal_pane_registry,
-            pending_out.as_deref_mut(),
             cx,
         )?;
     }
@@ -1098,7 +1094,6 @@ fn mount_terminal_tab_panes<C>(
     base_pty_config: &TerminalPtyConfig,
     terminal_config: &TerminalConfig,
     terminal_pane_registry: &HashMap<String, TerminalPane>,
-    mut pending_out: Option<&mut Vec<(TerminalPtyConfig, crate::terminal::PendingTerminalAttach)>>,
     cx: &mut C,
 ) -> Result<()>
 where
@@ -1126,28 +1121,9 @@ where
         }
         // Restoring a layout must never launch a shell for a dormant pane.
         // Existing views were reused above; only attach a known local session.
-        if !terminal_session_is_live(&terminal_manager, slot.terminal_id.as_deref()) {
-            continue;
-        }
-        // A remote-hosted project's terminal must open on the host. When the
-        // caller can drive the async attach chokepoint (`pending_out`), build a
-        // pending pane and defer — opening it inline would block the UI thread
-        // on a network round-trip. Local terminals (and the boot path, which has
-        // no pending sink yet) spawn the PTY synchronously as before.
         if pty_config.runtime_target.is_hosted()
-            && let Some(out) = pending_out.as_deref_mut()
+            || !terminal_session_is_live(&terminal_manager, slot.terminal_id.as_deref())
         {
-            let (pane, attach) = TerminalPane::pending_with_restored_output(
-                cx,
-                pty_config.clone(),
-                terminal_config.clone(),
-                Some(TerminalOutputSnapshot {
-                    bytes: slot.restored_output_bytes,
-                    tail: slot.restored_output_tail.clone(),
-                }),
-            );
-            slot.pane = Some(pane);
-            out.push((pty_config, attach));
             continue;
         }
         slot.pane = Some(TerminalPane::spawn_with_pty_config(

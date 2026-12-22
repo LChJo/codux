@@ -44,7 +44,9 @@ impl CoduxApp {
         // so a desktop-side create/rename/reorder/close shows up live instead of
         // only after reconnect or pull-to-refresh. Idempotent + cheap: a no-op
         // when nothing is connected/subscribed.
-        self.runtime_service.broadcast_remote_project_list();
+        if self.runtime_service.machine_identity().is_none() {
+            self.runtime_service.broadcast_remote_project_list();
+        }
     }
 
     pub(super) fn sync_project_lifecycle_state(&mut self, cx: &mut Context<Self>) {
@@ -64,15 +66,15 @@ impl CoduxApp {
         // count. Read here on the slow tick — never from a render path — because
         // link states are transient runtime data that undercounts saved hosts
         // not yet reached (and reset to empty on every app restart).
-        let saved_host_ids: Vec<String> = self
-            .runtime_service
-            .saved_remote_hosts()
-            .into_iter()
-            .map(|host| host.device_id)
-            .collect();
+        let directory = self.runtime_service.machine_hosts();
+        let saved_host_ids = directory
+            .iter()
+            .map(|host| host.device_id.clone())
+            .collect::<Vec<_>>();
+        let directory_changed = self.machine_directory_changed(directory);
         let links_changed = links != self.remote_link_states;
         let saved_changed = saved_host_ids != self.remote_saved_host_ids;
-        if !links_changed && !saved_changed {
+        if !links_changed && !saved_changed && !directory_changed {
             return;
         }
         let reconnected: Vec<String> = if links_changed {
@@ -98,6 +100,7 @@ impl CoduxApp {
         };
         self.remote_link_states = links.clone();
         self.remote_saved_host_ids = saved_host_ids;
+        self.refresh_machine_selector(cx);
         let state = self.ensure_project_list_state(cx);
         state.update(cx, |state, cx| state.set_links(links, cx));
         self.invalidate_ui(cx, [UiRegion::ProjectColumn]);

@@ -60,6 +60,7 @@ impl CoduxApp {
                 .is_some_and(|snapshot| page_matches_snapshot(snapshot, key))
         });
         let visible = owns_page
+            && !self.machine.inactive()
             && self.workspace_view == WorkspaceView::Blackboard
             && self
                 .blackboard_layout()

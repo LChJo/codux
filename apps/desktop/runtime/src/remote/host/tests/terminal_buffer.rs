@@ -397,6 +397,7 @@ fn terminal_resource_subscribe_baseline_keyframe_for_alt_screen() {
     }
 
     runtime.handle_resource_subscribe(&RemoteEnvelope {
+        route: None,
         kind: REMOTE_RESOURCE_SUBSCRIBE.to_string(),
         device_id: Some("phone-a".to_string()),
         session_id: None,
@@ -560,6 +561,7 @@ fn terminal_buffer_request_does_not_resize_remote_pty() {
         .expect("create terminal");
 
     runtime.handle_terminal_buffer(&RemoteEnvelope {
+        route: None,
         kind: "terminal.buffer".to_string(),
         device_id: Some("device-1".to_string()),
         session_id: Some(session_id.clone()),
@@ -625,6 +627,7 @@ fn terminal_subscribe_does_not_push_screen_keyframe() {
 
     transport.take_messages();
     runtime.handle_terminal_subscribe(&RemoteEnvelope {
+        route: None,
         kind: "terminal.subscribe".to_string(),
         device_id: Some("device-1".to_string()),
         session_id: Some(session_id.clone()),

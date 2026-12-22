@@ -2,6 +2,14 @@ use super::*;
 
 impl Render for CoduxApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(current) = self.machine.active_view() {
+            return div()
+                .relative()
+                .size_full()
+                .child(current)
+                .children(self.machine_overlay(cx))
+                .into_any_element();
+        }
         self.focus_root_if_needed(window, cx);
         self.ensure_appearance_sliders(cx);
 
@@ -296,6 +304,7 @@ impl Render for CoduxApp {
                 WorkspaceView::Triggers
                     | WorkspaceView::Blackboard
                     | WorkspaceView::Stats
+                    | WorkspaceView::Desktop
                     | WorkspaceView::Review
             );
         let task_column_view = show_task_column.then(|| self.task_column_view(cx));
@@ -449,6 +458,7 @@ impl Render for CoduxApp {
             .when(!cfg!(target_os = "macos"), |this| {
                 this.child(workspace_toolbar::workspace_window_controls_overlay(cx))
             })
+            .children(self.machine_overlay(cx))
             .when_some(self.toast_message.clone(), |this, message| {
                 this.child(
                     div()

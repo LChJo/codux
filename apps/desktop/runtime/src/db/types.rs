@@ -42,7 +42,7 @@ pub struct DBConnectionProfile {
     pub updated_at: i64,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DBProfileUpsertRequest {
     pub id: Option<String>,

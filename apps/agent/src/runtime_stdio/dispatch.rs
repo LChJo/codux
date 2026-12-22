@@ -141,6 +141,21 @@ impl RuntimeStdioService {
             "worktree.create" | "worktree.remove" | "worktree.merge" => {
                 self.worktree_mutation(method, params)
             }
+            "ai.currentSessions" => {
+                let id = required_str(params, "projectId")?;
+                let scope = required_str(params, "worktreeId")?;
+                let runtime = self
+                    .terminals
+                    .manager()
+                    .ai_runtime()
+                    .ok_or("AI runtime is unavailable")?;
+                let state = codux_runtime_live::ai_runtime_state::AIRuntimeStateService::new(
+                    &self.blackboard_support_dir,
+                )
+                .summary_from_runtime_snapshot(&runtime.runtime_state_snapshot());
+                let sessions = codux_runtime_live::ai_runtime_state::remote_current_sessions_from_runtime_state(&state, scope);
+                Ok(json!({"projectId":id, "worktreeId":scope, "currentSessions":sessions}))
+            }
             "ai.state" => crate::ai_stats::ai_state_payload(
                 &self.ai_history,
                 required_str(params, "projectId")?,
@@ -178,6 +193,7 @@ impl RuntimeStdioService {
                 self.terminals.manager().set_query_colors(colors);
                 Ok(Value::Null)
             }
+            "terminal.paired" => self.terminals.paired(params),
             "terminal.create" => self.terminals.create(params),
             "terminal.input" => self.terminals.input(params),
             "terminal.resize" => self.terminals.resize(params),

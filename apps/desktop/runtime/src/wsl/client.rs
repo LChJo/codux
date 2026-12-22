@@ -53,6 +53,19 @@ pub struct WslAgentWorktreeCreated {
     pub title: String,
 }
 
+type PairedObserver = Arc<dyn Fn(TerminalEvent) + Send + Sync>;
+
+#[derive(Clone)]
+pub(crate) struct WslSession {
+    pub id: String,
+    pub project_id: String,
+    pub worktree_id: String,
+    pub title: String,
+    observer: Option<PairedObserver>,
+}
+
+type PairedSessions = Arc<Mutex<HashMap<String, WslSession>>>;
+
 pub struct WslRuntimeClient {
     child: Mutex<Child>,
     stdin: Mutex<ChildStdin>,
@@ -60,6 +73,8 @@ pub struct WslRuntimeClient {
     pending: Arc<PendingRequests>,
     terminal_outputs: Arc<Mutex<HashMap<String, TerminalOutputForwarder>>>,
     terminal_events: Arc<Mutex<HashMap<String, TerminalEventForwarder>>>,
+    pub(crate) supports_paired_terminal: bool,
+    paired_sessions: PairedSessions,
     alive: Arc<AtomicBool>,
 }
 
@@ -143,10 +158,14 @@ impl WslRuntimeClient {
                 return Err(error.to_string());
             }
         };
-        match hello {
+        let supports_paired_terminal = match hello {
             RuntimeStdioFrame::Hello {
-                protocol_version, ..
-            } if protocol_version == RUNTIME_STDIO_PROTOCOL_VERSION => {}
+                protocol_version,
+                capabilities,
+                ..
+            } if protocol_version == RUNTIME_STDIO_PROTOCOL_VERSION => {
+                capabilities.iter().any(|name| name == "pairedTerminalV1")
+            }
             RuntimeStdioFrame::Hello {
                 protocol_version, ..
             } => {
@@ -160,8 +179,10 @@ impl WslRuntimeClient {
                 terminate_child(&mut child);
                 return Err("WSL runtime did not send a hello frame".to_string());
             }
-        }
+        };
         let client = Arc::new(Self {
+            supports_paired_terminal,
+            paired_sessions: Default::default(),
             child: Mutex::new(child),
             stdin: Mutex::new(stdin),
             next_request_id: AtomicU64::new(1),
@@ -183,6 +204,36 @@ impl WslRuntimeClient {
             });
         }
         Ok(client)
+    }
+
+    pub(crate) fn paired_sessions(&self) -> Vec<WslSession> {
+        self.paired_sessions
+            .lock()
+            .map(|map| map.values().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn paired_session(&self, id: &str) -> Option<WslSession> {
+        self.paired_sessions.lock().ok()?.get(id).cloned()
+    }
+
+    // A remote view observes the PTY independently of the owner's output
+    // forwarder. Detaching a viewer must never replace or unbind the desktop.
+    pub(crate) fn observe_paired_session(&self, id: &str, observer: Option<PairedObserver>) {
+        if let Ok(mut map) = self.paired_sessions.lock()
+            && let Some(session) = map.get_mut(id)
+        {
+            session.observer = observer;
+        }
+    }
+
+    pub(crate) fn release_paired_session(&self, id: &str, owner: &str) {
+        self.notify(
+            "terminal.paired",
+            serde_json::json!({
+                "action":"release","sessionId":id,"owner":owner,
+            }),
+        );
     }
 
     pub(crate) fn is_alive(&self) -> bool {
@@ -408,6 +459,7 @@ fn spawn_stdout_reader(
     let terminal_outputs = Arc::clone(&client.terminal_outputs);
     let terminal_events = Arc::clone(&client.terminal_events);
     let alive = Arc::clone(&client.alive);
+    let paired = Arc::clone(&client.paired_sessions);
     std::thread::spawn(move || {
         for line in stdout.split(b'\n') {
             let Ok(line) = line else { break };
@@ -429,6 +481,7 @@ fn spawn_stdout_reader(
                     }
                 }
                 RuntimeStdioFrame::Event { method, params } => {
+                    forward_paired_event(&paired, &method, &params);
                     if method == "terminal.output" {
                         forward_terminal_output(&terminal_outputs, &params);
                     } else if let Some(event) = terminal_event_from_stdio(&method, &params) {
@@ -443,6 +496,18 @@ fn spawn_stdout_reader(
                 _ => {}
             }
         }
+        let sessions = paired
+            .lock()
+            .map(|mut sessions| std::mem::take(&mut *sessions))
+            .unwrap_or_default();
+        for (session_id, session) in sessions {
+            if let Some(observer) = session.observer {
+                observer(TerminalEvent::Exit {
+                    session_id,
+                    exit_code: None,
+                });
+            }
+        }
         fail_runtime_state(
             &alive,
             &pending,
@@ -451,6 +516,57 @@ fn spawn_stdout_reader(
             "WSL runtime exited",
         );
     });
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn forward_paired_event(sessions: &PairedSessions, method: &str, params: &Value) {
+    let Some(id) = params["sessionId"].as_str() else {
+        return;
+    };
+    let observer = {
+        let Ok(mut sessions) = sessions.lock() else {
+            return;
+        };
+        match method {
+            "terminal.started" => {
+                let Some(project) = params["projectId"].as_str() else {
+                    return;
+                };
+                if params["isRunning"] == true {
+                    sessions.entry(id.into()).or_insert_with(|| WslSession {
+                        id: id.into(),
+                        project_id: project.into(),
+                        worktree_id: params["worktreeId"].as_str().unwrap_or(project).into(),
+                        title: params["title"].as_str().unwrap_or("Terminal").into(),
+                        observer: None,
+                    });
+                }
+                return;
+            }
+            "terminal.exit" => sessions.remove(id).and_then(|session| session.observer),
+            _ => sessions
+                .get(id)
+                .and_then(|session| session.observer.clone()),
+        }
+    };
+    let Some(observer) = observer else { return };
+    if method == "terminal.output" {
+        if let (Some(text), Some(length), Some(end)) = (
+            params["text"].as_str(),
+            params["bufferLength"].as_u64(),
+            params["bufferEnd"].as_u64(),
+        ) {
+            observer(TerminalEvent::Output {
+                session_id: id.into(),
+                text: text.into(),
+                bytes: Vec::new(),
+                buffer_length: length as usize,
+                buffer_end: end as usize,
+            });
+        }
+    } else if let Some(event) = terminal_event_from_stdio(method, params) {
+        observer(event);
+    }
 }
 
 #[cfg(any(target_os = "windows", test))]

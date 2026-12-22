@@ -180,6 +180,9 @@ impl RuntimeService {
     }
 
     pub fn set_statistics_mode(&self, mode: &str) -> Result<SettingsSummary, String> {
+        if self.machine.is_some() {
+            return Err("Workspace settings require a versioned patch.".into());
+        }
         SettingsService::new(self.support_dir.clone()).set_statistics_mode(mode)
     }
 

@@ -41,7 +41,8 @@ const STATS_FILTER_TEXT_SIZE: Rems = Rems(0.75);
 const STATS_FILTER_LINE_HEIGHT: Rems = Rems(1.0);
 const STATS_TABLE_BASE_WIDTH: f32 = 1200.0;
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(in crate::app) struct StatsWorkspaceSnapshot {
     language: String,
     include_cached: bool,
@@ -60,10 +61,11 @@ pub(in crate::app) struct StatsWorkspaceSnapshot {
     tool_rows: Vec<StatsRankRow>,
     model_rows: Vec<StatsRankRow>,
     project_rows: Vec<StatsProjectRow>,
-    fingerprint: u64,
+    pub(in crate::app) fingerprint: u64,
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct StatsRankRow {
     label: String,
     value: i64,
@@ -71,7 +73,8 @@ struct StatsRankRow {
     percent: f32,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(in crate::app) struct StatsProjectRow {
     project: String,
     project_path: String,
@@ -84,7 +87,10 @@ pub(in crate::app) struct StatsProjectRow {
     active_duration_seconds: i64,
 }
 
-#[derive(Clone, Copy, Debug, Default, Hash, PartialEq, Eq)]
+#[derive(
+    Clone, Copy, Debug, Default, Hash, PartialEq, Eq, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "camelCase")]
 struct StatsTrendBucket {
     start: i64,
     end: i64,
@@ -119,6 +125,35 @@ impl StatsWorkspaceSnapshot {
 
 impl CoduxApp {
     pub(in crate::app) fn stats_workspace_snapshot(&self) -> StatsWorkspaceSnapshot {
+        if self.runtime_service.machine_identity().is_some() {
+            let language = self.state.settings.language.clone();
+            return self
+                .machine
+                .stats
+                .clone()
+                .filter(|s| s.time_range == self.stats_time_range)
+                .map(|mut s| {
+                    s.language = language.clone();
+                    s
+                })
+                .unwrap_or_else(|| {
+                    StatsWorkspaceSnapshot::from_history(
+                        &Default::default(),
+                        &[],
+                        language,
+                        false,
+                        self.stats_time_range,
+                    )
+                });
+        }
+        self.host_stats_snapshot(self.stats_time_range, None)
+    }
+
+    pub(in crate::app) fn host_stats_snapshot(
+        &self,
+        range: StatsTimeRange,
+        include_cached: Option<bool>,
+    ) -> StatsWorkspaceSnapshot {
         let mut workspaces =
             ProjectStore::new(self.state.support_dir.clone()).project_workspaces_snapshot();
         workspaces.retain(|workspace| {
@@ -130,8 +165,9 @@ impl CoduxApp {
             &self.state.ai_global_history,
             &workspaces,
             self.state.settings.language.clone(),
-            self.state.settings.statistics_mode.trim() == "includingCache",
-            self.stats_time_range,
+            include_cached
+                .unwrap_or(self.state.settings.statistics_mode.trim() == "includingCache"),
+            range,
         )
     }
 }
@@ -286,6 +322,11 @@ pub(in crate::app) fn stats_workspace_body(
     container_width: Option<Pixels>,
     cx: &mut Context<workspace_views::StatsWorkspaceView>,
 ) -> gpui::Div {
+    let settings_host = app_entity
+        .read(cx)
+        .runtime_service
+        .machine_identity()
+        .map(|machine| machine.host.name.clone());
     div()
         .flex()
         .flex_col()
@@ -321,6 +362,18 @@ pub(in crate::app) fn stats_workspace_body(
                                 .flex_col()
                                 .gap(px(16.0))
                                 .child(stats_control_row(app_entity.clone(), &snapshot))
+                                .when_some(settings_host, |view, host| {
+                                    view.child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(stats_text(
+                                                &snapshot.language,
+                                                "remote.machine.statsScope",
+                                                "Cache preference is saved on %@.",
+                                            ).replace("%@", &host)),
+                                    )
+                                })
                                 .when(snapshot.has_incomplete_usage, |view| {
                                     view.child(div().text_size(rems(0.75)).text_color(color(theme::TEXT_MUTED)).child(
                                         stats_text(&snapshot.language, "stats.history.partial",

@@ -55,18 +55,23 @@ impl CoduxApp {
                             }
                             ProjectRuntimeTarget::Remote { device_id } => (
                                 self.runtime_service
-                                    .saved_remote_hosts()
-                                    .into_iter()
-                                    .find(|host| &host.device_id == device_id)
-                                    .map(|host| {
-                                        if host.host_name.trim().is_empty() {
-                                            host.host_id
-                                        } else {
-                                            host.host_name
-                                        }
-                                    })
+                                    .machine_identity()
+                                    .map(|i| i.host.name.clone())
                                     .unwrap_or_else(|| {
-                                        tr("project.editor.device.remote", "Device")
+                                        self.runtime_service
+                                            .saved_remote_hosts()
+                                            .into_iter()
+                                            .find(|host| &host.device_id == device_id)
+                                            .map(|host| {
+                                                if host.host_name.trim().is_empty() {
+                                                    host.host_id
+                                                } else {
+                                                    host.host_name
+                                                }
+                                            })
+                                            .unwrap_or_else(|| {
+                                                tr("project.editor.device.remote", "Device")
+                                            })
                                     }),
                                 true,
                             ),
@@ -93,16 +98,18 @@ impl CoduxApp {
                         &self.project_editor_badge_color_hex,
                         cx,
                     ))
-                    .child(project_editor_environment_field(
-                        tr("project.editor.environment", "Environment Variables"),
-                        tr("project.editor.environment.add", "Add Variable"),
-                        tr("project.editor.environment.key", "Name"),
-                        tr("project.editor.environment.value", "Value"),
-                        tr("project.editor.environment.remove", "Remove"),
-                        &self.project_editor_environment_variables,
-                        window,
-                        cx,
-                    )),
+                    .when(self.runtime_service.machine_identity().is_none(), |form| {
+                        form.child(project_editor_environment_field(
+                            tr("project.editor.environment", "Environment Variables"),
+                            tr("project.editor.environment.add", "Add Variable"),
+                            tr("project.editor.environment.key", "Name"),
+                            tr("project.editor.environment.value", "Value"),
+                            tr("project.editor.environment.remove", "Remove"),
+                            &self.project_editor_environment_variables,
+                            window,
+                            cx,
+                        ))
+                    }),
             )
             .child(dialog_footer_bar(
                 div()
@@ -170,8 +177,21 @@ impl CoduxApp {
             .flex_col()
             .gap(px(2.0))
             .p(px(8.0))
-            .overflow_y_scrollbar()
-            .child(file_picker_device_row(
+            .overflow_y_scrollbar();
+        if let Some(identity) = self.runtime_service.machine_identity() {
+            devices = devices.child(file_picker_device_row(
+                "file-picker-device-current".into(),
+                identity.host.name.clone(),
+                true,
+                cx,
+                |app, window, cx| {
+                    if let Some(target) = app.runtime_service.machine_target() {
+                        app.file_picker_switch_runtime(target, window, cx);
+                    }
+                },
+            ));
+        } else {
+            devices = devices.child(file_picker_device_row(
                 "file-picker-device-local".to_string(),
                 tr("project.editor.device.local", "Local"),
                 active_target == ProjectRuntimeTarget::Local,
@@ -180,47 +200,49 @@ impl CoduxApp {
                     app.file_picker_switch_runtime(ProjectRuntimeTarget::Local, window, cx)
                 },
             ));
-        for distribution in self.runtime_service.wsl_distributions().unwrap_or_default() {
-            let runtime_target = ProjectRuntimeTarget::Wsl {
-                distribution: distribution.name.clone(),
-            };
-            let selected = active_target == runtime_target;
-            let target = runtime_target.clone();
-            devices = devices.child(file_picker_wsl_device_row(
-                distribution.name,
-                selected,
-                cx,
-                move |app, window, cx| app.file_picker_switch_runtime(target.clone(), window, cx),
-            ));
-        }
-        for host in self.runtime_service.saved_remote_hosts() {
-            let device_id = host.device_id.clone();
-            let selected = active_target
-                == ProjectRuntimeTarget::Remote {
-                    device_id: host.device_id.clone(),
+            for distribution in self.runtime_service.wsl_distributions().unwrap_or_default() {
+                let runtime_target = ProjectRuntimeTarget::Wsl {
+                    distribution: distribution.name.clone(),
                 };
-            let label = if host.host_name.trim().is_empty() {
-                host.host_id.clone()
-            } else {
-                host.host_name.clone()
-            };
-            devices = devices.child(file_picker_device_row(
-                format!("file-picker-device-{}", host.device_id),
-                label,
-                selected,
-                cx,
-                move |app, window, cx| {
-                    app.file_picker_switch_runtime(
-                        ProjectRuntimeTarget::Remote {
-                            device_id: device_id.clone(),
-                        },
-                        window,
-                        cx,
-                    )
-                },
-            ));
+                let selected = active_target == runtime_target;
+                let target = runtime_target.clone();
+                devices = devices.child(file_picker_wsl_device_row(
+                    distribution.name,
+                    selected,
+                    cx,
+                    move |app, window, cx| {
+                        app.file_picker_switch_runtime(target.clone(), window, cx)
+                    },
+                ));
+            }
+            for host in self.runtime_service.saved_remote_hosts() {
+                let device_id = host.device_id.clone();
+                let selected = active_target
+                    == ProjectRuntimeTarget::Remote {
+                        device_id: host.device_id.clone(),
+                    };
+                let label = if host.host_name.trim().is_empty() {
+                    host.host_id.clone()
+                } else {
+                    host.host_name.clone()
+                };
+                devices = devices.child(file_picker_device_row(
+                    format!("file-picker-device-{}", host.device_id),
+                    label,
+                    selected,
+                    cx,
+                    move |app, window, cx| {
+                        app.file_picker_switch_runtime(
+                            ProjectRuntimeTarget::Remote {
+                                device_id: device_id.clone(),
+                            },
+                            window,
+                            cx,
+                        )
+                    },
+                ));
+            }
         }
-
         // Right: breadcrumb + listing + new-folder/filename rows. The listing
         // lives in a separately constrained scroll body so it cannot grow under
         // the fixed dialog footer when a folder has many entries.

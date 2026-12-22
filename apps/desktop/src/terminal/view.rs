@@ -192,6 +192,15 @@ impl TerminalView {
                 cx,
             )
         });
+        Self::from_model(model, session, config, cx)
+    }
+
+    fn from_model(
+        model: Entity<TerminalModel>,
+        session: TerminalSessionBinding,
+        config: TerminalConfig,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let blink_manager = cx.new(TerminalBlinkManager::new);
         let renderer = TerminalRenderer::new(
             config.font_family.clone(),
@@ -348,8 +357,9 @@ impl TerminalView {
     }
 
     pub fn set_render_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        let shared_visible = self.session.stream_visible(visible);
         self.model
-            .update(cx, |model, cx| model.set_render_visible(visible, cx));
+            .update(cx, |model, cx| model.set_render_visible(shared_visible, cx));
         self.blink_manager
             .update(cx, |manager, cx| manager.set_render_visible(visible, cx));
     }
@@ -1259,7 +1269,10 @@ impl TerminalView {
             let focus_handle = self.focus_handle.clone();
             self.focus_in_subscription =
                 Some(cx.on_focus(&focus_handle, window, |view, window, cx| {
-                    view.model.update(cx, |model, _| model.set_focused(true));
+                    view.model.update(cx, |model, _| {
+                        view.session.take_viewport(model);
+                        model.set_focused(true)
+                    });
                     view.blink_manager.update(cx, TerminalBlinkManager::enable);
                     view.report_focus_change(true, cx);
                     if let Some(observer) = view.focus_observer.clone() {
@@ -1274,6 +1287,7 @@ impl TerminalView {
             let focus_handle = self.focus_handle.clone();
             self.focus_out_subscription =
                 Some(cx.on_focus_out(&focus_handle, window, |view, _, _, cx| {
+                    view.session.release_viewport();
                     view.model.update(cx, |model, _| model.set_focused(false));
                     view.blink_manager.update(cx, TerminalBlinkManager::disable);
                     view.report_focus_change(false, cx);

@@ -11,6 +11,11 @@ impl CoduxApp {
         let Some(project) = self.state.selected_project.clone() else {
             return div().into_any_element();
         };
+        if self.runtime_service.machine_identity().is_some()
+            && self.trigger_workspace.remote_project.as_ref() != Some(&project.id)
+        {
+            self.load_machine_triggers(cx);
+        }
         if self
             .trigger_workspace
             .editor
@@ -180,7 +185,11 @@ impl CoduxApp {
                     )),
             )
             .when_some(
-                self.trigger_workspace.store.as_ref().err().cloned(),
+                if self.runtime_service.machine_identity().is_some() {
+                    self.trigger_workspace.remote_error.clone()
+                } else {
+                    self.trigger_workspace.store.as_ref().err().cloned()
+                },
                 |el, error| el.child(div().text_sm().text_color(cx.theme().danger).child(error)),
             )
             .child(
@@ -332,6 +341,13 @@ impl CoduxApp {
                                         .danger()
                                         .label(self.text("common.delete", "Delete"))
                                         .on_click(cx.listener(move |app, _, _, cx| {
+                                            if app.runtime_service.machine_identity().is_some() {
+                                                return app.submit_trigger(
+                                                    &id,
+                                                    TriggerAction::Delete,
+                                                    cx,
+                                                );
+                                            }
                                             if let Some(d) =
                                                 app.trigger_workspace.engine.remove(&id)
                                             {
@@ -468,6 +484,18 @@ impl CoduxApp {
                                         return;
                                     }
                                     *current = ratios;
+                                    if app.runtime_service.machine_identity().is_some() {
+                                        if let Some(d) = p.definitions.first() {
+                                            let id = d.id.clone();
+                                            let layout = serde_json::json!(p.layout);
+                                            app.submit_trigger(
+                                                &id,
+                                                TriggerAction::Layout { layout },
+                                                cx,
+                                            );
+                                        }
+                                        return;
+                                    }
                                     app.trigger_workspace.engine.revision += 1;
                                     app.flush_trigger_changes(cx);
                                 }

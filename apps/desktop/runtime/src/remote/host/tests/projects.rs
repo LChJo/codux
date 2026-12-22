@@ -7,6 +7,7 @@ fn remote_project_select_keeps_desktop_selected_project() {
     let runtime = Arc::new(RemoteHostRuntime::new(support_dir.clone()));
 
     runtime.handle_project_select(&RemoteEnvelope {
+        route: None,
         kind: "project.select".to_string(),
         device_id: Some("device-1".to_string()),
         session_id: None,
@@ -122,6 +123,7 @@ fn remote_project_select_starts_project_terminal_on_host() {
     let runtime = Arc::new(RemoteHostRuntime::new(support_dir.clone()));
 
     runtime.handle_project_select(&RemoteEnvelope {
+        route: None,
         kind: "project.select".to_string(),
         device_id: Some("device-1".to_string()),
         session_id: None,
@@ -210,6 +212,7 @@ fn remote_worktree_select_is_device_scoped_and_does_not_mutate_desktop_selection
     let runtime = Arc::new(RemoteHostRuntime::new(support_dir.clone()));
 
     runtime.handle_worktree_select(&RemoteEnvelope {
+        route: None,
         kind: "worktree.select".to_string(),
         device_id: Some("device-1".to_string()),
         session_id: None,
@@ -292,6 +295,7 @@ fn remote_worktree_select_replaces_saved_terminal_with_wrong_cwd() {
         .expect("save stale layout");
 
     runtime.handle_worktree_select(&RemoteEnvelope {
+        route: None,
         kind: "worktree.select".to_string(),
         device_id: Some("device-1".to_string()),
         session_id: None,
@@ -328,6 +332,7 @@ fn project_list_broadcast_preserves_per_device_project_scope() {
     runtime
         .resource_subscriptions
         .subscribe_envelope(&RemoteEnvelope {
+            route: None,
             kind: REMOTE_RESOURCE_SUBSCRIBE.to_string(),
             device_id: Some("phone-a".to_string()),
             session_id: None,
@@ -339,6 +344,7 @@ fn project_list_broadcast_preserves_per_device_project_scope() {
     runtime
         .resource_subscriptions
         .subscribe_envelope(&RemoteEnvelope {
+            route: None,
             kind: REMOTE_RESOURCE_SUBSCRIBE.to_string(),
             device_id: Some("phone-b".to_string()),
             session_id: None,
@@ -403,6 +409,7 @@ fn terminal_project_subscribe_returns_list_without_buffer_baseline() {
     }
 
     runtime.handle_terminal_subscribe(&RemoteEnvelope {
+        route: None,
         kind: "terminal.subscribe".to_string(),
         device_id: Some("device-1".to_string()),
         session_id: None,

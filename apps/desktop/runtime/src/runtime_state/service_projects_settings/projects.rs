@@ -1,7 +1,16 @@
+use codux_protocol::workspace::{ProjectAction, ProjectBadge};
+
 impl RuntimeService {
     pub fn project_open_applications(
         &self,
     ) -> Vec<crate::project_open::ProjectOpenApplicationSummary> {
+        if let Some(m) = &self.machine {
+            return m
+                .project_action(ProjectAction::Applications)
+                .ok()
+                .and_then(|v| serde_json::from_value(v).ok())
+                .unwrap_or_default();
+        }
         crate::project_open::project_open_applications()
     }
 
@@ -10,6 +19,14 @@ impl RuntimeService {
         project_path: String,
         application_id: String,
     ) -> Result<(), String> {
+        if let Some(m) = &self.machine {
+            return m
+                .project_action(ProjectAction::Open {
+                    path: project_path,
+                    application_id,
+                })
+                .map(|_| ());
+        }
         crate::project_open::project_open_in_application(
             crate::project_open::ProjectOpenApplicationRequest {
                 project_path,
@@ -19,14 +36,32 @@ impl RuntimeService {
     }
 
     pub fn project_reveal_in_file_manager(&self, project_path: &str) -> Result<(), String> {
+        if let Some(m) = &self.machine {
+            return m
+                .project_action(ProjectAction::Reveal {
+                    path: project_path.into(),
+                })
+                .map(|_| ());
+        }
         crate::project_open::project_reveal_in_file_manager(project_path)
     }
 
     pub fn project_list(&self) -> ProjectListSnapshot {
+        if let Some(m) = &self.machine {
+            return m.index.read().list();
+        }
         ProjectStore::new(self.support_dir.clone()).list_snapshot()
     }
 
     pub fn project_root_missing(&self, project_id: &str) -> bool {
+        if let Some(m) = &self.machine {
+            return m
+                .index
+                .read()
+                .projects
+                .iter()
+                .any(|p| p.id == project_id && !p.exists);
+        }
         ProjectStore::new(self.support_dir.clone()).project_root_missing(project_id)
     }
 
@@ -34,6 +69,25 @@ impl RuntimeService {
         &self,
         request: ProjectCreateRequest,
     ) -> Result<ProjectListSnapshot, String> {
+        if let Some(m) = &self.machine {
+            if !request.environment_variables.is_empty() {
+                return Err("Edit environment variables on the host.".into());
+            }
+            if request.runtime_target.is_hosted()
+                && !matches!(request.runtime_target,ProjectRuntimeTarget::Remote{ref device_id} if device_id==&m.identity.host.device_id)
+            {
+                return Err("Choose a path on the active computer.".into());
+            }
+            return m.change_project(ProjectAction::Add {
+                name: request.name,
+                path: request.path,
+                badge: Some(ProjectBadge {
+                    text: request.badge_text,
+                    symbol: request.badge_symbol,
+                    color_hex: request.badge_color_hex,
+                }),
+            });
+        }
         let snapshot = ProjectStore::new(self.support_dir.clone()).create_project(request)?;
         if let Some(project_id) = snapshot.selected_project_id.as_deref() {
             let _ = self.mark_project_active_with_watch(project_id);
@@ -46,6 +100,26 @@ impl RuntimeService {
         &self,
         request: ProjectUpdateRequest,
     ) -> Result<ProjectListSnapshot, String> {
+        if let Some(m) = &self.machine {
+            if !request.environment_variables.is_empty() {
+                return Err("Edit environment variables on the host.".into());
+            }
+            if request.runtime_target.is_hosted()
+                && !matches!(request.runtime_target,ProjectRuntimeTarget::Remote{ref device_id} if device_id==&m.identity.host.device_id)
+            {
+                return Err("Choose a path on the active computer.".into());
+            }
+            return m.change_project(ProjectAction::Edit {
+                project_id: request.project_id,
+                name: request.name,
+                path: request.path,
+                badge: Some(ProjectBadge {
+                    text: request.badge_text,
+                    symbol: request.badge_symbol,
+                    color_hex: request.badge_color_hex,
+                }),
+            });
+        }
         let snapshot =
             ProjectStore::new(self.support_dir.clone()).update_project_from_request(request)?;
         if let Some(project_id) = snapshot.selected_project_id.as_deref() {
@@ -59,6 +133,11 @@ impl RuntimeService {
         &self,
         request: ProjectReorderRequest,
     ) -> Result<ProjectListSnapshot, String> {
+        if let Some(m) = &self.machine {
+            return m.change_project(ProjectAction::Reorder {
+                project_ids: request.project_ids,
+            });
+        }
         ProjectStore::new(self.support_dir.clone()).reorder_projects(request)
     }
 
@@ -66,6 +145,11 @@ impl RuntimeService {
         &self,
         request: ProjectCloseRequest,
     ) -> Result<ProjectListSnapshot, String> {
+        if let Some(m) = &self.machine {
+            return m.change_project(ProjectAction::Remove {
+                project_id: request.project_id,
+            });
+        }
         let project_id = request.project_id.clone();
         let workspace_ids = self.project_workspace_ids_for_root(&project_id);
         let snapshot =
@@ -86,6 +170,12 @@ impl RuntimeService {
         &self,
         request: ProjectSelectWorktreeRequest,
     ) -> Result<(), String> {
+        if let Some(m) = &self.machine {
+            return m
+                .index
+                .write()
+                .select_worktree(&request.project_id, &request.worktree_id);
+        }
         let store = ProjectStore::new(self.support_dir.clone());
         let worktree_id = request.worktree_id.clone();
         store.select_worktree(request)?;
@@ -103,14 +193,28 @@ impl RuntimeService {
         &self,
         request: ProjectDefaultPushRemoteRequest,
     ) -> Result<ProjectListSnapshot, String> {
+        if let Some(m) = &self.machine {
+            return m.change_project(ProjectAction::PushRemote {
+                project_id: request.project_id,
+                remote_name: request.remote_name,
+            });
+        }
         ProjectStore::new(self.support_dir.clone()).set_default_push_remote(request)
     }
 
     pub fn terminal_layout_record(&self, project_id: &str) -> Option<TerminalLayoutRecord> {
+        if let Some(m) = &self.machine {
+            return m.index.read().records.get(project_id).cloned();
+        }
         ProjectStore::new(self.support_dir.clone()).terminal_layout(project_id)
     }
 
     pub fn terminal_layout_records(&self) -> TerminalLayoutsSnapshot {
+        if let Some(m) = &self.machine {
+            return TerminalLayoutsSnapshot {
+                layouts: m.index.read().records.clone(),
+            };
+        }
         ProjectStore::new(self.support_dir.clone()).terminal_layouts_snapshot()
     }
 
@@ -119,22 +223,51 @@ impl RuntimeService {
         project_id: String,
         layout: TerminalLayoutRecord,
     ) -> Result<TerminalLayoutRecord, String> {
+        if let Some(m) = &self.machine {
+            m.controller()?;
+            m.index.write().records.insert(project_id, layout.clone());
+            return Ok(layout);
+        }
         ProjectStore::new(self.support_dir.clone()).save_terminal_layout(project_id, layout)
     }
 
     pub fn select_project(&self, project_id: &str) -> Result<(), String> {
+        if let Some(m) = &self.machine {
+            return m.index.write().select(project_id);
+        }
         ProjectStore::new(self.support_dir.clone()).select_project(project_id)?;
         self.mark_project_active_with_watch(project_id).map(|_| ())
     }
 
     pub fn create_or_select_project(&self, name: &str, path: &str) -> Result<String, String> {
-        let project_id = ProjectStore::new(self.support_dir.clone()).create_or_select_project(name, path)?;
+        if let Some(m) = &self.machine {
+            return m
+                .change_project(ProjectAction::Add {
+                    name: name.into(),
+                    path: path.into(),
+                    badge: None,
+                })?
+                .selected_project_id
+                .ok_or_else(|| "No selected project on host.".into());
+        }
+        let project_id =
+            ProjectStore::new(self.support_dir.clone()).create_or_select_project(name, path)?;
         self.mark_project_active_with_watch(&project_id)?;
         self.sync_pet_project_memberships();
         Ok(project_id)
     }
 
     pub fn update_project(&self, project_id: &str, name: &str, path: &str) -> Result<(), String> {
+        if let Some(m) = &self.machine {
+            return m
+                .change_project(ProjectAction::Edit {
+                    project_id: project_id.into(),
+                    name: name.into(),
+                    path: path.into(),
+                    badge: None,
+                })
+                .map(|_| ());
+        }
         ProjectStore::new(self.support_dir.clone()).update_project(project_id, name, path)?;
         self.mark_project_active_with_watch(project_id)?;
         self.sync_pet_project_memberships();
@@ -142,16 +275,29 @@ impl RuntimeService {
     }
 
     pub fn move_project_up(&self, project_id: &str) -> Result<(), String> {
+        if let Some(m) = &self.machine {
+            return m.move_project(project_id, true);
+        }
         ProjectStore::new(self.support_dir.clone())
             .move_project(project_id, ProjectMoveDirection::Up)
     }
 
     pub fn move_project_down(&self, project_id: &str) -> Result<(), String> {
+        if let Some(m) = &self.machine {
+            return m.move_project(project_id, false);
+        }
         ProjectStore::new(self.support_dir.clone())
             .move_project(project_id, ProjectMoveDirection::Down)
     }
 
     pub fn close_project(&self, project_id: &str) -> Result<Option<String>, String> {
+        if let Some(m) = &self.machine {
+            return m
+                .change_project(ProjectAction::Remove {
+                    project_id: project_id.into(),
+                })
+                .map(|list| list.selected_project_id);
+        }
         let workspace_ids = self.project_workspace_ids_for_root(project_id);
         let next_project_id = ProjectStore::new(self.support_dir.clone()).close_project(project_id)?;
         self.remote_host.remove_project_state(project_id);

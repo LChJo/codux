@@ -1,6 +1,9 @@
 use super::*;
 use crate::favorite_commands::FavoriteCommandDrag;
-use codux_runtime::favorite_commands::{FavoriteCommand, FavoriteCommandStore};
+use codux_runtime::{
+    favorite_commands::FavoriteCommand,
+    runtime_state::WorkspaceCommandStore as FavoriteCommandStore,
+};
 
 pub(in crate::app) fn favorite_text(language: &str, key: &str, fallback: &str) -> String {
     translate(&locale_from_language_setting(language), key, fallback)

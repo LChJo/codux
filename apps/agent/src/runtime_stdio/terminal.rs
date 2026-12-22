@@ -53,6 +53,7 @@ impl RuntimeStdioTerminals {
         if config.terminal_id.is_none() {
             config.terminal_id = Some(uuid::Uuid::new_v4().to_string());
         }
+        let project_id = config.root_project_id.clone().or(config.project_id.clone());
         let writer = self.writer.clone();
         let session_id = self
             .manager
@@ -64,7 +65,81 @@ impl RuntimeStdioTerminals {
             .into_iter()
             .find(|terminal| terminal.id == session_id)
             .ok_or_else(|| "created terminal is unavailable".to_string())?;
+        self.writer.write(&RuntimeStdioFrame::Event {
+            method: "terminal.started".into(),
+            params: json!({"sessionId":terminal.id,"projectId":project_id,
+                "worktreeId":terminal.worktree_id,"title":terminal.title,"isRunning":terminal.is_running}),
+        })?;
         Ok(terminal)
+    }
+
+    // Only the owning desktop speaks this local stdio method. Keep viewport
+    // ownership, ordered input and the atomic grid in the PTY's own process.
+    pub(super) fn paired(&self, params: &Value) -> Result<Value, String> {
+        let id = required_str(params, "sessionId")?;
+        let action = required_str(params, "action")?;
+        if action == "snapshot" {
+            let max = params["maxChars"].as_u64().ok_or("Missing history size")? as usize;
+            let seq = params["outputSeq"]
+                .as_i64()
+                .ok_or("Missing output sequence")?;
+            let request = required_str(params, "requestId")?;
+            let snapshot = self
+                .manager
+                .paired_baseline_snapshot(id, max)
+                .map_err(|e| e.to_string())?;
+            return serde_json::to_value(snapshot.into_history_window(
+                id,
+                Some(request.into()),
+                seq,
+            ))
+            .map_err(|e| e.to_string());
+        }
+        let owner = required_str(params, "owner")?;
+        match action {
+            "input" => {
+                if self
+                    .manager
+                    .claim_viewport_auto(id, owner)
+                    .map_err(|e| e.to_string())?
+                    .owner
+                    != owner
+                {
+                    return Ok(json!({"ok":false,"accepted":false,"status":"rejected",
+                        "error":"Terminal control belongs to another viewer."}));
+                }
+                self.manager.touch_viewport_lease(id, owner);
+                let data = params["data"].as_str().ok_or("Missing terminal input")?;
+                self.manager
+                    .write(id, data.as_bytes())
+                    .map_err(|e| e.to_string())?;
+                return Ok(json!({"ok":true,"accepted":true,"status":"written"}));
+            }
+            "release" => {
+                self.manager
+                    .release_viewport(id, owner)
+                    .map_err(|e| e.to_string())?;
+            }
+            "claim" => {
+                self.manager
+                    .claim_viewport(id, owner)
+                    .map_err(|e| e.to_string())?;
+            }
+            "resize" => {
+                let (cols, rows) = (required_u16(params, "cols")?, required_u16(params, "rows")?);
+                self.manager
+                    .claim_viewport_auto(id, owner)
+                    .map_err(|e| e.to_string())?;
+                self.manager
+                    .resize_viewport(id, owner, cols, rows)
+                    .map_err(|e| e.to_string())?;
+            }
+            _ => return Err("Unsupported paired terminal action".into()),
+        }
+        let state = self.manager.viewport_state(id).map_err(|e| e.to_string())?;
+        Ok(
+            json!({"owner":state.owner,"cols":state.cols,"rows":state.rows,"generation":state.generation}),
+        )
     }
 
     pub(super) fn input(&self, params: &Value) -> Result<Value, String> {
@@ -102,12 +177,17 @@ fn emit_terminal_event(writer: &RuntimeStdioWriter, event: TerminalEvent) {
     use base64::Engine;
     let (method, params) = match event {
         TerminalEvent::Output {
-            session_id, bytes, ..
+            session_id,
+            bytes,
+            text,
+            buffer_length,
+            buffer_end,
         } => (
             "terminal.output",
             json!({
                 "sessionId": session_id,
                 "bytes": base64::engine::general_purpose::STANDARD.encode(bytes),
+                "text":text, "bufferLength":buffer_length, "bufferEnd":buffer_end,
             }),
         ),
         TerminalEvent::Exit {

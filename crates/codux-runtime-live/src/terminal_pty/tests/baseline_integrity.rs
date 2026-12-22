@@ -22,7 +22,14 @@ impl Fixture {
     }
 
     fn queue(&self, chars: usize, viewport: Option<usize>) -> PendingTerminalBaseline {
-        PendingTerminalBaseline::queue(&self.commit, &self.history, &self.screen, chars, viewport)
+        PendingTerminalBaseline::queue(
+            &self.commit,
+            &self.history,
+            &self.screen,
+            chars,
+            viewport,
+            false,
+        )
     }
 
     fn sample(&self, chars: usize, viewport: Option<usize>) -> TerminalBaselineSnapshot {

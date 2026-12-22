@@ -11,6 +11,7 @@ import subprocess
 import sys
 import time
 import uuid
+import winreg
 
 
 EXPECTED_CHECKS = {
@@ -142,8 +143,42 @@ def retention_attempts(root, diagnostic, trace):
             offset += len(chunk["data"])
         ack_lines = [line for line in trace.splitlines()
                      if line.startswith(f"retention ack generation={request} ")]
-        if len(ack_lines) != 1:
+        refusals = [line for line in trace.splitlines()
+                    if line == f"retention refusal generation={request} scope=screen"]
+        proof = first.get("historyProof", {})
+        if refusals:
+            # A screen-only response is rejected before application to a
+            # retained pane. There must be no model acknowledgement for it.
+            if (len(refusals) != 1 or ack_lines or diagnostic["accepted"]
+                    or diagnostic["outcome"] != "rejected-unchanged"
+                    or proof.get("historyScope") != "screen" or proof.get("requestId") != request
+                    or data or first["bufferLength"] != 0 or len(chunks) != 1):
+                raise ValueError("invalid screen-only refusal")
+        elif len(ack_lines) != 1:
             raise ValueError(f"missing/repeated application acknowledgement {request}")
+        if diagnostic["accepted"]:
+            scope = proof.get("historyScope")
+            grid = scope.get("retained") if isinstance(scope, dict) else None
+            expected = (root / "retention-host-primary.txt").read_bytes().decode("utf-8")
+            if (diagnostic["case"] != "alt" or diagnostic["outcome"] != "verified-primary-and-alternate"
+                    or not grid or not grid.get("alternate") or grid.get("generation", 0) <= 0
+                    or not data or data != expected or data.count("T36-RET-GAP")
+                    or first["bufferLength"] != len(data) or first["startOffset"] != 0
+                    or proof.get("lineLimitTruncated") is not False
+                    or proof.get("charLimitTruncated") is not False
+                    or not first["screenData"].startswith("\x1b[?1049h")
+                    or not diagnostic["primary_unchanged"] or not diagnostic["no_reply"]
+                    or any(chunk["historyProof"] != proof for chunk in chunks)):
+                raise ValueError("unexpected alternate-screen history transfer")
+            def read(name):
+                return json.loads((root / name).read_bytes())
+            if read("retention-primary-before.json") != read("retention-primary-after.json"):
+                raise ValueError("retained hidden history changed")
+            host = read("retention-host-final.json")
+            client = read("retention-bottom-after.json")
+            for field in ("cells", "inputMode", "wrappedRows", "rows", "cols"):
+                if host[field] != client[field]:
+                    raise ValueError(f"alternate grid mismatch in {field}")
         attempts.append({
             "requestId": request, "chunks": len(chunks), "dataChars": len(data),
             "screenDataChars": len(first["screenData"]),
@@ -152,13 +187,14 @@ def retention_attempts(root, diagnostic, trace):
             "truncated": first["truncated"], "bufferLength": first["bufferLength"],
             "bufferEnd": first["bufferEnd"], "outputSeq": first["outputSeq"],
             "repeatRows": data.count("RPT"), "base": data.count("T36-RET-BASE"),
-            "ack": ack_lines[0],
+            "ack": ack_lines[0] if ack_lines else None,
+            "refused": bool(refusals),
         })
     (root / "retention-attempts.json").write_text(
         json.dumps(attempts, indent=2), encoding="utf-8")
     expected = 1 if diagnostic["accepted"] else 2
     if len(attempts) != expected or any(
-        ("result=Ok(())" if diagnostic["accepted"] else "result=Err(") not in item["ack"]
+        not item["refused"] and ("result=Ok(())" if diagnostic["accepted"] else "result=Err(") not in item["ack"]
         for item in attempts
     ):
         raise ValueError("unexpected recovery attempt count/outcome")
@@ -215,14 +251,16 @@ def main():
     system = Path(os.environ["SystemRoot"])
     system32 = system / "System32"
     cmd = system32 / "cmd.exe"
-    for hive in ("HKCU", "HKLM"):
-        result = subprocess.run(
-            [str(system32 / "reg.exe"), "query",
-             hive + r"\Software\Microsoft\Command Processor", "/v", "AutoRun", "/reg:64"],
-            capture_output=True, text=True, errors="replace",
-        )
-        if result.returncode == 0 or "unable to find the specified registry key or value" not in result.stderr.lower():
-            raise RuntimeError(f"cannot establish cmd AutoRun absence: {hive}")
+    # reg.exe reports missing values in the system UI language. Only the
+    # Windows "not found" result proves absence; propagate all other errors.
+    for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+        try:
+            with winreg.OpenKey(hive, r"Software\Microsoft\Command Processor",
+                                access=winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as key:
+                winreg.QueryValueEx(key, "AutoRun")
+        except FileNotFoundError:
+            continue
+        raise RuntimeError("cmd AutoRun is present; skipping the isolated PTY fixture")
     retention = sys.argv[2] if len(sys.argv) == 3 else None
     if retention not in (None, "line", "unicode", "alt"):
         raise ValueError("unknown retention fixture")

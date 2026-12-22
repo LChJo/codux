@@ -449,6 +449,16 @@ impl TerminalManager {
             .baseline_snapshot(max_chars, viewport_max_lines))
     }
 
+    pub fn paired_baseline_snapshot(
+        &self,
+        session_id: &str,
+        max_chars: usize,
+    ) -> Result<TerminalBaselineSnapshot> {
+        Ok(self
+            .session(session_id)?
+            .baseline_for_viewer(max_chars, None, true))
+    }
+
     pub fn screen_snapshot(&self, session_id: &str) -> Result<TerminalScreenSnapshot> {
         Ok(self.session(session_id)?.screen_snapshot())
     }

@@ -1087,6 +1087,7 @@ async fn connect_serving_host(
         host_token: cfg.host_token.clone(),
     };
     let handlers = RemoteHostTransportHandlers {
+        on_peer: None,
         on_message: make_handler(AgentMessageHandlerContext {
             slot: Arc::clone(&slot),
             runtime: tokio::runtime::Handle::current(),

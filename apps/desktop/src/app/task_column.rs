@@ -999,6 +999,7 @@ fn worktree_compact_row(
     let worktree_id = worktree.id.clone();
     let menu_worktree_id = worktree.id.clone();
     let menu_worktree_path = worktree.path.clone();
+    let memo_project = worktree.project_id.clone();
     let is_default = worktree.is_default;
     let lifecycle_dismiss_id = if worktree.is_default {
         worktree.project_id.clone()
@@ -1095,15 +1096,29 @@ fn worktree_compact_row(
             let remove_entity = app_entity.clone();
             let remove_worktree_id = menu_worktree_id.clone();
 
-            let menu = menu.item(
-                PopupMenuItem::new(labels.open_folder.clone())
-                    .icon(HeroIconName::Folder)
-                    .on_click(move |_, _window, cx| {
-                        cx.update_entity(&open_entity, |app, cx| {
-                            app.open_worktree_folder(open_path.clone(), cx);
-                        });
-                    }),
-            );
+            let memo_entity = app_entity.clone();
+            let project = memo_project.clone();
+            let task = menu_worktree_id.clone();
+            let memo = app_entity.read(_cx).text("remote.task.memo", "Task memo");
+            let menu = menu
+                .item(
+                    PopupMenuItem::new(memo)
+                        .icon(HeroIconName::Pencil)
+                        .on_click(move |_, window, cx| {
+                            memo_entity.update(cx, |app, cx| {
+                                app.show_task_memo(project.clone(), task.clone(), window, cx)
+                            });
+                        }),
+                )
+                .item(
+                    PopupMenuItem::new(labels.open_folder.clone())
+                        .icon(HeroIconName::Folder)
+                        .on_click(move |_, _window, cx| {
+                            cx.update_entity(&open_entity, |app, cx| {
+                                app.open_worktree_folder(open_path.clone(), cx);
+                            });
+                        }),
+                );
 
             if is_default {
                 return menu;

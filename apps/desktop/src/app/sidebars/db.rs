@@ -130,6 +130,7 @@ fn db_profile_row(
     labels: &DbProfileLabels,
     cx: &mut Context<CoduxApp>,
 ) -> impl IntoElement {
+    let sql_profile = profile.clone();
     let edit_label = labels.edit.clone();
     let remove_label = labels.remove.clone();
     let copy_label = labels.copy.clone();
@@ -245,6 +246,21 @@ fn db_profile_row(
             let remove_entity = app_entity.clone();
             let remove_profile_id = menu_profile_id.clone();
 
+            let menu = if sql_profile.engine == "sqlite" {
+                let sql = sql_profile.clone();
+                let view = app_entity.clone();
+                menu.item(
+                    PopupMenuItem::new("SQL…")
+                        .icon(HeroIconName::Pencil)
+                        .on_click(move |_, window, cx| {
+                            view.update(cx, |app, cx| {
+                                app.show_workspace_sql(sql.clone(), window, cx)
+                            });
+                        }),
+                )
+            } else {
+                menu
+            };
             menu.item(
                 PopupMenuItem::new(copy_label.clone())
                     .icon(HeroIconName::Clipboard)

@@ -80,6 +80,12 @@ impl Render for WorkspaceBodyView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let app_entity = self.app_entity.clone();
         self.app_entity.update(cx, |app, app_cx| {
+            if app.workspace_view == WorkspaceView::Desktop {
+                if let Some(view) = &self.terminal_workspace_view {
+                    view.update(app_cx, |view, cx| view.set_render_visible(false, cx));
+                }
+                return app.remote_desktop_body(window, app_cx);
+            }
             if app.state.selected_project.is_none() && app.workspace_view != WorkspaceView::Stats {
                 if let Some(view) = &self.terminal_workspace_view {
                     view.update(app_cx, |view, cx| view.set_render_visible(false, cx));
@@ -186,6 +192,41 @@ impl Render for WorkspaceBodyView {
             } else if app.workspace_view == WorkspaceView::Stats {
                 if let Some(view) = &self.terminal_workspace_view {
                     view.update(app_cx, |view, cx| view.set_render_visible(false, cx));
+                }
+                if app.machine.stats_error.is_some() {
+                    let retry = app_entity.clone();
+                    return div()
+                        .flex()
+                        .flex_col()
+                        .gap_3()
+                        .size_full()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            app.text(
+                                "remote.machine.statsUnavailable",
+                                "Statistics are unavailable on %@.",
+                            )
+                            .replace("%@", &app.machine_name()),
+                        )
+                        .child(
+                            Button::new("retry-machine-stats")
+                                .small()
+                                .label(app.text("remote.machine.retry", "Retry"))
+                                .on_click(move |_, _, cx| {
+                                    retry.update(cx, |app, cx| app.load_machine_stats(cx));
+                                }),
+                        )
+                        .into_any_element();
+                }
+                if app.runtime_service.machine_identity().is_some() && app.machine.stats.is_none() {
+                    return div()
+                        .flex()
+                        .size_full()
+                        .items_center()
+                        .justify_center()
+                        .child(Spinner::new())
+                        .into_any_element();
                 }
                 let snapshot = app.stats_workspace_snapshot();
                 let stats_view = if let Some(view) = &self.stats_workspace_view {
@@ -298,7 +339,8 @@ pub(super) fn assistant_panel_available(
 
 pub(super) fn workspace_toolbar_fingerprint(app: &CoduxApp) -> u64 {
     workspace_view_hash(&(
-        workspace_view_key(app.workspace_view),
+        app.workspace_view,
+        app.machine.toolbar_key(),
         assistant_panel_key(app.assistant_panel),
         app.git_sidebar_visible(),
         app.state.selected_project.as_ref().map(|project| {
@@ -338,16 +380,6 @@ pub(in crate::app) fn workspace_view_hash<T: std::hash::Hash + ?Sized>(value: &T
     std::hash::Hasher::finish(&hasher)
 }
 
-fn workspace_view_key(view: WorkspaceView) -> &'static str {
-    match view {
-        WorkspaceView::Terminal => "terminal",
-        WorkspaceView::Files => "files",
-        WorkspaceView::Review => "review",
-        WorkspaceView::Blackboard => "blackboard",
-        WorkspaceView::Stats => "stats",
-        WorkspaceView::Triggers => "triggers",
-    }
-}
 
 fn assistant_panel_key(panel: Option<AssistantPanel>) -> &'static str {
     match panel {

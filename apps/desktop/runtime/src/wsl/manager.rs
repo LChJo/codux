@@ -126,6 +126,28 @@ impl WslRuntimeManager {
         Ok(client)
     }
 
+    pub(crate) fn paired_session(
+        &self,
+        id: &str,
+    ) -> Option<(Arc<WslRuntimeClient>, super::client::WslSession)> {
+        let clients = self.clients.lock().ok()?;
+        clients
+            .values()
+            .find_map(|client| Some((client.clone(), client.paired_session(id)?)))
+    }
+
+    pub(crate) fn paired_sessions(&self) -> Vec<super::client::WslSession> {
+        self.clients
+            .lock()
+            .map(|clients| {
+                clients
+                    .values()
+                    .flat_map(|client| client.paired_sessions())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     pub fn current_client(&self, distribution: &str) -> Option<Arc<WslRuntimeClient>> {
         self.clients
             .lock()

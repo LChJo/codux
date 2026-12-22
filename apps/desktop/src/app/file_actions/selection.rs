@@ -197,7 +197,7 @@ impl CoduxApp {
         if !selected_still_exists {
             self.clear_file_selection();
             self.file_editable = false;
-            self.file_dirty = false;
+            self.sync_active_editor_dirty();
         }
     }
 

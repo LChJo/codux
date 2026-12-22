@@ -226,8 +226,9 @@ impl CoduxApp {
                 Some(&pane_terminal_id),
                 &pane.title,
             );
-            let (terminal_pane, attach) = TerminalPane::pending_with_pty_config(
+            let (terminal_pane, attach) = TerminalPane::pending_for_workspace_pty(
                 cx,
+                &self.runtime_service,
                 pty_config.clone(),
                 self.terminal_config_from_settings(),
             );
@@ -250,6 +251,11 @@ impl CoduxApp {
                 restored_output_bytes: 0,
                 restored_output_tail: String::new(),
             });
+            let attach = if pty_config.runtime_target.remote_device_id().is_some() {
+                attach.existing_only()
+            } else {
+                attach
+            };
             pending.push((pty_config, attach));
         }
 
@@ -418,8 +424,9 @@ impl CoduxApp {
             pane_terminal_id.as_deref(),
             &title,
         );
-        let (terminal, attach) = TerminalPane::pending_with_pty_config(
+        let (terminal, attach) = TerminalPane::pending_for_workspace_pty(
             cx,
+            &self.runtime_service,
             pty_config.clone(),
             self.terminal_config_from_settings(),
         );
@@ -1077,8 +1084,9 @@ impl CoduxApp {
             pane_terminal_id.as_deref(),
             &title,
         );
-        let (terminal, attach) = TerminalPane::pending_with_pty_config(
+        let (terminal, attach) = TerminalPane::pending_for_workspace_pty(
             cx,
+            &self.runtime_service,
             pty_config.clone(),
             self.terminal_config_from_settings(),
         );

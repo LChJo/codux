@@ -396,3 +396,11 @@ mod query_color_tests {
         assert_eq!(parse_osc_rgb("rgb:gg/00/00"), None);
     }
 }
+
+impl TerminalPtyConfig {
+    /// The viewport negotiated by TerminalPtySession at spawn and resize.
+    /// A hosted screen must use this same geometry even inside a clipped pane.
+    pub fn viewport_grid(cols: u16, rows: u16) -> (u16, u16) {
+        (cols.max(20), rows.max(8))
+    }
+}

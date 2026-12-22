@@ -255,6 +255,7 @@ impl CoduxApp {
             .await
             .unwrap_or_else(|error| vec![("none".to_string(), Err(error.to_string()))]);
             let _ = this.update(cx, |app, cx| {
+                if !app.runtime_service.same_workspace(&runtime_service) {return}
                 // Release the in-flight guard for everything we marked, before any
                 // early return below, so a terminal is never stuck "attaching".
                 for id in &attaching_ids {

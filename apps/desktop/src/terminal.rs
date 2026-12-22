@@ -46,6 +46,7 @@ use std::{
 pub use codux_runtime::terminal_pty::TerminalLaunchContext;
 
 include!("terminal/pane.rs");
+include!("terminal/shared.rs");
 include!("terminal/config.rs");
 include!("terminal/view.rs");
 include!("terminal/protocol.rs");

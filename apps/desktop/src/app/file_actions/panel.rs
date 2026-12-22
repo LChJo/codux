@@ -25,6 +25,7 @@ impl CoduxApp {
         if self.state.files.is_empty()
             && self.file_tree_expanded_dirs.is_empty()
             && self.file_tree_children.is_empty()
+            && self.file_editor_tabs.is_empty()
         {
             self.runtime_trace(
                 "files",
@@ -70,6 +71,7 @@ impl CoduxApp {
         self.file_tree_children = cached.file_tree_children;
         self.file_editor_tabs = cached.file_editor_tabs;
         self.active_file_editor_tab = cached.active_file_editor_tab;
+        self.sync_active_editor_dirty();
         self.clear_file_name_draft();
         self.runtime_trace(
             "files",
@@ -152,6 +154,7 @@ impl CoduxApp {
             .collect::<Vec<_>>();
         let runtime_service = self.runtime_service.clone();
         let generation = self.project_switch_generation;
+        let origin = runtime_service.clone();
         self.file_panel_refreshing = true;
         self.status_message = format!(
             "refreshing files for {}{}",
@@ -187,7 +190,13 @@ impl CoduxApp {
             .await
             .ok();
             let _ = this.update(cx, |app, cx| {
+                if !app.runtime_service.same_workspace(&origin) {
+                    return;
+                }
                 app.file_panel_refreshing = false;
+                if app.project_switch_generation != generation {
+                    return;
+                }
                 let Some(load) = result else {
                     app.status_message = "failed to refresh file list".to_string();
                     app.invalidate_file_panel(cx);

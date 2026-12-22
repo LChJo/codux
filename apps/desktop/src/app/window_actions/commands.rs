@@ -14,11 +14,18 @@ impl CoduxApp {
         pane: SettingsPane,
         cx: &mut Context<Self>,
     ) {
+        if let Some(owner) = self.machine.owner() {
+            owner.update(cx, |app, cx| app.open_settings_window_with_pane(pane, cx));
+            return;
+        }
         let pane_label = pane.label(&self.state.settings.language);
         let opened = self.open_auxiliary_window(
             AuxiliaryWindowSpec {
                 slot: AuxiliaryWindowSlot::Settings,
-                title: SharedString::from("Codux Settings"),
+                title: SharedString::from(format!(
+                    "Codux · {}",
+                    self.text("remote.machine.localSettings", "Local settings")
+                )),
                 size: size(px(980.0), px(720.0)),
                 min_size: size(px(760.0), px(560.0)),
                 already_open_message: "settings window already opened",

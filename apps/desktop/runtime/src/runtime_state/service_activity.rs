@@ -93,6 +93,11 @@ impl RuntimeService {
         workspace_path: String,
         runtime_target: ProjectRuntimeTarget,
     ) {
+        // A projected workspace must not unregister the local window's
+        // filesystem and Git watchers when the user changes project.
+        if self.machine.is_some() {
+            return;
+        }
         let Ok(generation) = self.begin_project_watch_switch() else {
             return;
         };

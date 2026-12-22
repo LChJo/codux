@@ -10,6 +10,7 @@ fn memory_read_error_reply_preserves_request_id() {
     }
 
     runtime.handle_memory_read(&RemoteEnvelope {
+        route: None,
         kind: REMOTE_MEMORY_READ.to_string(),
         device_id: Some("device-1".to_string()),
         session_id: None,

@@ -116,6 +116,10 @@ mod file_actions;
 mod file_editor;
 mod formatting;
 mod git_actions;
+mod machine;
+mod machine_services;
+mod workspace_editor;
+mod remote_desktop;
 pub(crate) mod macos_window;
 pub(crate) mod native_menu;
 mod pet;
@@ -136,6 +140,8 @@ mod vt_backend_test_support;
 mod vt_lifecycle_native;
 #[cfg(all(test, windows, feature = "smoke-loopback"))]
 mod vt_hosted_loopback;
+#[cfg(all(test, windows, feature = "smoke-loopback"))]
+mod machine_smoke;
 mod shell_utils;
 mod shortcuts;
 mod sidebars;

@@ -24,6 +24,7 @@ pub(super) fn buffer_options(
     tail: bool,
 ) -> TerminalBaselineOptions {
     TerminalBaselineOptions {
+        paired_grid: false,
         history_proof_version: Some(codux_protocol::TERMINAL_HISTORY_PROOF_VERSION),
         max_chars,
         chunk_chars: None,
@@ -41,6 +42,7 @@ pub(super) fn viewport_buffer_options(
     rows: u16,
 ) -> TerminalBaselineOptions {
     TerminalBaselineOptions {
+        paired_grid: false,
         history_proof_version: Some(codux_protocol::TERMINAL_HISTORY_PROOF_VERSION),
         max_chars,
         chunk_chars: None,

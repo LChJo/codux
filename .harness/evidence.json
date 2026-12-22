@@ -112,8 +112,8 @@
     },
     {
       "id": "30ed9f76-3fd0-4d25-832e-26ec27981f36",
-      "observedAt": "2026-12-09T11:10:00.000Z",
-      "hash": "4d9e689473b2838ce1bebca09bfc31e1d9fa3ea086e9f1ae4c83365280f84264",
+      "observedAt": "2026-12-22T11:07:49.531Z",
+      "hash": "f0284a467ab9942f0913ac4b08749cf5efba0bbd0a930bb8200809572ab24817",
       "claim": "Alacritty is the default platform-neutral headless terminal engine; Ghostty is optional and created on the same worker before any output. No process spawning. An intercepted Kitty, OSC 1337 or OSC 133;A sequence inside a synchronized-update frame applies the parser's pending bytes before it samples the cursor, then resumes buffering the rest of the frame.",
       "kind": "source-code",
       "location": {
@@ -252,8 +252,8 @@
     },
     {
       "id": "32503d30-a00d-4574-b21c-78eea1a34d4a",
-      "observedAt": "2026-12-13T11:06:25.536Z",
-      "hash": "5b0c188aabd84e6e102953ed1a5ab4b4b9e4a49c807ddbedf1225454e5f5ffb3",
+      "observedAt": "2026-12-22T11:07:49.531Z",
+      "hash": "29da9f0cbf6f08f12fd6a51749b63ff0cc69963eaf0f360a0ca4a270cfa25675",
       "claim": "Declared dependencies or calls: Uses shared memory engine",
       "kind": "source-code",
       "location": {
@@ -282,8 +282,8 @@
     },
     {
       "id": "646980a8-12db-45c3-9f88-afaf82f30c3b",
-      "observedAt": "2026-12-09T00:58:01.069Z",
-      "hash": "36c7c06afbc62c87f5e199449a60691a52c755e31547a9513f6b9d6a7fb51741",
+      "observedAt": "2026-12-22T11:07:49.531Z",
+      "hash": "f154eee004201e2e4121d131eb3e7e24354073b5ec3f6cba889ffcc458f5da1a",
       "claim": "Declared dependencies or calls: Forwards clicked link URI via app_open_url",
       "kind": "source-code",
       "location": {
@@ -302,8 +302,8 @@
     },
     {
       "id": "52962a4d-75b5-42ef-8e63-6b07d57beed2",
-      "observedAt": "2026-12-09T09:55:00.000Z",
-      "hash": "2e988e1cecc1c95c7916a182a88f98b0aed036749f638eaf5d87c3fec620c0a4",
+      "observedAt": "2026-12-22T11:07:49.531Z",
+      "hash": "8f9fec44b95238241f905a3b7cc065d31b027e0446a106d932f56d540ffff034",
       "claim": "Terminal layout restoration keeps dormant pane identities without launching shells and only mounts existing live sessions.",
       "kind": "source-code",
       "location": {
@@ -312,8 +312,8 @@
     },
     {
       "id": "995870f7-d95d-46f7-9613-70210b3db7b4",
-      "observedAt": "2026-12-09T09:55:00.000Z",
-      "hash": "4a3e4b71bbe52b92a29a3ce7562c5d4891b46e18ba8357ef52dacfae713f96e4",
+      "observedAt": "2026-12-22T11:07:49.531Z",
+      "hash": "ad81b72607295480eaa6bedd2d46fe3801ab512940826987d93fceac5ed9e47e",
       "claim": "Explicit pane selection starts a terminal; stopping kills its session, clears output and retains the dormant pane and identity.",
       "kind": "source-code",
       "location": {
@@ -342,8 +342,8 @@
     },
     {
       "id": "bb227975-e5d0-4a9e-8255-90c1c285e0bf",
-      "observedAt": "2026-12-05T18:50:05.965731Z",
-      "hash": "76096c37feb44b5e53c1df00b9f64c5b7908ee39e4e339676336af95a84844ea",
+      "observedAt": "2026-12-22T11:07:49.531Z",
+      "hash": "db15e04d75855b96ac880822ab03e69906db8bdf68ce9a2e4466515c302fac2e",
       "claim": "Selection text is captured on explicit user selection changes and retained across TUI erase, repaint and relocation; empty selections and explicit clear discard it.",
       "kind": "source-code",
       "location": {
@@ -482,8 +482,8 @@
     },
     {
       "id": "df0a6675-5699-41b4-a97b-a834a1632389",
-      "observedAt": "2026-12-09T09:55:00.000Z",
-      "hash": "1c640a986ce0f757a58e747546063097fda0a98dfeeccb80333f8867e629b3be",
+      "observedAt": "2026-12-22T11:13:41.242Z",
+      "hash": "a3c3bee75626f5b434ee3ea4da15e955cb9af16eefb02169f41b04cc9f1f1fcb",
       "claim": "The supervisor reconciles Codex rollout ownership using the matching terminal instance and native process, preserves confirmed completions, and clears unconfirmed title-only work, expired waits, and removed terminal badges. Explicit OSC 7501 program waiting does not expire as an unconfirmed hint, and explicit idle clears previous completion or error.",
       "kind": "source-code",
       "location": {
@@ -492,8 +492,8 @@
     },
     {
       "id": "8aeef741-2f23-42f8-b669-bb361cad4368",
-      "observedAt": "2026-11-24T05:52:42Z",
-      "hash": "7830f34d01d7184af90dcb7222ebfc313fd9e47aede9f7e078fdfc4a56f06e74",
+      "observedAt": "2026-12-22T11:13:41.242Z",
+      "hash": "2e4990dc6c5647799ef48df5e0f2c8182f7d67eb3378749e1ed323563bf6435f",
       "claim": "Read-only Codex log and state databases connect a native CLI process to its recent top-level rollout. Candidate paths, workspace, timestamps and existing terminal ownership are checked before switching.",
       "kind": "source-code",
       "location": {
@@ -502,8 +502,8 @@
     },
     {
       "id": "8d2a20c3-10cf-4dee-a852-87ecf6ce7cd9",
-      "observedAt": "2026-11-24T05:52:42Z",
-      "hash": "6b52895d8e6874d3fd6b79592673d15b0d7ab537c26d4f17f077e03c0d0213d9",
+      "observedAt": "2026-12-22T11:13:41.242Z",
+      "hash": "5e8f04c2c539097b027f32b5c02fe35e2f8b165ef182e508510ed74b2d7567e7",
       "claim": "Supervisor regressions cover distinct Codex processes switching rollouts in the same worktree, a missed completed turn, retired terminal instance rejection, and clearing an expired title-only Working badge.",
       "kind": "source-code",
       "location": {
@@ -512,8 +512,8 @@
     },
     {
       "id": "24ca8e3e-ae1e-48b6-8913-309e18aba8a7",
-      "observedAt": "2026-11-23T08:08:08Z",
-      "hash": "78601df38d802870b81740e9588709ae0a17c4bd2c4507f65c095d2f2e808a19",
+      "observedAt": "2026-12-22T11:07:49.531Z",
+      "hash": "a4aa392aa5c70b7dc9547489b5c89b4f2c0f9ee81bf38127da6bf80a072aff01",
       "claim": "The desktop derives project, worktree, and terminal indicators from pane lifecycle entries and preserves event ordering across clears and completion acknowledgments.",
       "kind": "source-code",
       "location": {
@@ -532,8 +532,8 @@
     },
     {
       "id": "e60ad127-b851-40aa-90dd-a5896abd923c",
-      "observedAt": "2026-12-11T02:17:05.601Z",
-      "hash": "fd656c2dfba30693109578dbcd3f39c412c686b45b6a1d58c4cd2008b4ff4ee8",
+      "observedAt": "2026-12-22T11:13:41.243Z",
+      "hash": "1e0ccff1ac36e2c46c90ebb20657ca7e85ec92b7a1a65e3a88630f245de246de",
       "claim": "The fork release workflow builds and checks the complete desktop installer and Agent asset set from a version tag before publishing the GitHub release and channel manifests. Windows x64 release builds enable codux/ghostty-vt automatically.",
       "kind": "source-code",
       "location": {
@@ -582,8 +582,8 @@
     },
     {
       "id": "c08e5029-afa8-49fd-a89c-bb98382d4f7e",
-      "observedAt": "2026-11-18T12:28:01Z",
-      "hash": "fcb4ced980bf7f31b3f00f14a1f125a095bcb6fa6d1802c401dae0b079b06a5c",
+      "observedAt": "2026-12-22T11:07:49.531Z",
+      "hash": "f1490d69a255fcadfe7c39ef7a67648cfdb32479393ab146f2599d2c7c424648",
       "claim": "Git review auto-opens its sidebar independently of the persistent visibility preference in other workspaces.",
       "kind": "source-code",
       "location": {
@@ -622,8 +622,8 @@
     },
     {
       "id": "f0f09380-4c20-43ff-b4d3-be1b70844d51",
-      "observedAt": "2026-11-19T02:52:44Z",
-      "hash": "363cfc1610a1d6adf03df3c7fd466a326afca2f1dfdafe80aca76b269321b21a",
+      "observedAt": "2026-12-22T11:07:49.531Z",
+      "hash": "f5ad23c023f64fe48c7775fadc6601332fdab703d557d48c1de36f6f7bc53539",
       "claim": "Terminal restore selects the scoped persistent layout when its runtime revision advances, keeping the mobile terminal identity in the restore plan.",
       "kind": "source-code",
       "location": {
@@ -642,8 +642,8 @@
     },
     {
       "id": "ed77827c-bf50-4164-a738-91bdde97310b",
-      "observedAt": "2026-12-05T19:36:35.826148Z",
-      "hash": "76096c37feb44b5e53c1df00b9f64c5b7908ee39e4e339676336af95a84844ea",
+      "observedAt": "2026-12-22T11:07:49.531Z",
+      "hash": "db15e04d75855b96ac880822ab03e69906db8bdf68ce9a2e4466515c302fac2e",
       "claim": "Hosted pane rebind reconstructs the existing screen from a validated authority baseline, retaining history and the reader anchor; an unprovable baseline leaves the old screen and reports recovery failure.",
       "kind": "source-code",
       "location": {
@@ -652,8 +652,8 @@
     },
     {
       "id": "6cfc084c-5ecf-4fb7-83aa-a1879ab67aa4",
-      "observedAt": "2026-12-10T16:11:25.304Z",
-      "hash": "fb0248772ce782016e2c666211006b73d0d43c9d98511fdbb2445d89dd42fa31",
+      "observedAt": "2026-12-22T11:07:49.531Z",
+      "hash": "bd952108c9940bf6279e349307eb6f5a72eddf9cc014643bb678ef6189539101",
       "claim": "The desktop hosted controller assembles request-scoped tail baseline chunks and reconciles held live frames against the atomic raw character watermark before forwarding a replacement frame.",
       "kind": "source-code",
       "location": {
@@ -662,8 +662,8 @@
     },
     {
       "id": "60502e12-0124-4da2-ad44-fe69b3eaf757",
-      "observedAt": "2026-12-09T11:10:00.000Z",
-      "hash": "4d9e689473b2838ce1bebca09bfc31e1d9fa3ea086e9f1ae4c83365280f84264",
+      "observedAt": "2026-12-22T11:07:49.531Z",
+      "hash": "f0284a467ab9942f0913ac4b08749cf5efba0bbd0a930bb8200809572ab24817",
       "claim": "Alacritty baseline rebuild replays history without live side effects and reconciles the visible keyframe and wrapped rows.",
       "kind": "source-code",
       "location": {
@@ -672,8 +672,8 @@
     },
     {
       "id": "e1a7b608-be36-4db5-b999-faec4a43d5ed",
-      "observedAt": "2026-12-09T09:55:00.000Z",
-      "hash": "8f038c0c1d8fef2a5607faa0f8481b3eee12dde950ed5ab8165dd68f4b6183fa",
+      "observedAt": "2026-12-22T11:07:49.531Z",
+      "hash": "db90789ef01330dae3bb1623c768252f9f8ff9d07a8f61b7bdd936f90811aeb6",
       "claim": "New hosted pane attachment uses the request-scoped authority baseline before releasing live output, not the uncorrelated compact create seed.",
       "kind": "source-code",
       "location": {
@@ -692,8 +692,8 @@
     },
     {
       "id": "fa3de319-0229-4666-a6ee-6c561304100b",
-      "observedAt": "2026-12-09T11:10:00.000Z",
-      "hash": "4d9e689473b2838ce1bebca09bfc31e1d9fa3ea086e9f1ae4c83365280f84264",
+      "observedAt": "2026-12-22T11:07:49.531Z",
+      "hash": "f0284a467ab9942f0913ac4b08749cf5efba0bbd0a930bb8200809572ab24817",
       "claim": "Keyframes restore an in-viewport cursor position independently of its visibility.",
       "kind": "source-code",
       "location": {
@@ -952,9 +952,9 @@
     },
     {
       "id": "896e762a-a3e2-44a5-ab8e-14deacd258ea",
-      "observedAt": "2026-12-08T06:20:22.474Z",
-      "hash": "cfc429cb772b8d507272f2a58aafe3d3e2706c429c5422314cda1fe131a0dc6e",
-      "claim": "Every Windows x64 installer requires the pinned Ghostty DLL and includes its licenses, notices and dependency inventory without a packaging environment parameter.",
+      "observedAt": "2026-12-22T11:07:49.531Z",
+      "hash": "78cc43bdb75e0d7c2ea1b5454cc418e5052fefa890567f2f30c722179f507387",
+      "claim": "The Windows installer uses the common stageWindowsRuntime helper for the runtime, notices, Ghostty DLL and license files.",
       "kind": "source-code",
       "location": {
         "path": "apps/desktop/scripts/release/package-gpui.mjs"
@@ -962,8 +962,8 @@
     },
     {
       "id": "13f7086a-c267-4a59-b4d1-840710ca3299",
-      "observedAt": "2026-12-10T16:11:25.304Z",
-      "hash": "285ff363af4669e9b0824fac8d6303155fa91cfec9d3e0dd03d096196171366e",
+      "observedAt": "2026-12-22T11:07:49.531Z",
+      "hash": "7a176a5d0eee31ee96f872eabb5b45a58da53d98b99523f15f3eea74247c2d6c",
       "claim": "The actual host VT engine is constructed before the PTY child starts; its identity is applied to the final environment, and the responder writer is bound before output is processed.",
       "kind": "source-code",
       "location": {
@@ -1032,8 +1032,8 @@
     },
     {
       "id": "5b74b783-c0dd-4773-865a-4c32d200c656",
-      "observedAt": "2026-12-09T00:58:01.069Z",
-      "hash": "36c7c06afbc62c87f5e199449a60691a52c755e31547a9513f6b9d6a7fb51741",
+      "observedAt": "2026-12-22T11:07:49.531Z",
+      "hash": "f154eee004201e2e4121d131eb3e7e24354073b5ec3f6cba889ffcc458f5da1a",
       "claim": "Ambient desktop input (mouse reports and alternate-scroll wheel) is written only while the desktop owns the viewport, so a displayed pane no longer reclaims a session a remote device is driving.",
       "kind": "source-code",
       "location": {
@@ -1042,8 +1042,8 @@
     },
     {
       "id": "680ab4c2-168e-4be7-8ae5-ab0726da7b54",
-      "observedAt": "2026-12-09T00:58:01.069Z",
-      "hash": "c85c61b79d7281c207fc7df22f5dd3e29ca8dc1ceabc6830c09a179eeeeccbcc",
+      "observedAt": "2026-12-22T11:07:49.531Z",
+      "hash": "c179398d84521ad347992fc0d0b4cdd74bfe77f51ca91ce2c496271ab9bd7eb0",
       "claim": "The remote terminal list also reports saved-layout panes without a PTY session as status not_started; dormant panes are subscribable without spawning and are started by an explicit terminal.create with the same id.",
       "kind": "source-code",
       "location": {
@@ -1072,8 +1072,8 @@
     },
     {
       "id": "01c4870c-1c88-4245-b188-1b17f0de1cc4",
-      "observedAt": "2026-12-09T09:55:00.000Z",
-      "hash": "1c640a986ce0f757a58e747546063097fda0a98dfeeccb80333f8867e629b3be",
+      "observedAt": "2026-12-22T11:13:41.253Z",
+      "hash": "a3c3bee75626f5b434ee3ea4da15e955cb9af16eefb02169f41b04cc9f1f1fcb",
       "claim": "The supervisor loop catches a panic while handling one message and logs it, so terminal status updates keep flowing instead of freezing on the last state.",
       "kind": "source-code",
       "location": {
@@ -1092,8 +1092,8 @@
     },
     {
       "id": "f81e6f02-fc18-459b-a4f8-5dac1d2a47cd",
-      "observedAt": "2026-12-09T09:45:00.000Z",
-      "hash": "d3077ef8d5c9911d467d3b5bebfd9e251b356e94f82c76045d215f80852fc432",
+      "observedAt": "2026-12-22T11:07:49.531Z",
+      "hash": "edf2f3fda149809914b1509c6e2e8503497e6777a00131e4940e2a2c9638a336",
       "claim": "Kitty placements paint as overlays clipped to their cell box: a placement without c/r draws its source rectangle at native pixel size, c/r stretches the source rectangle over the whole box; iTerm2 images keep the aspect-fit box.",
       "kind": "source-code",
       "location": {
@@ -1232,8 +1232,8 @@
     },
     {
       "id": "fdfb8b78-b229-464c-b3c8-b276f7038387",
-      "observedAt": "2026-12-10T16:11:25.304Z",
-      "hash": "395605efc91c098719e6d1ee9758c72634e479691c80df9351d8e38b5fdfabba",
+      "observedAt": "2026-12-22T11:07:49.531Z",
+      "hash": "e7337793b21568704230e34da6c8555a7c59c0649700cd130cea7823f930aacb",
       "claim": "A refused baseline carries a specific reason (missing proof, unprovable retained origin, truncated export) instead of one opaque sentence.",
       "kind": "source-code",
       "location": {
@@ -1252,8 +1252,8 @@
     },
     {
       "id": "fbd6b34f-0488-4160-a016-6bbaeb37a05f",
-      "observedAt": "2026-12-10T16:05:48.610Z",
-      "hash": "395605efc91c098719e6d1ee9758c72634e479691c80df9351d8e38b5fdfabba",
+      "observedAt": "2026-12-22T11:07:49.531Z",
+      "hash": "e7337793b21568704230e34da6c8555a7c59c0649700cd130cea7823f930aacb",
       "claim": "A negotiated V1 baseline whose retained history cannot be proven is downgraded to a screen-scoped baseline carrying the exact current grid keyframe, zero history and the refusal notice; a missing keyframe, mismatched wrapped rows, a stacked viewport keyframe or an unnegotiated peer keeps the full refusal.",
       "kind": "source-code",
       "location": {
@@ -1282,9 +1282,9 @@
     },
     {
       "id": "4b64ec5f-c4cc-4481-910e-007ae38a981f",
-      "observedAt": "2026-12-10T16:05:48.610Z",
-      "hash": "fb0248772ce782016e2c666211006b73d0d43c9d98511fdbb2445d89dd42fa31",
-      "claim": "The desktop hosted controller refuses a screen-only baseline and keeps its existing screen, because it must preserve its own retained history.",
+      "observedAt": "2026-12-22T11:07:49.531Z",
+      "hash": "bd952108c9940bf6279e349307eb6f5a72eddf9cc014643bb678ef6189539101",
+      "claim": "A screen-only baseline is refused for an existing desktop screen. An explicitly requested fresh screen has a separate, geometry-checked bootstrap path.",
       "kind": "source-code",
       "location": {
         "path": "apps/desktop/runtime/src/remote/controller.rs"
@@ -1302,9 +1302,9 @@
     },
     {
       "id": "59aed722-aa64-4830-8ec0-010c694f2f81",
-      "observedAt": "2026-12-10T16:05:48.610Z",
-      "hash": "7a2cd54296be3e8dc640eaa49833b491a5d408fe5c3b546c29749615f3409900",
-      "claim": "Screen-scoped baselines are part of the V1 terminal history recovery contract.",
+      "observedAt": "2026-12-22T11:07:49.531Z",
+      "hash": "a1bc37d495558e32948ef118a084b62d60735d643d085d9c479b0113f39d8313",
+      "claim": "The protocol distinguishes screen-only V1 recovery, absolute history proofs and the opt-in retained grid. Paired workspace and desktop capabilities have independent lifecycles.",
       "kind": "document",
       "location": {
         "path": "docs/protocol.md"
@@ -1312,12 +1312,342 @@
     },
     {
       "id": "a19475af-6342-4128-b49f-a000f2f884b7",
-      "observedAt": "2026-12-13T11:06:25.536Z",
-      "hash": "fcac753b2da59495a0f071a19c3c5ee098511f3e7aca9cd149656f682a25ce06",
+      "observedAt": "2026-12-22T11:13:41.258Z",
+      "hash": "13f77fb0679b3719bc19974f98e61864f3c1a9c94fce856c83bcb5dab939bf6d",
       "claim": "On shutdown local panes retain agent and session identifiers. Explicit resume checks the workspace and returns failed launches to the dormant pane.",
       "kind": "source-code",
       "location": {
         "path": "apps/desktop/src/app/terminal_resume.rs"
+      }
+    },
+    {
+      "id": "58ded4ee-b826-4f7a-b06a-ea292f37b9bb",
+      "observedAt": "2026-12-22T11:07:49.531Z",
+      "hash": "893a2107027fa89f270ee69854e6786a1590f8dc8c44c9e0030df375f8c85fcf",
+      "claim": "The design review maps two standards suggestions and five behavior findings to design decisions and acceptance cases 15 through 21.",
+      "kind": "document",
+      "location": {
+        "path": "docs/spec/changes/add-machine-switch-and-remote-desktop-2026-12-22/review.md"
+      }
+    },
+    {
+      "id": "d6ecb6e2-e848-44af-97b1-c13060e15b63",
+      "observedAt": "2026-12-22T07:11:25.281Z",
+      "hash": "ff480b8d90de64c2a088b64512e6ade36843a87da2ed7a15b8ad34feb33834e1",
+      "claim": "The offline HTML prototype defaults to layout A and simulates workspace switching and desktop control without connecting to another machine.",
+      "kind": "document",
+      "location": {
+        "path": "docs/spec/changes/add-machine-switch-and-remote-desktop-2026-12-22/prototype.html"
+      }
+    },
+    {
+      "id": "617b88de-fc30-41cd-a225-b806e9eff6c0",
+      "observedAt": "2026-12-22T11:07:49.531Z",
+      "hash": "30282adf5662430a9501482e4b0065314b4850f766820bf3b472fe3d22e967d7",
+      "claim": "Layout A places the selector below Codux and the desktop after statistics. The dated design is the baseline for the implementation and outstanding two-computer acceptance tests.",
+      "kind": "document",
+      "location": {
+        "path": "docs/spec/changes/add-machine-switch-and-remote-desktop-2026-12-22/design.md"
+      }
+    },
+    {
+      "id": "5dadc997-add5-4a2d-b14f-6cebff78110b",
+      "observedAt": "2026-12-22T11:07:49.531Z",
+      "hash": "f226a7be25aea98b36586d5b78b0727de2007dd1b27d06c1da508d37fca068a6",
+      "claim": "The Windows development build and native loopback checks are documented separately from pending physical desktop tests and distribution.",
+      "kind": "document",
+      "location": {
+        "path": "docs/spec/changes/add-machine-switch-and-remote-desktop-2026-12-22/implementation.md"
+      }
+    },
+    {
+      "id": "a7184e7c-c4f4-41bc-b8cb-37947d0ea63e",
+      "observedAt": "2026-12-22T11:07:49.531Z",
+      "hash": "468011c8ba85a03b688c75b837b2b19ff5149e8db27e2688587da0825bcfcc86",
+      "claim": "A GPUI owner keeps a separate app entity per paired machine, switches only the latest candidate and detaches stale subscriptions and terminal views.",
+      "kind": "source-code",
+      "location": {
+        "path": "apps/desktop/src/app/machine.rs"
+      }
+    },
+    {
+      "id": "bd7aa380-d9dc-434f-b9ee-14540f443324",
+      "observedAt": "2026-12-22T11:07:49.531Z",
+      "hash": "257081bb7c89e69422194d2ae2ce01356f696f4703d3bc78f16b9436d79dbfc6",
+      "claim": "The workspace navigation table binds the Desktop entry to its own view immediately after statistics.",
+      "kind": "source-code",
+      "location": {
+        "path": "apps/desktop/src/app/workspace_toolbar.rs"
+      }
+    },
+    {
+      "id": "4f8bd689-8d4c-422a-97f0-9cb989e17d4f",
+      "observedAt": "2026-12-22T11:07:49.531Z",
+      "hash": "99f78085cacd7154f466c8c26a63aba2f2c158144e63e08c9342685e28883db7",
+      "claim": "The owner receives workspace calls on its normal event loop and reads statistics from its own workspace. A remote view checks the originating workspace before accepting results.",
+      "kind": "source-code",
+      "location": {
+        "path": "apps/desktop/src/app/machine_services.rs"
+      }
+    },
+    {
+      "id": "3aba6f24-2761-4d13-b3c0-210d5790452a",
+      "observedAt": "2026-12-22T11:07:49.531Z",
+      "hash": "51bf6712e1dbfb33167e601485248326c8439af39117798b0c6d57d3a60e0799",
+      "claim": "The host dispatches trigger operations using its scheduler. The paired view requests updates and renders remote state.",
+      "kind": "source-code",
+      "location": {
+        "path": "apps/desktop/src/app/triggers/remote.rs"
+      }
+    },
+    {
+      "id": "467a961b-538d-4fac-9171-682c2f9253e7",
+      "observedAt": "2026-12-22T11:07:49.531Z",
+      "hash": "2cd57f68a7dca6b0ea747c849a2cfe738a7b1fdc26ce6a0bd48fba33056a50a7",
+      "claim": "A weak pool shares the hosted terminal model between views on the same controller connection. A replaced controller cannot reuse a stale model.",
+      "kind": "source-code",
+      "location": {
+        "path": "apps/desktop/src/terminal/shared.rs"
+      }
+    },
+    {
+      "id": "b8c4ba90-f460-4b1d-9ec9-282a8a82c01f",
+      "observedAt": "2026-12-22T11:07:49.531Z",
+      "hash": "820142b89e1c3726c42b8b5b666c8046275454a630e2f4ae63c14a4d36466fc5",
+      "claim": "Machine identity, connection ownership and a separate project and worktree index scope the paired service. A missing host or mismatched instance cannot be substituted by local state.",
+      "kind": "source-code",
+      "location": {
+        "path": "apps/desktop/runtime/src/runtime_state/machine.rs"
+      }
+    },
+    {
+      "id": "23e8d042-3017-48e1-88b7-213b59b3f188",
+      "observedAt": "2026-12-22T11:07:49.531Z",
+      "hash": "68e728da4f5777994dc19a7fcc927107d311cb4657c3cae26a508ed0f8a1534c",
+      "claim": "The client verifies the response host, instance, mode, origin and individual launch. Explicit or abandoned close targets the original controller.",
+      "kind": "source-code",
+      "location": {
+        "path": "apps/desktop/runtime/src/runtime_state/machine/desktop.rs"
+      }
+    },
+    {
+      "id": "ab858e63-5a70-4242-b29b-9711aa4c9809",
+      "observedAt": "2026-12-22T11:07:49.531Z",
+      "hash": "f9daed7f08c5d47c56f4710734272c98d3178440b04214d4e135c8f569cea1fe",
+      "claim": "GPUI owns an origin-constrained native WebView. A managed viewer sends its ticket only on initial navigation. An external viewer has no Codux IPC handler.",
+      "kind": "source-code",
+      "location": {
+        "path": "apps/desktop/src/app/remote_desktop.rs"
+      }
+    },
+    {
+      "id": "74540811-f576-4b3c-9b75-69fd69efe9a8",
+      "observedAt": "2026-12-22T11:07:49.531Z",
+      "hash": "81b676277863fb815c592935a915adb226ad287a6646e6aed6acf629eedbd985",
+      "claim": "Input readiness requires a frame, authorization and a matching session. Release and acquire acknowledgements must match the pending transition.",
+      "kind": "source-code",
+      "location": {
+        "path": "apps/desktop/src/app/remote_desktop/control.rs"
+      }
+    },
+    {
+      "id": "ef335559-cfbb-42fb-854d-76ba78dc0330",
+      "observedAt": "2026-12-22T11:07:49.531Z",
+      "hash": "1d546fa3ed50e345aa2f16ee19dcb31ffcd08c357134f5d5eede60fd3570055e",
+      "claim": "The desktop host advertises available domains and routes UI-owned operations to its workspace dispatcher.",
+      "kind": "source-code",
+      "location": {
+        "path": "apps/desktop/runtime/src/remote/host/workspace.rs"
+      }
+    },
+    {
+      "id": "b83d06f6-22d2-4103-a57d-99bc44614734",
+      "observedAt": "2026-12-22T11:07:49.531Z",
+      "hash": "9d4b3318279663afc3e598eff430c19827f419f88c46875357521d9f9803cd0c",
+      "claim": "The host journals write intentions with the authenticated scope and can report an uncertain result without replaying the mutation.",
+      "kind": "source-code",
+      "location": {
+        "path": "apps/desktop/runtime/src/remote/operations.rs"
+      }
+    },
+    {
+      "id": "6d31c1c8-57e2-40a7-997e-5494d18017a4",
+      "observedAt": "2026-12-22T11:07:49.531Z",
+      "hash": "f8f5881fd272cb879f174b092997855f52e1dbb0f766ac5f7190003a42d36a8c",
+      "claim": "SQLite read-only queries and explicit writes use separate host paths and the stored profile permissions.",
+      "kind": "source-code",
+      "location": {
+        "path": "apps/desktop/runtime/src/db/workspace.rs"
+      }
+    },
+    {
+      "id": "77f4c39b-f665-425a-b1c0-97baef21085b",
+      "observedAt": "2026-12-22T11:07:49.531Z",
+      "hash": "94979bcb9adb24a1aace407c6fd86c79b7c97109b1f834c5dff3621dda02b3a9",
+      "claim": "The paired host adapts WSL requests to its own WSL manager with explicit project ownership.",
+      "kind": "source-code",
+      "location": {
+        "path": "apps/desktop/runtime/src/remote/host/workspace_wsl.rs"
+      }
+    },
+    {
+      "id": "0dd5aa7e-006f-4ef0-8d94-d3ac73b55ef0",
+      "observedAt": "2026-12-22T11:07:49.531Z",
+      "hash": "569b0dc7e47ce9e5f27d929bad9839c88b56611e44e0a82fa790e5e2429d5501",
+      "claim": "The stdio Agent exposes paired terminal attachment, recovery, input and viewport operations over the existing host-side session.",
+      "kind": "source-code",
+      "location": {
+        "path": "apps/agent/src/runtime_stdio/terminal.rs"
+      }
+    },
+    {
+      "id": "2e9ba2d7-a24e-4eae-b5f1-083988b12fc9",
+      "observedAt": "2026-12-22T11:07:49.531Z",
+      "hash": "5f969612ea078340bfe1bbd50d99e6635168b63692701c4fdb0a23c615276e99",
+      "claim": "The host validates the active peer and desktop permissions, opens and closes individual launches and sends targeted revocations.",
+      "kind": "source-code",
+      "location": {
+        "path": "apps/desktop/runtime/src/remote/host/desktop.rs"
+      }
+    },
+    {
+      "id": "4c909fcd-ea00-4af8-86f7-bb5dcbc808c6",
+      "observedAt": "2026-12-22T11:07:49.531Z",
+      "hash": "344db0c0ea32c7943217cd23808b961448fc7f5a7cca4cf4cdf5b3092fadbb27",
+      "claim": "The registry verifies installed provider files and tracks launches by route, principal and grant. The user-session provider is connected by inherited private pipes.",
+      "kind": "source-code",
+      "location": {
+        "path": "apps/desktop/runtime/src/remote/host/managed.rs"
+      }
+    },
+    {
+      "id": "129a8e23-d2d7-41a1-80e5-d47eabb7c4f3",
+      "observedAt": "2026-12-22T11:07:49.531Z",
+      "hash": "f3b1a40fdd30f23abd75085371afaeb9bd57895f93cdcd07349e3d1da4743c1f",
+      "claim": "The transport registry tracks authenticated connection IDs separately from device aliases. Retiring a peer invalidates the precise route.",
+      "kind": "source-code",
+      "location": {
+        "path": "crates/codux-remote-transport/src/iroh_link/peers.rs"
+      }
+    },
+    {
+      "id": "e1ec7971-3282-41e4-9244-8460711eaee9",
+      "observedAt": "2026-12-22T11:07:49.531Z",
+      "hash": "397eaf995f7d845cacaeffdf104a22b3a79f307fbb8cff1f528694b4c269c594",
+      "claim": "A host route combines transport generation with peer identity. Queued dispatch and directed replies check connection liveness.",
+      "kind": "source-code",
+      "location": {
+        "path": "apps/desktop/runtime/src/remote/host/transport.rs"
+      }
+    },
+    {
+      "id": "56e9dcf4-81dc-4bc0-9f44-bbb31852af04",
+      "observedAt": "2026-12-22T11:07:49.531Z",
+      "hash": "dc4a3bf377d0545881437734825072754c70711c20be0dfb767e78c48eba5576",
+      "claim": "The workspace extension defines host and runtime targets, per-domain calls, write intent IDs, settings fields and operation outcomes.",
+      "kind": "source-code",
+      "location": {
+        "path": "crates/codux-protocol/src/workspace.rs"
+      }
+    },
+    {
+      "id": "d1d1763c-2c60-4d41-a5ff-f3f20b9ebc43",
+      "observedAt": "2026-12-22T11:07:49.531Z",
+      "hash": "e633acb1c9c918bf0b5bb67c409d67099ba2320c8ee62a63a88f2576824ace44",
+      "claim": "Desktop access has typed status, provider mode, launch and close messages distinct from workspace access.",
+      "kind": "source-code",
+      "location": {
+        "path": "crates/codux-protocol/src/desktop.rs"
+      }
+    },
+    {
+      "id": "34fb1117-7080-4d51-b4ca-c703ee2def40",
+      "observedAt": "2026-12-22T11:07:49.531Z",
+      "hash": "f0284a467ab9942f0913ac4b08749cf5efba0bbd0a930bb8200809572ab24817",
+      "claim": "Alacritty can export the retained grid with a generation and alternate-screen state for explicit paired recovery.",
+      "kind": "source-code",
+      "location": {
+        "path": "crates/codux-terminal-core/src/headless_screen.rs"
+      }
+    },
+    {
+      "id": "2534c1d5-8e19-4e7d-beac-50d48288173f",
+      "observedAt": "2026-12-22T11:07:49.531Z",
+      "hash": "4ab4cc04294d4c2481b3647954ad14a78f8d9b3b365c667a66cfadcef0002b23",
+      "claim": "The terminal manager pairs the retained grid with queued terminal output state for negotiated recovery.",
+      "kind": "source-code",
+      "location": {
+        "path": "crates/codux-runtime-live/src/terminal_pty/manager.rs"
+      }
+    },
+    {
+      "id": "2f5bf1ee-fcc2-4880-9958-22c844f1bc64",
+      "observedAt": "2026-12-22T11:07:49.531Z",
+      "hash": "d8229da1593a1704e026e094a0a2bc5b5c90ae8cee2393bb852d1400f7458b5b",
+      "claim": "Shared staging checks the pinned Windows x64 Ghostty DLL and supplies the helper, resources, inventories and licenses.",
+      "kind": "source-code",
+      "location": {
+        "path": "apps/desktop/scripts/release/stage-runtime.mjs"
+      }
+    },
+    {
+      "id": "be9f1eb1-4b78-47ab-91d5-87fa9d0ff851",
+      "observedAt": "2026-12-22T11:07:49.531Z",
+      "hash": "ec5c4cfc97e157fd6a2992f8ada3778ab02f12683107aff746c2ea88abd3f113",
+      "claim": "Isolated native Windows drivers exercise projected workspaces, two-window terminal sharing and a WebView2 synthetic stream, including host-side revocation. They do not capture the user desktop.",
+      "kind": "source-code",
+      "location": {
+        "path": "apps/desktop/src/app/machine_smoke.rs"
+      }
+    },
+    {
+      "id": "2bff591a-0d47-46e7-848c-a89b32fc9d5c",
+      "observedAt": "2026-12-22T11:07:49.531Z",
+      "hash": "af3e5d472a4ee42d2d9a2280888c1576e7d6e77b62c7b31335f943ad33b4ebcf",
+      "claim": "The managed provider is built from a pinned upstream commit with an explicit overlay, verified package content and corresponding source archive.",
+      "kind": "source-code",
+      "location": {
+        "path": "tools/tailremote/build.py"
+      }
+    },
+    {
+      "id": "4df229da-f102-4e86-a7cd-c8dd25b86de1",
+      "observedAt": "2026-12-22T11:07:49.531Z",
+      "hash": "8fadfc774bcbd8810b2a8901eb90844dd871f207105e2ea518193297b149bc67",
+      "claim": "The Windows user-session host checks the configured private Serve origin and reads its controlling pipe. It stops when the controlling process disconnects.",
+      "kind": "source-code",
+      "location": {
+        "path": "tools/tailremote/windows/CoduxMain.cpp"
+      }
+    },
+    {
+      "id": "62c85255-3fc4-4e23-a5cf-4370b51c4e9f",
+      "observedAt": "2026-12-22T11:07:49.531Z",
+      "hash": "f925de049a6c883f34f23e12d9232b5f1b1158c9bd3e949b17c68a0c9bf23b80",
+      "claim": "A managed launch serializes credential consumption, offer commit, input epochs, pending transfers and revocation.",
+      "kind": "source-code",
+      "location": {
+        "path": "tools/tailremote/windows/CoduxGrant.h"
+      }
+    },
+    {
+      "id": "a12494be-bfeb-4340-9e01-3a3046ede596",
+      "observedAt": "2026-12-22T11:07:49.531Z",
+      "hash": "38c7c58b631d45595f3f812a92719aba96e94d7a1db0f7e8dcd5dd2e80445739",
+      "claim": "The managed viewer adapts WebRTC input and transfers to the current epoch and emits limited session events to the native viewer.",
+      "kind": "source-code",
+      "location": {
+        "path": "tools/tailremote/web/codux.js"
+      }
+    },
+    {
+      "id": "6c659e35-f3fe-4af0-903f-905f29883d9f",
+      "observedAt": "2026-12-22T11:07:49.531Z",
+      "hash": "b73621081059664512b9feda369c0d6ca55a7fc105e9502fb500e71550de91eb",
+      "claim": "Independent mode depends on an externally installed and independently authorized TailRemote service.",
+      "kind": "document",
+      "location": {
+        "path": "tools/tailremote/README.md"
       }
     }
   ],

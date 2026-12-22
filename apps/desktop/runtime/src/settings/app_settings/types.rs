@@ -237,6 +237,8 @@ pub struct RemoteSettings {
     #[serde(default, rename = "isEnabled")]
     pub is_enabled: bool,
     #[serde(default)]
+    pub desktop: crate::remote::DesktopSettings,
+    #[serde(default)]
     pub relay_preset: String,
     #[serde(default)]
     pub relay_url: String,
@@ -269,6 +271,8 @@ pub struct RemoteHostDeviceSettings {
     pub revoked_at: Option<String>,
     #[serde(default)]
     pub online: Option<bool>,
+    #[serde(default)]
+    pub allow_desktop: bool,
 }
 
 include!("types/defaults_impl.rs");

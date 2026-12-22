@@ -8,6 +8,7 @@ fn terminal_input_start_failure_never_acknowledges_success() {
     let transport = Arc::new(CapturingTransport::default());
     *runtime.transport.lock().unwrap() = Some(transport.clone());
     runtime.handle_terminal_input(&RemoteEnvelope {
+        route: None,
         kind: "terminal.input".into(),
         device_id: Some("device-1".into()),
         session_id: Some("missing-session".into()),
@@ -43,6 +44,7 @@ fn terminal_input_retry_writes_once_and_replays_ack_after_ownership_changes() {
         .create(TerminalPtyConfig::default(), |_| {})
         .unwrap();
     let input = RemoteEnvelope {
+        route: None,
         kind: "terminal.input".into(),
         device_id: Some("device-1".into()),
         session_id: Some(session_id.clone()),
@@ -134,6 +136,7 @@ fn terminal_input_capabilities_only_advertised_by_supporting_desktop_host() {
     let transport = Arc::new(CapturingTransport::default());
     *runtime.transport.lock().unwrap() = Some(transport.clone());
     runtime.send_host_info(&RemoteEnvelope {
+        route: None,
         kind: REMOTE_HOST_INFO.into(),
         device_id: Some("device-1".into()),
         session_id: None,

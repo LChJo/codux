@@ -58,17 +58,11 @@ impl RemoteHostRuntime {
             .and_then(Value::as_str)
             .map(str::to_string)
             .unwrap_or_else(|| default_project_name(path));
-        match ProjectStore::new(self.support_dir.clone()).update_project_from_request(
-            ProjectUpdateRequest {
-                project_id: project_id.to_string(),
-                name,
-                path: path.to_string(),
-                badge_text: None,
-                badge_symbol: None,
-                badge_color_hex: None,
-                environment_variables: Default::default(),
-                runtime_target: ProjectRuntimeTarget::Local,
-            },
+        match ProjectStore::new(self.support_dir.clone()).apply_paired_project_edit(
+            Some(project_id),
+            &name,
+            path,
+            None,
         ) {
             Ok(_) => {
                 crate::runtime_state::note_pet_project_membership_change(&self.support_dir);
@@ -184,6 +178,7 @@ impl RemoteHostRuntime {
             .or_else(|| {
                 baseline
                     .selected_project_id
+                    .clone()
                     .filter(|id| local_ids.contains(id))
             })
             .or_else(|| {
@@ -193,10 +188,11 @@ impl RemoteHostRuntime {
                     .find(|project| local_ids.contains(&project.id))
                     .map(|project| project.id.clone())
             });
-        runtime_project::project_list_payload_with_worktrees(
+        let mut payload = runtime_project::project_list_payload_with_worktrees(
             baseline
                 .projects
-                .into_iter()
+                .iter()
+                .cloned()
                 .filter(|project| local_ids.contains(&project.id))
                 .map(|project| runtime_project::ProjectListItem {
                     id: project.id,
@@ -204,6 +200,7 @@ impl RemoteHostRuntime {
                     path: project.path,
                 }),
             selected_project_id,
+            // Legacy device-scoped selection stays independent of the host.
             None,
             store
                 .snapshot()
@@ -215,11 +212,81 @@ impl RemoteHostRuntime {
                     project_id: worktree.project_id,
                     name: worktree.name,
                     branch: worktree.branch,
+                    exists: Path::new(&worktree.path).is_dir(),
                     path: worktree.path,
                     status: worktree.status,
                     is_default: worktree.is_default,
-                    exists: true,
                 }),
-        )
+        );
+        if let Some(rows) = payload["projects"].as_array_mut() {
+            for (row, project) in rows.iter_mut().zip(
+                baseline
+                    .projects
+                    .iter()
+                    .filter(|p| local_ids.contains(&p.id)),
+            ) {
+                row["exists"] = Path::new(&project.path).is_dir().into();
+                row["badge"] = json!(project.badge);
+                row["badgeSymbol"] = json!(project.badge_symbol);
+                row["badgeColorHex"] = json!(project.badge_color_hex);
+                row["gitDefaultPushRemoteName"] = json!(project.git_default_push_remote_name);
+                row["selectedWorktreeId"] =
+                    json!(baseline.selected_worktree_id_by_project.get(&project.id));
+            }
+        }
+        // Preserve the mobile/legacy list verbatim. Only a whole-machine client
+        // consumes the additional B-owned distribution rows and their order.
+        let wsl: HashSet<_> = baseline
+            .projects
+            .iter()
+            .filter(|p| {
+                matches!(p.runtime_target, ProjectRuntimeTarget::Wsl { .. })
+                    && self.workspace_owns(&p.runtime_target)
+            })
+            .map(|p| p.id.as_str())
+            .collect();
+        if !wsl.is_empty() {
+            payload["wslProjects"] =
+                json!(baseline.projects.iter().filter(|p|wsl.contains(p.id.as_str()))
+                .map(|p|json!({
+                    "id":p.id, "name":p.name, "path":p.path, "badge":p.badge,
+                    "badgeSymbol":p.badge_symbol, "badgeColorHex":p.badge_color_hex,
+                    "gitDefaultPushRemoteName":p.git_default_push_remote_name,
+                    "selectedWorktreeId":baseline.selected_worktree_id_by_project.get(&p.id),
+                })).collect::<Vec<_>>());
+            payload["workspaceOrder"] = json!(
+                baseline
+                    .projects
+                    .iter()
+                    .filter(|p| self.workspace_owns(&p.runtime_target))
+                    .map(|p| &p.id)
+                    .collect::<Vec<_>>()
+            );
+            payload["wslWorktrees"] = json!(
+                store
+                    .snapshot()
+                    .worktrees
+                    .into_iter()
+                    .filter(|w| wsl.contains(w.project_id.as_str()))
+                    .map(|w| runtime_project::ProjectWorktreeListItem {
+                        id: w.id,
+                        project_id: w.project_id,
+                        name: w.name,
+                        branch: w.branch,
+                        path: w.path,
+                        status: w.status,
+                        is_default: w.is_default,
+                        exists: true,
+                    })
+                    .collect::<Vec<_>>()
+            );
+            if let Some(id) = baseline
+                .selected_project_id
+                .filter(|id| wsl.contains(id.as_str()))
+            {
+                payload["workspaceSelectedProjectId"] = id.into();
+            }
+        }
+        payload
     }
 }

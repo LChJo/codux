@@ -78,6 +78,10 @@ impl CoduxApp {
         {
             return;
         }
+        // A file may have been opened or edited while the remote sidebar was loading.
+        if !self.file_editor_tabs.is_empty() {
+            self.remember_current_file_panel_state();
+        }
         let (file_editor_tabs, active_file_editor_tab) =
             super::app_state::file_editor_tabs_from_layout(load.file_editor_layout);
         let file_state = if let Some(cached) = self.file_panel_cache.get(&load.scope_key) {

@@ -26,14 +26,6 @@ impl CoduxApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let active_index = match self.workspace_view {
-            WorkspaceView::Terminal => 0,
-            WorkspaceView::Files => 1,
-            WorkspaceView::Review => 2,
-            WorkspaceView::Blackboard => 3,
-            WorkspaceView::Triggers => 4,
-            WorkspaceView::Stats => 5,
-        };
         let project_width = if self.project_column_collapsed {
             PROJECT_COLUMN_COLLAPSED_WIDTH
         } else {
@@ -42,7 +34,11 @@ impl CoduxApp {
         let task_width = if !self.task_column_collapsed
             && !matches!(
                 self.workspace_view,
-                WorkspaceView::Triggers | WorkspaceView::Blackboard | WorkspaceView::Stats
+                WorkspaceView::Triggers
+                    | WorkspaceView::Blackboard
+                    | WorkspaceView::Stats
+                    | WorkspaceView::Desktop
+                    | WorkspaceView::Review
             ) {
             TASK_COLUMN_FIXED_WIDTH
         } else {
@@ -62,9 +58,22 @@ impl CoduxApp {
                     == Some(&codux_runtime::remote::ControllerLinkState::Connected))
                 .then(|| device_id.clone())
             });
-        let show_server_info_button = has_project_context
+        let show_server_info_button = (has_project_context
+            || self.runtime_service.machine_identity().is_some())
             && (remote_project_device_id.is_none() || connected_remote_project_device_id.is_some());
-        let pet_button = if self.state.settings.pet_enabled {
+        let pet_button = if self.runtime_service.machine_identity().is_some()
+            && self.state.settings.pet_enabled
+        {
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(format!(
+                    "{} · Lv.{}",
+                    self.state.pet.display_name,
+                    self.state.pet.level.max(1)
+                ))
+                .into_any_element()
+        } else if self.state.settings.pet_enabled {
             if has_project_context {
                 workspace_pet_button(
                     WorkspacePetButtonInput {
@@ -106,7 +115,7 @@ impl CoduxApp {
                         .items_center()
                         .gap_2()
                         .child(workspace_segmented_tabs(
-                            active_index,
+                            self.workspace_view,
                             &self.state.settings.language,
                             has_project_context,
                             compact,
@@ -463,8 +472,86 @@ fn workspace_assistant_button(
         label,
     )
 }
+struct WorkspaceTab {
+    view: WorkspaceView,
+    icon: HeroIconName,
+    key: &'static str,
+    label: &'static str,
+    needs_project: bool,
+}
+
+impl WorkspaceTab {
+    const fn new(
+        view: WorkspaceView,
+        icon: HeroIconName,
+        key: &'static str,
+        label: &'static str,
+        needs_project: bool,
+    ) -> Self {
+        Self {
+            view,
+            icon,
+            key,
+            label,
+            needs_project,
+        }
+    }
+}
+
+const WORKSPACE_TABS: &[WorkspaceTab] = &[
+    WorkspaceTab::new(
+        WorkspaceView::Terminal,
+        HeroIconName::CommandLine,
+        "workspace.create_split.terminal",
+        "Terminal",
+        true,
+    ),
+    WorkspaceTab::new(
+        WorkspaceView::Files,
+        HeroIconName::Document,
+        "titlebar.files",
+        "Files",
+        true,
+    ),
+    WorkspaceTab::new(
+        WorkspaceView::Review,
+        HeroIconName::ArrowPathRoundedSquare,
+        "titlebar.review",
+        "Review",
+        true,
+    ),
+    WorkspaceTab::new(
+        WorkspaceView::Blackboard,
+        HeroIconName::Squares2x2,
+        "blackboard.title",
+        "Blackboard",
+        true,
+    ),
+    WorkspaceTab::new(
+        WorkspaceView::Triggers,
+        HeroIconName::Bolt,
+        "trigger.title",
+        "Triggers",
+        true,
+    ),
+    WorkspaceTab::new(
+        WorkspaceView::Stats,
+        HeroIconName::ChartBar,
+        "titlebar.stats",
+        "Stats",
+        false,
+    ),
+    WorkspaceTab::new(
+        WorkspaceView::Desktop,
+        HeroIconName::ComputerDesktop,
+        "titlebar.desktop",
+        "Desktop",
+        false,
+    ),
+];
+
 fn workspace_segmented_tabs(
-    active_index: usize,
+    selected: WorkspaceView,
     language: &str,
     enabled: bool,
     compact: bool,
@@ -472,20 +559,6 @@ fn workspace_segmented_tabs(
 ) -> impl IntoElement {
     let app_entity = cx.entity();
     let locale = locale_from_language_setting(language);
-    let terminal_label = translate(&locale, "workspace.create_split.terminal", "Terminal");
-    let files_label = translate(&locale, "titlebar.files", "Files");
-    let review_label = translate(&locale, "titlebar.review", "Review");
-    let stats_label = translate(&locale, "titlebar.stats", "Stats");
-    let triggers_label = translate(&locale, "trigger.title", "Triggers");
-    let blackboard_label = translate(&locale, "blackboard.title", "Blackboard");
-    let tabs = [
-        (HeroIconName::CommandLine, terminal_label),
-        (HeroIconName::Document, files_label),
-        (HeroIconName::ArrowPathRoundedSquare, review_label),
-        (HeroIconName::Squares2x2, blackboard_label),
-        (HeroIconName::Bolt, triggers_label),
-        (HeroIconName::ChartBar, stats_label),
-    ];
     div()
         .rounded(px(8.0))
         .bg(cx.theme().tab_bar_segmented)
@@ -493,14 +566,20 @@ fn workspace_segmented_tabs(
         .flex()
         .items_center()
         .gap(px(2.0))
-        .when(!enabled, |this| this.opacity(0.45))
-        .children(tabs.into_iter().enumerate().map(|(index, (icon, label))| {
-            let active = index == active_index;
+        .children(WORKSPACE_TABS.iter().map(|tab| {
+            let view = tab.view;
+            let active = view == selected;
+            let enabled = enabled || !tab.needs_project;
+            let label = translate(&locale, tab.key, tab.label);
             let click_entity = app_entity.clone();
             let tooltip = label.clone();
-            let icon_only = compact && ![0, active_index].contains(&index);
+            let icon_only = compact && !active && view != WorkspaceView::Terminal;
+            let key = tab.key;
             let tab = div()
-                .id(SharedString::from(format!("workspace-view-tab-{index}")))
+                .id(SharedString::from(format!(
+                    "workspace-view-tab-{}",
+                    tab.key
+                )))
                 .flex()
                 .items_center()
                 .gap(px(6.0))
@@ -521,26 +600,20 @@ fn workspace_segmented_tabs(
                 .when(enabled, |this| {
                     this.cursor_pointer().on_click(move |_, window, cx| {
                         cx.update_entity(&click_entity, |app, cx| {
-                            if index == 5 {
+                            if view == WorkspaceView::Stats {
                                 app.show_stats_workspace_view(window, cx);
                             } else {
-                                let view = match index {
-                                    0 => WorkspaceView::Terminal,
-                                    1 => WorkspaceView::Files,
-                                    3 => WorkspaceView::Blackboard,
-                                    4 => WorkspaceView::Triggers,
-                                    _ => WorkspaceView::Review,
-                                };
                                 app.set_workspace_view(view, window, cx);
                             }
                         });
                     })
                 })
-                .child(Icon::new(icon).size_3p5())
+                .when(!enabled, |this| this.opacity(0.45))
+                .child(Icon::new(tab.icon.clone()).size_3p5())
                 .when(!icon_only, |tab| tab.child(div().child(label)));
             with_codux_tooltip(
                 app_entity.clone(),
-                SharedString::from(format!("workspace-tab-tooltip-{index}")),
+                SharedString::from(format!("workspace-tab-tooltip-{key}")),
                 tab,
                 tooltip,
             )
@@ -590,4 +663,40 @@ fn disabled_level_button(language: &str, cx: &mut Context<CoduxApp>) -> impl Int
             label,
             cx,
         ))
+}
+
+#[cfg(test)]
+mod machine_tab_tests {
+    use super::*;
+
+    #[test]
+    fn tabs_bind_views_directly_and_desktop_survives_empty_projects() {
+        let views = WORKSPACE_TABS.iter().map(|t| t.view).collect::<Vec<_>>();
+        assert_eq!(
+            views,
+            [
+                WorkspaceView::Terminal,
+                WorkspaceView::Files,
+                WorkspaceView::Review,
+                WorkspaceView::Blackboard,
+                WorkspaceView::Triggers,
+                WorkspaceView::Stats,
+                WorkspaceView::Desktop
+            ]
+        );
+        let no_project = WORKSPACE_TABS
+            .iter()
+            .filter(|t| !t.needs_project)
+            .map(|t| t.view)
+            .collect::<Vec<_>>();
+        assert_eq!(no_project, [WorkspaceView::Stats, WorkspaceView::Desktop]);
+        assert_eq!(
+            WORKSPACE_TABS
+                .iter()
+                .map(|t| t.key)
+                .collect::<HashSet<_>>()
+                .len(),
+            views.len()
+        );
+    }
 }

@@ -125,6 +125,79 @@ impl ProjectStore {
         self.save_raw_snapshot(&raw)
     }
 
+    /// Apply only the editable projection. Do not select the project on
+    /// behalf of the host's own window or clear local environment variables.
+    pub(crate) fn apply_paired_project_edit(
+        &self,
+        id: Option<&str>,
+        name: &str,
+        path: &str,
+        badge: Option<codux_protocol::workspace::ProjectBadge>,
+    ) -> Result<String, String> {
+        let mut raw = self.raw_snapshot();
+        let projects = ensure_array(&mut raw, "projects")?;
+        let current = id
+            .map(|id| -> Result<_, String> {
+                let pos = project_index(projects, id).ok_or("Project not found.")?;
+                let original: ProjectRecord =
+                    serde_json::from_value(projects[pos].clone()).map_err(|e| e.to_string())?;
+                if original.runtime_target.remote_device_id().is_some() {
+                    return Err("Project belongs to another host.".into());
+                }
+                Ok((pos, original))
+            })
+            .transpose()?;
+        let hosted = current
+            .as_ref()
+            .is_some_and(|(_, p)| p.runtime_target.is_hosted());
+        let path = normalized_project_path(path, hosted)?;
+        let name = normalized_project_name(name, &path, hosted);
+        let (id, record) = if let Some((pos, original)) = current {
+            (
+                original.id,
+                projects[pos]
+                    .as_object_mut()
+                    .ok_or("Invalid project record.")?,
+            )
+        } else {
+            for raw in projects.iter() {
+                if let Ok(project) = serde_json::from_value::<ProjectRecord>(raw.clone())
+                    && project.runtime_target.is_local()
+                    && workspace_paths_equal(&project.path, &path, &project.runtime_target)
+                {
+                    return Ok(project.id);
+                }
+            }
+            let id = project_uuid(&name, &path, None);
+            let mut record = project_record(&id, &name, &path);
+            record.insert(
+                "runtimeTarget".into(),
+                runtime_target_value(&ProjectRuntimeTarget::Local)?,
+            );
+            projects.push(Value::Object(record));
+            (id, projects.last_mut().unwrap().as_object_mut().unwrap())
+        };
+        record.insert("name".into(), Value::String(name.clone()));
+        record.insert("path".into(), Value::String(path.clone()));
+        if let Some(badge) = badge {
+            record.insert(
+                "badgeText".into(),
+                optional_string_value(badge.text.as_deref()),
+            );
+            record.insert(
+                "badgeSymbol".into(),
+                optional_string_value(badge.symbol.as_deref()),
+            );
+            record.insert(
+                "badgeColorHex".into(),
+                optional_string_value(badge.color_hex.as_deref()),
+            );
+        }
+        update_default_worktree_record(&mut raw, &id, &name, &path);
+        self.save_raw_snapshot(&raw)?;
+        Ok(id)
+    }
+
     pub fn create_project(
         &self,
         request: ProjectCreateRequest,
