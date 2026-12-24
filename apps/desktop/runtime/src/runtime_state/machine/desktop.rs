@@ -4,9 +4,15 @@ use codux_protocol::desktop::*;
 
 /// Owned by exactly one opening attempt. Cancellation, navigation and a
 /// stale async reply all close the same launch on the original controller.
+enum DesktopBackend {
+    Remote(Arc<RemoteController>),
+    Local(Arc<crate::remote::RemoteHostRuntime>),
+}
+
 pub struct DesktopViewer {
     launch: DesktopLaunch,
-    controller: Arc<RemoteController>,
+    backend: DesktopBackend,
+    pub password_verified: bool,
     closed: bool,
 }
 
@@ -23,15 +29,23 @@ impl DesktopViewer {
     }
     /// A local exit and a confirmed stop have different semantics.
     pub fn close(mut self) -> Result<(), DesktopState> {
-        let response = self
-            .controller
-            .machine_request(DESKTOP_CLOSED, DESKTOP_CLOSE, self.target())
-            .map_err(|_| DesktopState::Unavailable)?;
-        if response["launchId"] != self.launch.launch_id
-            || response["mode"] != json!(self.launch.mode)
-            || response["hostStopped"] != (self.launch.mode == DesktopMode::Managed)
-        {
-            return Err(DesktopState::Unavailable);
+        match &self.backend {
+            DesktopBackend::Remote(controller) => {
+                let response = controller
+                    .machine_request(DESKTOP_CLOSED, DESKTOP_CLOSE, self.target())
+                    .map_err(|_| DesktopState::Unavailable)?;
+                if response["launchId"] != self.launch.launch_id
+                    || response["mode"] != json!(self.launch.mode)
+                    || response["hostStopped"] != (self.launch.mode == DesktopMode::Managed)
+                {
+                    return Err(DesktopState::Unavailable);
+                }
+            }
+            DesktopBackend::Local(runtime) => {
+                if !runtime.close_local_desktop(&self.launch.launch_id) {
+                    return Err(DesktopState::Unavailable);
+                }
+            }
         }
         self.closed = true;
         Ok(())
@@ -40,8 +54,16 @@ impl DesktopViewer {
 
 impl Drop for DesktopViewer {
     fn drop(&mut self) {
-        if !self.closed {
-            self.controller.fire(DESKTOP_CLOSE, self.target());
+        if self.closed {
+            return;
+        }
+        match &self.backend {
+            DesktopBackend::Remote(controller) => {
+                controller.fire(DESKTOP_CLOSE, self.target());
+            }
+            DesktopBackend::Local(runtime) => {
+                runtime.close_local_desktop(&self.launch.launch_id);
+            }
         }
     }
 }
@@ -66,7 +88,37 @@ impl RuntimeService {
         &self,
         launch_id: uuid::Uuid,
     ) -> Result<DesktopViewer, DesktopState> {
-        let m = self.machine.as_ref().ok_or(DesktopState::Unsupported)?;
+        self.open_machine_desktop_with_password(launch_id, None)
+    }
+
+    pub fn open_machine_desktop_with_password(
+        &self,
+        launch_id: uuid::Uuid,
+        password: Option<&str>,
+    ) -> Result<DesktopViewer, DesktopState> {
+        let Some(m) = self.machine.as_ref() else {
+            let launch = self.remote_host.open_local_desktop(launch_id)?;
+            let valid_ticket = launch
+                .ticket
+                .as_deref()
+                .is_some_and(|t| t.len() == 64 && t.bytes().all(|b| b.is_ascii_hexdigit()));
+            let origin = desktop_origin(&launch.origin);
+            if launch.runtime_instance_id != self.remote_host.runtime_instance_id
+                || launch.launch_id != launch_id.to_string()
+                || launch.mode != DesktopMode::Managed
+                || !valid_ticket
+                || origin.as_ref() != Ok(&launch.origin)
+            {
+                self.remote_host.close_local_desktop(&launch.launch_id);
+                return Err(DesktopState::Unauthorized);
+            }
+            return Ok(DesktopViewer {
+                launch,
+                backend: DesktopBackend::Local(self.remote_host.clone()),
+                password_verified: false,
+                closed: false,
+            });
+        };
         let api = &m.identity.capabilities["desktopControl"];
         if api["version"] != 1 || api["provider"] != "tailremote" {
             return Err(DesktopState::Unsupported);
@@ -86,9 +138,16 @@ impl RuntimeService {
         m.controller().map_err(|_| DesktopState::Unavailable)?;
         target["launchId"] = launch_id.to_string().into();
         target["mode"] = json!(status.mode);
+        // Only the authenticated paired control channel receives the password.
+        // Keep it out of close requests, the LAN viewer, and the provider pipe.
+        let mut request = target.clone();
+        if status.password_required {
+            request["desktopPassword"] = password.ok_or(DesktopState::PasswordRequired)?.into();
+        }
         let result = controller
-            .machine_request(DESKTOP_OPENED, DESKTOP_OPEN, target.clone())
+            .machine_request(DESKTOP_OPENED, DESKTOP_OPEN, request)
             .map_err(|code| match code.as_str() {
+                INVALID_PASSWORD => DesktopState::InvalidPassword,
                 INVALID_PACKAGE => DesktopState::InvalidPackage,
                 ROUTE_UNAVAILABLE => DesktopState::RouteUnavailable,
                 BIND_FAILED => DesktopState::BindFailed,
@@ -122,7 +181,8 @@ impl RuntimeService {
         launch.origin = origin.unwrap();
         let viewer = DesktopViewer {
             launch,
-            controller,
+            backend: DesktopBackend::Remote(controller),
+            password_verified: status.password_required,
             closed: false,
         };
         m.controller().map_err(|_| DesktopState::Unavailable)?;

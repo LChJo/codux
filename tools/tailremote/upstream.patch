@@ -228,7 +228,7 @@ index 0d5fe54..c1de513 100644
 @@ -260,14 +260,6 @@ export function installPanels({
            actions.append(remove);
          }
-
+ 
 -        const link = el('a', null, 'rowIconBtn');
 -        link.href = '/display/' + encodeURIComponent(d.id);
 -        link.target = '_blank';
@@ -256,11 +256,11 @@ index eb18a6f..65780a4 100644
 +      window.coduxViewer.fetch(path, { method: 'DELETE', keepalive: pageExit }).catch(() => {});
      }
    }
-
+ 
 @@ -267,19 +268,8 @@ export function initSession({
      resetRemoteCursor();
    };
-
+ 
 -  const tabId = Math.random().toString(36).slice(2);
 -  const tabChannel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('tailremote.sessions') : null;
 -  const claimTab = (displayId) => tabChannel?.postMessage({ type: 'claim', tabId, displayId });
@@ -276,7 +276,7 @@ index eb18a6f..65780a4 100644
 -  }
 +  // Other launches are independent, including on the same monitor.
 +  const claimTab = () => {};
-
+ 
    async function connect(switchDirection = false) {
      suppressAutoReconnect = false;
 @@ -317,7 +307,7 @@ export function initSession({
@@ -319,14 +319,14 @@ index 4562b3c..173cc08 100644
 --- a/web/transfer-clipboard.js
 +++ b/web/transfer-clipboard.js
 @@ -154,7 +154,8 @@ export function installClipboard({
-
+ 
    function sessionKey(sess) {
      if (!sess) return null;
 -    return sess.id !== undefined ? sess.id : sess;
 +    const epoch = window.coduxViewer.stamp();
 +    return epoch && sess.id ? sess.id + '/' + epoch : null;
    }
-
+ 
    function abortClipboardGet() {
 @@ -699,7 +700,7 @@ export function installClipboard({
            if (activeSessionKey() !== sessKey) return;
@@ -353,7 +353,7 @@ index 53f37ac..9d741b4 100644
 @@ -586,5 +586,15 @@ export function createTransferQueue(showTransferToast, commitDroppedFiles) {
      pumpScheduler();
    }
-
+ 
 +  enqueueDropJob.cancelAll = () => {
 +    for (const job of jobs.splice(0)) {
 +      clearTimeout(job.queueTimer);
@@ -381,7 +381,7 @@ index 21c86f1..5a735a1 100644
      });
 @@ -495,7 +495,7 @@ export function installTransfer({ stage, zoom, getCurrent, getDisplay, getHostNa
    }
-
+ 
    window.addEventListener('dragenter', (e) => {
 -    if (!hasFiles(e) || !getCurrent()) return;
 +    if (!hasFiles(e) || !getCurrent() || !window.coduxViewer.enabled()) return;
@@ -399,7 +399,7 @@ index 21c86f1..5a735a1 100644
      lastDragClient = { x: e.clientX, y: e.clientY };
 @@ -535,7 +535,7 @@ export function installTransfer({ stage, zoom, getCurrent, getDisplay, getHostNa
    }
-
+ 
    window.addEventListener('drop', async (e) => {
 -    if (!hasFiles(e) || !getCurrent()) return;
 +    if (!hasFiles(e) || !getCurrent() || !window.coduxViewer.enabled()) return;
@@ -528,7 +528,7 @@ index 1a2a870..91420b7 100644
                  std::string safeJson = escapeInlineJson(statusDoc.dump());
                  html.insert(pos, "<script>window.__trInitialStatus=" + safeJson + ";</script>");
 diff --git a/windows/host/HostSessionRoutes.cpp b/windows/host/HostSessionRoutes.cpp
-index 889d85f..91558fd 100644
+index 889d85f..d75f745 100644
 --- a/windows/host/HostSessionRoutes.cpp
 +++ b/windows/host/HostSessionRoutes.cpp
 @@ -1,5 +1,7 @@
@@ -583,16 +583,20 @@ index 889d85f..91558fd 100644
              if (isDirect) {
                  if (!directCfg.enabled || !isDirectCookieValid(r, directCfg.token)) {
                      return replyError(res, "Authentication required.", 401);
-@@ -177,7 +172,7 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
-                 if (ip.empty()) return replyError(res, "No Tailscale IPv4 address", 400);
-                 if (!test) {
-                     for (const auto& peer : net.peers) for (const auto& address : peer.ips)
+@@ -174,11 +169,7 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
+                 if (ip.empty()) return replyError(res, "No active IPv4 interface available for Direct Network.", 500);
+             } else {
+                 ip = net.ip;
+-                if (ip.empty()) return replyError(res, "No Tailscale IPv4 address", 400);
+-                if (!test) {
+-                    for (const auto& peer : net.peers) for (const auto& address : peer.ips)
 -                        if (address == owner) dns = peer.dns;
-+                        if (address == peerIP(r)) dns = peer.dns;
-                 }
+-                }
++                if (ip.empty()) return replyError(res, "No local network interface IP available", 400);
              }
              auto outputs=available();
-@@ -190,29 +185,10 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
+             auto d=std::find_if(outputs.begin(),outputs.end(),[&](const auto& display){return display.id==displayID;});
+@@ -190,46 +181,22 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
          if (!session->valid()) {
              return replyError(res, "TailRTC initialization failed", 400);
          }
@@ -623,9 +627,11 @@ index 889d85f..91558fd 100644
                  lastSessionError = msg;
                  state.lastSessionErrorCode.clear();
                  lastSessionErrorAtMs = GetTickCount64();
-@@ -221,15 +197,10 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
+             }
+             return replyError(res, msg, 400);
          };
-         if (!isDirect && !test && reverseActive(dns, offer.boolean("switchDirection",false))) {
+-        if (!isDirect && !test && reverseActive(dns, offer.boolean("switchDirection",false))) {
++        if (!isDirect && !test && !r.grant && reverseActive(dns, offer.boolean("switchDirection",false))) {
              std::lock_guard lock(mutex);
 -            sessions.erase(key);
              auto doc = MutJsonDoc::object();
@@ -639,23 +645,21 @@ index 889d85f..91558fd 100644
          if (!offer["sdp"].isString()) return failOffer("Missing sdp");
          std::string codec = offer.str("codec");
          std::string preferred = offer.str("preferredCodec");
-@@ -257,29 +228,21 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
+@@ -251,35 +218,27 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
+         const bool hdr = offer.boolean("hdr", false);
+         std::string sdp, ansErr;
+         if (!session->answer(offer.str("sdp"), ip, offer.boolean("audio",false), sdp, ansErr,
+-                             codec, preferred, isDirect, hevcLevel, maxWidth, maxHeight, hdr)) {
++                             codec, preferred, isDirect || r.grant != nullptr, hevcLevel, maxWidth, maxHeight, hdr)) {
+             return failOffer(ansErr.empty() ? "Session offer failed" : ansErr);
+         }
          std::vector<std::shared_ptr<Session>> displaced;
          {
              std::lock_guard lock(mutex);
 -            if (isDirect && (!directCfg.enabled || !isDirectCookieValid(r, directCfg.token))) {
 -                sessions.erase(key);
 -                return replyError(res, "Authentication required.", 401);
-+            auto launch=state.launches.find(owner);
-+            if (launch==state.launches.end() || launch->second!=r.grant || !r.grant->commit(key,negotiation))
-+                return replyError(res,"Offer superseded",409);
-+            for (auto it=sessions.begin();it!=sessions.end();) {
-+                if (it->second.owner==owner) {
-+                    it->second.session->retireManaged();
-+                    displaced.push_back(std::move(it->second.session));
-+                    it=sessions.erase(it);
-+                } else ++it;
-             }
+-            }
 -            if (sessions.find(key) == sessions.end()) {
 -                return replyError(res, isDirect ? "Authentication required." : "Session closed", isDirect ? 401 : 404);
 -            }
@@ -668,21 +672,30 @@ index 889d85f..91558fd 100644
 -                        ++it;
 -                    }
 -                }
--            }
--        }
++            auto launch=state.launches.find(owner);
++            if (launch==state.launches.end() || launch->second!=r.grant || !r.grant->commit(key,negotiation))
++                return replyError(res,"Offer superseded",409);
++            for (auto it=sessions.begin();it!=sessions.end();) {
++                if (it->second.owner==owner) {
++                    it->second.session->retireManaged();
++                    displaced.push_back(std::move(it->second.session));
++                    it=sessions.erase(it);
++                } else ++it;
+             }
++            sessions.emplace(key, Active{owner,ip,clientId,isDirect || r.grant != nullptr,session});
++            session->commitManaged();
++            idleSince.reset();
+         }
 -        if (!displaced.empty()) {
 -            const std::string msg = "session-replaced";
 -            for (const auto& s : displaced) s->sendMessage(msg);
 -            displaced.clear();
-+            sessions.emplace(key, Active{owner,ip,clientId,false,session});
-+            session->commitManaged();
-+            idleSince.reset();
-         }
+-        }
 +        displaced.clear();
          auto doc = MutJsonDoc::object();
          doc.root().set("sessionID", key)
                    .set("sdp", sdp);
-@@ -301,6 +264,8 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
+@@ -301,6 +260,8 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
                  networkPath = lookupPeerNetworkInfo(net.peers, i->second.owner).networkPath;
              }
              if (r.method == "DELETE") {
@@ -691,7 +704,7 @@ index 889d85f..91558fd 100644
                  recordSessionDiagLocked(state, session->diagnostics());
                  sessions.erase(i);
              }
-@@ -368,7 +333,7 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
+@@ -368,7 +329,7 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
          if (!networkPath.empty()) doc.root().set("networkPath", networkPath);
          reply(res, doc);
      };
@@ -700,7 +713,7 @@ index 889d85f..91558fd 100644
          if (!std::isfinite(normX) || !std::isfinite(normY)) {
              return replyError(res, "Supply finite x and y coordinates.", 400);
          }
-@@ -390,7 +355,7 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
+@@ -390,7 +351,7 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
              !parseFiniteDouble(r.get_param_value("y"), normY)) {
              return replyError(res, "Supply finite x and y coordinates.", 400);
          }
@@ -709,7 +722,7 @@ index 889d85f..91558fd 100644
      });
      srv.Post("/api/drop-target", [handleDropTarget](const Req& r, Res& res){
          auto bodyDoc = parseBody(r.body);
-@@ -400,14 +365,16 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
+@@ -400,14 +361,16 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
              return replyError(res, "Supply finite x and y coordinates.", 400);
          }
          const std::string displayId = body["display"].isString() ? body.str("display") : "";
@@ -728,7 +741,7 @@ index 889d85f..91558fd 100644
          auto bodyDoc = parseBody(r.body);
          if (!bodyDoc) return replyError(res, "Invalid JSON body", 400);
          auto body = bodyDoc.root();
-@@ -453,6 +420,8 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
+@@ -453,6 +416,8 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
          return replyError(res, "Expected clipboard text, html, or files", 400);
      });
      srv.Post("/api/files/upload", [&](const Req& r, Res& res, const http::ContentReader& reader){
@@ -737,7 +750,7 @@ index 889d85f..91558fd 100644
          std::string filename = r.get_header_value("X-Filename");
          if (filename.empty()) filename = "file";
          std::string relativePath = r.get_header_value("X-Relative-Path");
-@@ -467,8 +436,9 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
+@@ -467,8 +432,9 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
          std::string uploadErr;
          int uploadStatus = 500;
          if (entryType == "directory") {
@@ -749,7 +762,7 @@ index 889d85f..91558fd 100644
                  replyError(res, uploadErr.empty() ? "Could not create destination directory" : uploadErr, uploadStatus);
                  return;
              }
-@@ -481,45 +451,10 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
+@@ -481,45 +447,10 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
              reply(res, doc);
              return;
          }
@@ -799,7 +812,7 @@ index 889d85f..91558fd 100644
          const std::string utf8Name = i18n::toUtf8(fs::filename(upload.path));
          auto doc = MutJsonDoc::object();
          doc.root().set("name", utf8Name)
-@@ -529,6 +464,7 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
+@@ -529,6 +460,7 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
          reply(res, doc);
      });
      srv.Get("/api/files/download", [&](const Req& r, Res& res){
@@ -856,7 +869,7 @@ index 2c59abf..1061973 100644
  #include <winsock2.h>
  #include <atomic>
 @@ -33,7 +34,10 @@ TransferPacer& globalTransferPacer();
-
+ 
  using Fields = tv::FlatMap<std::string, std::string>;
  struct Request {
 -    std::string method, path, segment, body, remote_addr;
@@ -908,7 +921,7 @@ index 4ba9154..4f62c54 100644
 -    }
 +    // No privileged service operations in the interactive-session build.
  }
-
+ 
  void Session::startVideoLocked(VideoCodec codec, H264Profile h264Profile, CaptureFitPolicy fitPolicy, bool hdr) {
 @@ -204,7 +193,7 @@ void Session::startVideoLocked(VideoCodec codec, H264Profile h264Profile, Captur
      auto pipeline = std::make_unique<VideoPipeline>(
@@ -930,19 +943,19 @@ index 4ba9154..4f62c54 100644
          }
 @@ -461,12 +450,12 @@ void Session::displayChanged() {
  }
-
+ 
  void Session::sendMessage(const std::string& text) {
 -    if (!transport_ || !dcOpen_.load(std::memory_order_acquire)) return;
 +    if (!published_.load() || closed_.load() || !transport_ || !dcOpen_.load(std::memory_order_acquire)) return;
      tailrtc_send_datachannel(transport_, text.data(), text.size());
  }
-
+ 
  void Session::sendBinary(const uint8_t* data, size_t len) {
 -    if (!transport_ || !dcOpen_.load(std::memory_order_acquire) || !data || len == 0) return;
 +    if (!published_.load() || closed_.load() || !transport_ || !dcOpen_.load(std::memory_order_acquire) || !data || len == 0) return;
      tailrtc_send_datachannel_binary(transport_, data, len);
  }
-
+ 
 diff --git a/windows/host/rtc/Session.h b/windows/host/rtc/Session.h
 index 13f7700..b7af25c 100644
 --- a/windows/host/rtc/Session.h
@@ -970,7 +983,7 @@ index 13f7700..b7af25c 100644
 +    void releaseManagedInput() {input_.release();}
 +    void retireManaged() {closeSession();}
      bool valid() const { return transport_ != nullptr; }
-
+ 
      bool updateStream(std::optional<int> fps, std::optional<int> maxBitrate,
 @@ -87,6 +98,9 @@ private:
      Rtc& rtc_;

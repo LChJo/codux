@@ -174,7 +174,25 @@ impl Pipe {
             .exchange(json!({"type":"codux.desktop.bind.v1","origin":origin}))
             .as_deref()
         {
-            Some("codux.desktop.ready.v1") => Ok(pipe),
+            Some(line)
+                if line == "codux.desktop.ready.v1"
+                    || line.starts_with("codux.desktop.ready.v1 ") =>
+            {
+                let returned = line
+                    .strip_prefix("codux.desktop.ready.v1")
+                    .unwrap_or_default()
+                    .trim();
+                let ready_origin = if returned.is_empty() {
+                    origin.to_string()
+                } else {
+                    returned.to_string()
+                };
+                if crate::remote::desktop_origin(&ready_origin).is_err() {
+                    return Err(PROVIDER_UNAVAILABLE);
+                }
+                pipe.origin = ready_origin;
+                Ok(pipe)
+            }
             Some("codux.desktop.routeUnavailable") => Err(ROUTE_UNAVAILABLE),
             Some("codux.desktop.bindFailed") => Err(BIND_FAILED),
             _ => Err(PROVIDER_UNAVAILABLE),
@@ -217,6 +235,15 @@ impl Drop for Pipe {
             let _ = self.child.kill();
         }
         let _ = self.child.wait();
+    }
+}
+
+const LOCAL_DESKTOP_DEVICE: &str = "__local__";
+
+fn local_route() -> RemotePeerRoute {
+    RemotePeerRoute {
+        transport_generation: 0,
+        peer_id: 0,
     }
 }
 
@@ -289,14 +316,28 @@ impl Registry {
         route: RemotePeerRoute,
         launch: &mut DesktopLaunch,
     ) -> Result<(), &'static str> {
+        self.open_for(device, route, launch)
+    }
+
+    pub(super) fn open_local(&mut self, launch: &mut DesktopLaunch) -> Result<(), &'static str> {
+        self.open_for(LOCAL_DESKTOP_DEVICE, local_route(), launch)
+    }
+
+    fn open_for(
+        &mut self,
+        device: &str,
+        route: RemotePeerRoute,
+        launch: &mut DesktopLaunch,
+    ) -> Result<(), &'static str> {
         let id = &launch.launch_id;
         if self.active.contains_key(id) || self.closed.contains(&(route, id.clone())) {
             return Err(PROVIDER_UNAVAILABLE);
         }
-        if self
-            .pipe
-            .as_ref()
-            .is_some_and(|pipe| pipe.origin != launch.origin)
+        if self.fixture().is_some()
+            && self
+                .pipe
+                .as_ref()
+                .is_some_and(|pipe| pipe.origin != launch.origin)
         {
             self.stop_all()
         }
@@ -304,6 +345,8 @@ impl Registry {
             self.pipe = Some(Pipe::start(&launch.origin, self.fixture())?);
         }
         let pipe = self.pipe.as_mut().ok_or(PROVIDER_UNAVAILABLE)?;
+        // The real provider chooses its LAN address; fixtures may echo the hint.
+        launch.origin = pipe.origin.clone();
         let revision = self
             .revisions
             .entry(device.into())
@@ -362,6 +405,10 @@ impl Registry {
             self.pipe = None
         }
         true
+    }
+
+    pub(super) fn close_local(&mut self, id: &str) -> bool {
+        self.close(LOCAL_DESKTOP_DEVICE, local_route(), id)
     }
 
     pub(super) fn retire(&mut self, device: &str, route: Option<RemotePeerRoute>) {

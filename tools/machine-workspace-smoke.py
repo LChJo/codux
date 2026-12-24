@@ -28,6 +28,7 @@ def main():
     mode = sys.argv[2] if len(sys.argv) >= 3 else "switch"
     test = {
         "desktop": "app::machine_smoke::paired_window_switch",
+        "desktop-password": "app::machine_smoke::paired_window_switch",
         "switch": "app::machine_smoke::paired_window_switch",
         "streams": "app::machine_smoke::shared_terminal_windows",
         "agent": None,
@@ -72,7 +73,9 @@ def main():
                     raise SystemExit(result.returncode or 1)
                 print(f"MACHINE_SMOKE_OK headless agent {kind}")
             return
-        if mode == "desktop":
+        if mode in ("desktop", "desktop-password"):
+            if mode == "desktop-password":
+                env["CODUX_TEST_DESKTOP_PASSWORD"] = "1"
             fixture = Path(sys.argv[3]).resolve(strict=True)
             web = Path(sys.argv[4]).resolve(strict=True)
             if fixture.name != "codux-managed-host-test.exe" or not (web / "codux.js").is_file():
@@ -95,12 +98,13 @@ def main():
                                 creationflags=subprocess.CREATE_NO_WINDOW)
         output = result.stdout.decode("utf-8", errors="replace")
         if (result.returncode or "MACHINE_SMOKE_OK" not in output
-                or mode == "desktop" and "DESKTOP_CHART_OK" not in output):
+                or mode in ("desktop", "desktop-password") and "DESKTOP_CHART_OK" not in output
+                or mode == "desktop-password" and "DESKTOP_PASSWORD_OK" not in output):
             print(output)
             raise SystemExit(result.returncode or 1)
-        if mode == "desktop":
+        if mode in ("desktop", "desktop-password"):
             for line in output.splitlines():
-                if "DESKTOP_CHART_OK" in line or "H264 first frame" in line:
+                if "DESKTOP_CHART_OK" in line or "H264 first frame" in line or "DESKTOP_PASSWORD_OK" in line:
                     print(line)
         print(next(line for line in output.splitlines() if "MACHINE_SMOKE_OK" in line))
 

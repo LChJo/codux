@@ -14,12 +14,13 @@ pub const INVALID_PACKAGE: &str = "desktop.invalidPackage";
 pub const BIND_FAILED: &str = "desktop.bindFailed";
 pub const ROUTE_UNAVAILABLE: &str = "desktop.routeUnavailable";
 pub const PROVIDER_UNAVAILABLE: &str = "desktop.providerUnavailable";
+pub const INVALID_PASSWORD: &str = "desktop.invalidPassword";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum DesktopMode {
-    #[default]
     External,
+    #[default]
     Managed,
 }
 
@@ -29,6 +30,8 @@ pub enum DesktopState {
     Unsupported,
     Disabled,
     Unauthorized,
+    PasswordRequired,
+    InvalidPassword,
     NotConfigured,
     NotInstalled,
     InvalidPackage,
@@ -42,6 +45,8 @@ pub enum DesktopState {
 #[serde(rename_all = "camelCase")]
 pub struct DesktopStatus {
     pub state: DesktopState,
+    #[serde(default)]
+    pub password_required: bool,
     pub mode: DesktopMode,
     pub platform: String,
 }

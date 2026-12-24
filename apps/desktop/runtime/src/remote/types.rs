@@ -9,6 +9,8 @@ pub struct RemoteSummary {
     pub desktop: super::DesktopSettings,
     #[serde(skip)]
     pub desktop_provider_installed: bool,
+    #[serde(skip)]
+    pub desktop_password_set: bool,
     pub enabled: bool,
     pub relay: String,
     pub devices: usize,
@@ -94,6 +96,8 @@ pub(crate) struct RemoteSettings {
     pub(crate) is_enabled: bool,
     #[serde(default)]
     pub(crate) desktop: crate::remote::DesktopSettings,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) desktop_password: Option<super::desktop::DesktopPassword>,
     #[serde(default)]
     pub(crate) relay_preset: String,
     #[serde(default)]

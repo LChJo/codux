@@ -106,10 +106,20 @@ fn forward(port: u16, r: Request<Vec<u8>>) -> Option<Response<Vec<u8>>> {
 impl CoduxApp {
     pub(in crate::app) fn chart_start(
         &mut self,
+        password: &mut Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.machine.desktop.opening {
+        if self.machine.desktop.view.is_some() {
+            return true;
+        }
+        if self.machine.desktop.opening || self.machine.desktop.mounting {
+            return false;
+        }
+        if self.machine.desktop.error == Some(DesktopState::PasswordRequired) {
+            let password = password.take().expect("expected a single password prompt");
+            self.machine.desktop.remember_password = true;
+            self.open_desktop_with_password(Some(password), window, cx);
             return false;
         }
         let v = self
@@ -121,8 +131,10 @@ impl CoduxApp {
         assert_eq!(v.launch().origin, ORIGIN);
         assert!(v.launch().ticket.is_some());
         self.mount_desktop(window, cx);
-        assert!(self.machine.desktop.view.is_some());
-        true
+        // The foreground task creates WebView2 after this GPUI update returns.
+        // Poll for the mounted view without consuming the ticket a second time.
+        assert!(self.machine.desktop.mounting);
+        false
     }
     pub(in crate::app) fn chart_retry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         assert_eq!(self.chart_phase(), "mounted");

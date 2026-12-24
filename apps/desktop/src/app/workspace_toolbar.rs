@@ -118,6 +118,7 @@ impl CoduxApp {
                             self.workspace_view,
                             &self.state.settings.language,
                             has_project_context,
+                            self.runtime_service.machine_identity().is_some(),
                             compact,
                             cx,
                         )),
@@ -554,6 +555,7 @@ fn workspace_segmented_tabs(
     selected: WorkspaceView,
     language: &str,
     enabled: bool,
+    remote_control_available: bool,
     compact: bool,
     cx: &mut Context<CoduxApp>,
 ) -> impl IntoElement {
@@ -569,7 +571,8 @@ fn workspace_segmented_tabs(
         .children(WORKSPACE_TABS.iter().map(|tab| {
             let view = tab.view;
             let active = view == selected;
-            let enabled = enabled || !tab.needs_project;
+            let enabled = (enabled || !tab.needs_project)
+                && (view != WorkspaceView::Desktop || remote_control_available);
             let label = translate(&locale, tab.key, tab.label);
             let click_entity = app_entity.clone();
             let tooltip = label.clone();

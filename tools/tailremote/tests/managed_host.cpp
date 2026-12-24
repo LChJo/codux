@@ -35,7 +35,7 @@ int main(int argc,char** argv){
                 media=std::make_unique<media_fixture::Fixture>(state,files::path(root)/"media");
                 CHECK(media->start());
             }
-            std::cout<<"codux.desktop.ready.v1"<<std::endl;
+            std::cout<<"codux.desktop.ready.v1 "<<bind.root().str("origin")<<std::endl;
             while(std::getline(std::cin,line)){
                 auto request=JsonDoc::parse(line);
                 bool ok=codux::command(state,request.root(),folder.wstring());
@@ -64,7 +64,7 @@ int main(int argc,char** argv){
             first.headers["authorization"]="Bearer "+ticket;
             CHECK(codux::authorize(state,first,res));
             auto cookie=res.headers["Set-Cookie"];
-            CHECK((cookie.find("HttpOnly")!=std::string::npos) && (cookie.find("Secure;")!=std::string::npos) &&
+            CHECK((cookie.find("HttpOnly")!=std::string::npos) && (cookie.find("Secure")==std::string::npos) &&
                 (cookie.find("SameSite=Strict")!=std::string::npos) && cookie.find(ticket)==std::string::npos);
             auto retry=request("");
             retry.headers["authorization"]="Bearer "+ticket;

@@ -965,9 +965,17 @@ impl CoduxApp {
     /// Forget a host this desktop paired to (controller side): drop the saved
     /// host + any live connection. Removes it from the unified device list and
     /// from the add-project device picker.
-    pub(super) fn forget_remote_host_device(&mut self, device_id: String, cx: &mut Context<Self>) {
+    pub(super) fn forget_remote_host_device(
+        &mut self,
+        host_id: &str,
+        device_id: String,
+        cx: &mut Context<Self>,
+    ) {
         match self.runtime_service.forget_remote_host(&device_id) {
-            Ok(_) => self.status_message = "forgot remote host".to_string(),
+            Ok(_) => {
+                self.status_message = "forgot remote host".to_string();
+                self.forget_desktop_password(host_id, &device_id, cx);
+            }
             Err(error) => self.status_message = format!("forget host failed: {error}"),
         }
         self.invalidate_remote_panel(cx);

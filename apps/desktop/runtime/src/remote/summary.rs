@@ -42,6 +42,7 @@ pub(crate) fn remote_summary_from_settings(mut settings: RemoteSettings) -> Remo
         .count();
     RemoteSummary {
         desktop: settings.desktop,
+        desktop_password_set: settings.desktop_password.is_some(),
         desktop_provider_installed: super::RemoteHostRuntime::desktop_provider_installed(),
         enabled,
         relay: settings.relay_url,

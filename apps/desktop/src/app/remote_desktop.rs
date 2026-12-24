@@ -24,6 +24,8 @@ use gpui_component::WindowExt;
 pub(super) struct DesktopSession {
     pub(super) generation: u64,
     opening: bool,
+    mounting: bool,
+    remember_password: bool,
     pending_launch: Option<String>,
     viewer: Option<DesktopViewer>,
     verified_origin: Option<(DesktopMode, String)>,
@@ -35,17 +37,150 @@ pub(super) struct DesktopSession {
     view: Option<gpui::Entity<gpui_wry::WebView>>,
 }
 
+// A DHCP address may be reused by another computer. Scope the keychain item
+// to both the authenticated host and this particular pairing.
+pub(super) fn desktop_password_key(host: &str, device: &str) -> String {
+    let identity = serde_json::json!([host, device]).to_string();
+    let id = uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_URL, identity.as_bytes());
+    format!("codux-desktop://{id}")
+}
+
 #[cfg(any(test, target_os = "windows", target_os = "macos"))]
 fn allowed_navigation(origin: &str, address: &str) -> bool {
+    let Ok(origin_url) = url::Url::parse(origin) else {
+        return false;
+    };
+    if !matches!(origin_url.scheme(), "http" | "https") {
+        return false;
+    }
     url::Url::parse(address).is_ok_and(|url| {
-        url.scheme() == "https"
+        url.scheme() == origin_url.scheme()
             && url.username().is_empty()
             && url.password().is_none()
             && url.origin().ascii_serialization() == origin
     })
 }
 
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+struct OwnedWindowHandle(raw_window_handle::RawWindowHandle);
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+impl raw_window_handle::HasWindowHandle for OwnedWindowHandle {
+    fn window_handle(
+        &self,
+    ) -> Result<raw_window_handle::WindowHandle<'_>, raw_window_handle::HandleError> {
+        Ok(unsafe { raw_window_handle::WindowHandle::borrow_raw(self.0) })
+    }
+}
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+fn build_desktop_webview(
+    handle: &impl raw_window_handle::HasWindowHandle,
+    origin: &str,
+    mode: DesktopMode,
+    launch: &str,
+    ticket: Option<String>,
+    tx: flume::Sender<ViewerEvent>,
+) -> Option<wry::WebView> {
+    let managed = mode == DesktopMode::Managed;
+    let pinned = origin.to_string();
+    let allowed_id = launch.to_string();
+    let mut builder = wry::WebViewBuilder::new()
+        .with_incognito(true)
+        .with_focused(false)
+        .with_navigation_handler(move |url| {
+            url == "about:blank"
+                || if managed {
+                    control::managed_navigation(&pinned, &allowed_id, &url)
+                } else {
+                    allowed_navigation(&pinned, &url)
+                }
+        })
+        .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny);
+    if managed {
+        use wry::http::{HeaderMap, HeaderValue, header::AUTHORIZATION};
+        let ticket = ticket?;
+        let mut auth = HeaderValue::from_str(&format!("Bearer {ticket}")).ok()?;
+        auth.set_sensitive(true);
+        let mut headers = HeaderMap::new();
+        headers.insert(AUTHORIZATION, auth);
+        let root = format!("{origin}/codux/{launch}/");
+        let expected = origin.to_string();
+        let id = launch.to_string();
+        builder = builder
+            .with_url_and_headers(root, headers)
+            .with_ipc_handler(move |request| {
+                if !control::managed_navigation(&expected, &id, &request.uri().to_string()) {
+                    return;
+                }
+                if let Ok(event) = serde_json::from_str::<ViewerEvent>(request.body())
+                    && event.launch_id == id
+                {
+                    let _ = tx.send(event);
+                }
+            });
+    } else {
+        builder = builder.with_url(origin);
+    }
+    #[cfg(all(test, windows, feature = "smoke-loopback"))]
+    if managed
+        && origin == fixture::ORIGIN
+        && std::env::var_os("CODUX_MACHINE_SMOKE_ROOT").is_some()
+    {
+        builder = fixture::builder(builder);
+    }
+    builder.build_as_child(handle).ok()
+}
+
 impl CoduxApp {
+    fn save_desktop_password(&self, key: &str, password: &str, cx: &mut Context<Self>) {
+        let write = cx.write_credentials(key, "codux-desktop", password.as_bytes());
+        cx.spawn(async move |this: gpui::WeakEntity<Self>, cx| {
+            if write.await.is_err() {
+                let _ = this.update(cx, |app, cx| {
+                    app.status_message = app.text(
+                        "remote.desktop.passwordSaveFailed",
+                        "Could not save the desktop password on this device.",
+                    );
+                    app.invalidate_status_bar(cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn forget_desktop_password(
+        &mut self,
+        host: &str,
+        device: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let key = desktop_password_key(host, device);
+        let read = cx.read_credentials(&key);
+        cx.spawn(async move |this: gpui::WeakEntity<Self>, cx| {
+            let deleted = match read.await {
+                Ok(None) => true,
+                Ok(Some(_)) => cx.update(|cx| cx.delete_credentials(&key)).await.is_ok(),
+                Err(_) => false,
+            };
+            let _ = this.update(cx, |app, cx| {
+                app.status_message = if deleted {
+                    app.text(
+                        "remote.desktop.passwordForgotten",
+                        "No saved desktop password for this host.",
+                    )
+                } else {
+                    app.text(
+                        "remote.desktop.passwordDeleteFailed",
+                        "Could not remove the saved desktop password.",
+                    )
+                };
+                app.invalidate_status_bar(cx);
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn exit_desktop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let page = self
             .machine
@@ -91,6 +226,7 @@ impl CoduxApp {
         let session = &mut self.machine.desktop;
         session.generation = session.generation.wrapping_add(1);
         session.opening = false;
+        session.mounting = false;
         session.pending_launch = None;
         session.control = Controls::default();
         let managed = session
@@ -221,12 +357,23 @@ impl CoduxApp {
     }
 
     pub(super) fn open_remote_desktop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.machine.desktop.viewer.is_some()
-            || self.machine.desktop.opening
-            || self.runtime_service.machine_identity().is_none()
-        {
+        self.open_desktop_with_password(None, window, cx);
+    }
+
+    fn open_desktop_with_password(
+        &mut self,
+        password: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(identity) = self.runtime_service.machine_identity() else {
+            return;
+        };
+        if self.machine.desktop.viewer.is_some() || self.machine.desktop.opening {
             return;
         }
+        let key = desktop_password_key(&identity.host.host_id, &identity.host.device_id);
+        let remember = self.machine.desktop.remember_password;
         self.close_remote_desktop(cx);
         self.machine.desktop.error = None;
         self.machine.desktop.notice = None;
@@ -243,11 +390,36 @@ impl CoduxApp {
         let handle = window.window_handle();
         self.invalidate_workspace(cx);
         cx.spawn(async move |this: gpui::WeakEntity<Self>, cx| {
-            let result = codux_runtime::async_runtime::spawn_blocking(move || {
-                service.open_machine_desktop_for(launch)
+            let initial = service.clone();
+            let (mut result, password) = codux_runtime::async_runtime::spawn_blocking(move || {
+                let result =
+                    initial.open_machine_desktop_with_password(launch, password.as_deref());
+                (result, password)
             })
             .await
-            .unwrap_or(Err(DesktopState::Unavailable));
+            .unwrap_or((Err(DesktopState::Unavailable), None));
+            // Consult the OS vault only for hosts actually requesting a password.
+            // The first STATUS request has not yet allocated a launch.
+            if matches!(result, Err(DesktopState::PasswordRequired))
+                && let Ok(Some((_, bytes))) = cx.update(|cx| cx.read_credentials(&key)).await
+                && let Ok(saved) = String::from_utf8(bytes)
+                && this
+                    .update(cx, |app, _| app.machine.desktop.generation == generation)
+                    .unwrap_or(false)
+            {
+                result = codux_runtime::async_runtime::spawn_blocking(move || {
+                    service.open_machine_desktop_with_password(launch, Some(&saved))
+                })
+                .await
+                .unwrap_or(Err(DesktopState::Unavailable));
+                if matches!(result, Err(DesktopState::InvalidPassword))
+                    && this
+                        .update(cx, |app, _| app.machine.desktop.generation == generation)
+                        .unwrap_or(false)
+                {
+                    let _ = cx.update(|cx| cx.delete_credentials(&key)).await;
+                }
+            }
             let _ = handle.update(cx, |_, window, cx| {
                 let _ = this.update(cx, |app, cx| {
                     if app.machine.desktop.generation != generation
@@ -260,6 +432,12 @@ impl CoduxApp {
                     app.machine.desktop.pending_launch = None;
                     match result {
                         Ok(viewer) if app.runtime_service.machine_connected() => {
+                            if viewer.password_verified
+                                && remember
+                                && let Some(password) = password
+                            {
+                                app.save_desktop_password(&key, &password, cx);
+                            }
                             let verified = app.machine.desktop.verified_origin.as_ref()
                                 == Some(&(viewer.launch().mode, viewer.launch().origin.clone()));
                             app.machine.desktop.viewer = Some(viewer);
@@ -280,132 +458,148 @@ impl CoduxApp {
     fn mount_desktop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         #[cfg(any(target_os = "windows", target_os = "macos"))]
         {
-            let window_id = gpui::Window::window_handle(window);
             use raw_window_handle::HasWindowHandle;
+            let window_id = gpui::Window::window_handle(window);
             let desktop = &mut self.machine.desktop;
+            if desktop.view.is_some() || desktop.mounting {
+                return;
+            }
+            if !self.runtime_service.machine_connected() {
+                return;
+            }
             let Some(viewer) = desktop.viewer.as_mut() else {
                 return;
             };
-            if desktop.view.is_some() || !self.runtime_service.machine_connected() {
-                return;
-            }
             let origin = viewer.launch().origin.clone();
             let mode = viewer.launch().mode;
             let launch = viewer.launch().launch_id.clone();
             let managed = mode == DesktopMode::Managed;
-            let pinned = origin.clone();
-            let allowed_id = launch.clone();
+            let ticket = if managed {
+                let Some(ticket) = viewer.take_ticket() else {
+                    desktop.viewer = None;
+                    desktop.error = Some(DesktopState::Unavailable);
+                    self.invalidate_workspace(cx);
+                    return;
+                };
+                Some(ticket)
+            } else {
+                None
+            };
+            let raw = match HasWindowHandle::window_handle(window) {
+                Ok(handle) => handle.as_raw(),
+                Err(_) => {
+                    desktop.viewer = None;
+                    desktop.error = Some(DesktopState::Unavailable);
+                    self.invalidate_workspace(cx);
+                    return;
+                }
+            };
+            // Creating a WebView2 child pumps window messages. Do it from a
+            // foreground task after the current GPUI update borrow is released
+            // so nested messages/tasks cannot re-enter the App RefCell.
             let (tx, rx) = flume::unbounded::<ViewerEvent>();
-            let handle = window.window_handle();
-            let webview = handle.ok().and_then(|handle| {
-                let mut builder = wry::WebViewBuilder::new()
-                    .with_incognito(true)
-                    .with_focused(false)
-                    .with_navigation_handler(move |url| {
-                        url == "about:blank"
-                            || if managed {
-                                control::managed_navigation(&pinned, &allowed_id, &url)
-                            } else {
-                                allowed_navigation(&pinned, &url)
-                            }
+            let generation = desktop.generation;
+            desktop.mounting = true;
+            let timer = cx.background_executor().clone();
+            let handle = window_id;
+            cx.spawn(async move |this: gpui::WeakEntity<Self>, cx| {
+                timer.timer(Duration::from_millis(1)).await;
+                let wanted = handle
+                    .update(cx, |_, _, cx| {
+                        this.update(cx, |app, cx| {
+                            let session = &app.machine.desktop;
+                            session.generation == generation
+                                && session.viewer.is_some()
+                                && app.workspace_view == WorkspaceView::Desktop
+                                && app.runtime_service.machine_connected()
+                        })
+                        .unwrap_or(false)
                     })
-                    .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny);
-                if managed {
-                    use wry::http::{HeaderMap, HeaderValue, header::AUTHORIZATION};
-                    let ticket = viewer.take_ticket()?;
-                    let mut auth = HeaderValue::from_str(&format!("Bearer {ticket}")).ok()?;
-                    auth.set_sensitive(true);
-                    let mut headers = HeaderMap::new();
-                    headers.insert(AUTHORIZATION, auth);
-                    let root = format!("{origin}/codux/{launch}/");
-                    let expected = origin.clone();
-                    let id = launch.clone();
-                    builder = builder
-                        .with_url_and_headers(root, headers)
-                        .with_ipc_handler(move |request| {
-                            if !control::managed_navigation(
-                                &expected,
-                                &id,
-                                &request.uri().to_string(),
-                            ) {
-                                return;
-                            }
-                            if let Ok(event) = serde_json::from_str::<ViewerEvent>(request.body())
-                                && event.launch_id == id
-                            {
-                                let _ = tx.send(event);
+                    .unwrap_or(false);
+                if !wanted {
+                    let _ = handle.update(cx, |_, _, cx| {
+                        let _ = this.update(cx, |app, cx| {
+                            if app.machine.desktop.generation == generation {
+                                app.machine.desktop.mounting = false;
                             }
                         });
-                } else {
-                    builder = builder.with_url(&origin);
+                    });
+                    return;
                 }
-                #[cfg(all(test, windows, feature = "smoke-loopback"))]
-                if managed
-                    && origin == fixture::ORIGIN
-                    && std::env::var_os("CODUX_MACHINE_SMOKE_ROOT").is_some()
-                {
-                    builder = fixture::builder(builder);
-                }
-                builder.build_as_child(&handle).ok()
-            });
-            if let Some(webview) = webview {
-                desktop.verified_origin = Some((mode, origin));
-                desktop.view = Some(cx.new(|cx| gpui_wry::WebView::new(webview, window, cx)));
-                let generation = desktop.generation;
-                if managed {
-                    cx.spawn(async move |this: gpui::WeakEntity<Self>, cx| {
-                        while let Ok(event) = rx.recv_async().await {
-                            let live = this.update(cx, |app, cx| {
-                                if app.machine.desktop.generation != generation
-                                    || app.machine.desktop.viewer.as_ref().is_none_or(|viewer| {
-                                        viewer.launch().launch_id != event.launch_id
-                                    })
-                                {
-                                    return false;
-                                }
-                                if app.machine.desktop.control.apply(event).is_err() {
-                                    app.control_unconfirmed(cx);
-                                    return false;
-                                }
-                                app.invalidate_workspace(cx);
-                                true
-                            });
-                            if !live.unwrap_or(false) {
-                                break;
-                            }
+                let owned = OwnedWindowHandle(raw);
+                let webview = build_desktop_webview(&owned, &origin, mode, &launch, ticket, tx);
+                let _ = handle.update(cx, |_, window, cx| {
+                    let _ = this.update(cx, |app, cx| {
+                        let session = &mut app.machine.desktop;
+                        if session.generation != generation || session.viewer.is_none() {
+                            return;
                         }
-                    })
-                    .detach();
-                }
-                let handle = window_id;
-                let timer = cx.background_executor().clone();
-                cx.spawn(async move |this: gpui::WeakEntity<Self>, cx| {
-                    loop {
-                        timer.timer(Duration::from_millis(100)).await;
-                        let alive = handle
-                            .update(cx, |_, window, cx| {
-                                this.update(cx, |app, cx| {
-                                    if app.machine.desktop.generation != generation
-                                        || app.machine.desktop.view.is_none()
-                                    {
-                                        return false;
+                        session.mounting = false;
+                        if let Some(webview) = webview {
+                            session.verified_origin = Some((mode, origin.clone()));
+                            session.view =
+                                Some(cx.new(|cx| gpui_wry::WebView::new(webview, window, cx)));
+
+                            if managed {
+                                cx.spawn(async move |this: gpui::WeakEntity<Self>, cx| {
+                                    while let Ok(event) = rx.recv_async().await {
+                                        let live = this.update(cx, |app, cx| {
+                                            if app.machine.desktop.generation != generation
+                                                || app.machine.desktop.viewer.as_ref().is_none_or(
+                                                    |viewer| {
+                                                        viewer.launch().launch_id != event.launch_id
+                                                    },
+                                                )
+                                            {
+                                                return false;
+                                            }
+                                            if app.machine.desktop.control.apply(event).is_err() {
+                                                app.control_unconfirmed(cx);
+                                                return false;
+                                            }
+                                            app.invalidate_workspace(cx);
+                                            true
+                                        });
+                                        if !live.unwrap_or(false) {
+                                            break;
+                                        }
                                     }
-                                    app.sync_desktop_visibility(window, cx);
-                                    true
                                 })
-                                .unwrap_or(false)
+                                .detach();
+                            }
+                            let timer = cx.background_executor().clone();
+                            cx.spawn(async move |this: gpui::WeakEntity<Self>, cx| {
+                                loop {
+                                    timer.timer(Duration::from_millis(100)).await;
+                                    let alive = handle
+                                        .update(cx, |_, window, cx| {
+                                            this.update(cx, |app, cx| {
+                                                if app.machine.desktop.generation != generation
+                                                    || app.machine.desktop.view.is_none()
+                                                {
+                                                    return false;
+                                                }
+                                                app.sync_desktop_visibility(window, cx);
+                                                true
+                                            })
+                                            .unwrap_or(false)
+                                        })
+                                        .unwrap_or(false);
+                                    if !alive {
+                                        break;
+                                    }
+                                }
                             })
-                            .unwrap_or(false);
-                        if !alive {
-                            break;
+                            .detach();
+                        } else {
+                            session.viewer = None;
+                            session.error = Some(DesktopState::Unavailable);
                         }
-                    }
-                })
-                .detach();
-            } else {
-                desktop.viewer = None;
-                desktop.error = Some(DesktopState::Unavailable);
-            }
+                        app.invalidate_workspace(cx);
+                    });
+                });
+            })
+            .detach();
             self.invalidate_workspace(cx);
         }
     }
@@ -477,6 +671,22 @@ impl CoduxApp {
                     }
                     cx.notify();
                 }
+                if visible {
+                    let bounds = view.bounds();
+                    if bounds.size.width > px(0.0) && bounds.size.height > px(0.0) {
+                        let rect = wry::Rect {
+                            size: wry::dpi::Size::Logical(wry::dpi::LogicalSize {
+                                width: bounds.size.width.into(),
+                                height: bounds.size.height.into(),
+                            }),
+                            position: wry::dpi::Position::Logical(wry::dpi::LogicalPosition::new(
+                                bounds.origin.x.into(),
+                                bounds.origin.y.into(),
+                            )),
+                        };
+                        let _ = view.raw().set_bounds(rect);
+                    }
+                }
             });
         }
     }
@@ -486,11 +696,12 @@ impl CoduxApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let remote = self.runtime_service.machine_identity().is_some();
         let title = self.machine_name();
         let mut bar = div()
             .flex()
             .flex_shrink_0()
+            .w_full()
+            .min_w_0()
             .items_center()
             .gap_3()
             .px_3()
@@ -508,10 +719,7 @@ impl CoduxApp {
             let c = &self.machine.desktop.control;
             let managed = viewer.launch().mode == DesktopMode::Managed;
             let label = if !managed {
-                self.text(
-                    "remote.desktop.external",
-                    "TailRemote · Independent service",
-                )
+                self.text("remote.desktop.managed", "LAN desktop control")
             } else if c.pending.is_some() {
                 if c.controlling {
                     self.text("remote.desktop.releasing", "Releasing control…")
@@ -529,7 +737,7 @@ impl CoduxApp {
             } else if c.authorized {
                 self.text("remote.desktop.frameWait", "Waiting for video…")
             } else {
-                self.text("remote.desktop.managed", "TailRemote · Managed")
+                self.text("remote.desktop.managed", "LAN desktop control")
             };
             bar = bar.child(
                 div()
@@ -577,8 +785,11 @@ impl CoduxApp {
         }
         let body = div()
             .flex_1()
+            .flex_basis(px(0.0))
             .min_h_0()
             .min_w_0()
+            .w_full()
+            .h_full()
             .flex()
             .flex_col()
             .text_sm()
@@ -615,6 +826,8 @@ impl CoduxApp {
                     div()
                         .relative()
                         .flex_1()
+                        .flex_basis(px(0.0))
+                        .w_full()
                         .min_h_0()
                         .child(view)
                         .child(listener),
@@ -628,29 +841,93 @@ impl CoduxApp {
             .gap_3()
             .max_w(px(490.))
             .p_4();
-        if !remote {
-            prompt = prompt
-                .child(self.text(
-                    "remote.desktop.local",
-                    "Choose a paired computer under Codux to view its desktop.",
-                ))
+        if self.runtime_service.machine_identity().is_none() {
+            prompt = prompt.child(self.text(
+                "remote.desktop.local",
+                "Remote control is unavailable on this computer. Switch to a paired computer.",
+            ));
+            return body
                 .child(
-                    Button::new("desktop-settings")
-                        .primary()
-                        .label(self.text("remote.machine.settings", "Remote settings"))
-                        .on_click(cx.listener(|app, _, window, cx| {
-                            app.open_remote_settings_window(window, cx)
-                        })),
-                );
+                    div()
+                        .flex()
+                        .flex_1()
+                        .flex_basis(px(0.0))
+                        .w_full()
+                        .min_h_0()
+                        .items_center()
+                        .justify_center()
+                        .child(prompt),
+                )
+                .into_any_element();
         } else if self.machine.desktop.opening {
             prompt = prompt
                 .child(Spinner::new())
                 .child(self.text("remote.desktop.opening", "Checking desktop access…"));
+        } else if matches!(
+            self.machine.desktop.error,
+            Some(DesktopState::PasswordRequired | DesktopState::InvalidPassword)
+        ) {
+            let field = window.use_keyed_state(
+                SharedString::from(format!(
+                    "desktop-unlock-{}-{}",
+                    cx.entity_id(),
+                    self.machine.desktop.generation
+                )),
+                cx,
+                |window, cx| InputState::new(window, cx).masked(true),
+            );
+            let remember = self.machine.desktop.remember_password;
+            prompt = prompt
+                .child(self.text("remote.desktop.password", "Desktop password"))
+                .child(div().w(px(290.)).child(Input::new(&field).w_full()))
+                .when(
+                    self.machine.desktop.error == Some(DesktopState::InvalidPassword),
+                    |prompt| {
+                        prompt.child(self.text(
+                            "remote.desktop.passwordWrong",
+                            "Incorrect password. Try again.",
+                        ))
+                    },
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(Switch::new("desktop-remember").checked(remember).on_click(
+                            cx.listener(move |app, _, _, cx| {
+                                app.machine.desktop.remember_password = !remember;
+                                app.invalidate_workspace(cx);
+                            }),
+                        ))
+                        .child(self.text(
+                            "remote.desktop.rememberPassword",
+                            "Remember password on this device",
+                        )),
+                )
+                .child(
+                    Button::new("desktop-unlock")
+                        .primary()
+                        .label(self.text("remote.desktop.connect", "Open viewer"))
+                        .on_click(cx.listener(move |app, _, window, cx| {
+                            let password = field.read(cx).value().to_string();
+                            if !password.is_empty() {
+                                field.update(cx, |s, cx| s.set_value("", window, cx));
+                                app.open_desktop_with_password(Some(password), window, cx);
+                            }
+                        })),
+                );
         } else if let Some(viewer) = self.machine.desktop.viewer.as_ref() {
             let confirm = if viewer.launch().mode == DesktopMode::Managed {
-                self.text("remote.desktop.confirmManaged","Verify the managed address on the host before opening its desktop. You will have keyboard and mouse control.")
+                self.text(
+                    "remote.desktop.confirmManaged",
+                    "Verify the LAN address belongs to the selected computer. Opening it gives you keyboard and mouse control.",
+                )
             } else {
-                self.text("remote.desktop.confirm","Check this address against TailRemote on the selected computer. Exiting the viewer leaves the independent service running.")
+                self.text(
+                    "remote.desktop.confirm",
+                    "Verify this address on the selected computer before opening its desktop.",
+                )
             };
             prompt = prompt
                 .child(confirm)
@@ -676,10 +953,9 @@ impl CoduxApp {
                         "remote.desktop.closeUnconfirmed",
                         "Viewer closed. Host closure unconfirmed.",
                     ),
-                    Some(Notice::External) => self.text(
-                        "remote.desktop.externalExit",
-                        "Viewer closed. The independent service is still running.",
-                    ),
+                    Some(Notice::External) => {
+                        self.text("remote.desktop.externalExit", "Viewer closed.")
+                    }
                     Some(Notice::Closed) => {
                         self.text("remote.desktop.closed", "Desktop session closed")
                     }
@@ -701,7 +977,7 @@ impl CoduxApp {
                     ),
                     Some(DesktopState::NotInstalled) => self.text(
                         "remote.desktop.notInstalled",
-                        "Install the managed TailRemote package next to Codux on this host.",
+                        "Place the tailremote LAN desktop component next to Codux on this host.",
                     ),
                     Some(DesktopState::InvalidPackage) => self.text(
                         "remote.desktop.invalidPackage",
@@ -709,19 +985,19 @@ impl CoduxApp {
                     ),
                     Some(DesktopState::RouteUnavailable) => self.text(
                         "remote.desktop.routeUnavailable",
-                        "Check the host’s private Tailscale address and Serve mapping from HTTPS 8443 to 127.0.0.1:17583.",
+                        "Check that the host’s LAN address and port 17583 are reachable.",
                     ),
                     Some(DesktopState::BindFailed) => self.text(
                         "remote.desktop.bindFailed",
-                        "TailRemote could not listen on the host. Check port 17583.",
+                        "The LAN desktop component could not listen on the host. Check port 17583.",
                     ),
                     Some(DesktopState::NotConfigured) => self.text(
                         "remote.desktop.notConfigured",
-                        "Set the TailRemote HTTPS address on the host.",
+                        "Check the LAN address of the host.",
                     ),
                     _ => self.text(
                         "remote.desktop.unavailable",
-                        "Could not open the desktop. Check the host, connection and system WebView.",
+                        "Could not open the desktop. Check the host, LAN connection and system WebView.",
                     ),
                 }
             };
@@ -741,6 +1017,9 @@ impl CoduxApp {
             div()
                 .flex()
                 .flex_1()
+                .flex_basis(px(0.0))
+                .w_full()
+                .min_h_0()
                 .items_center()
                 .justify_center()
                 .child(prompt),
@@ -753,7 +1032,14 @@ impl CoduxApp {
 mod tests {
     use super::*;
     #[test]
-    fn viewer_only_follows_the_verified_https_origin() {
+    fn saved_password_is_scoped_to_the_host_and_pairing() {
+        let key = desktop_password_key("host", "device");
+        assert_eq!(key, desktop_password_key("host", "device"));
+        assert_ne!(key, desktop_password_key("other", "device"));
+        assert_ne!(key, desktop_password_key("host", "other"));
+    }
+    #[test]
+    fn viewer_only_follows_the_verified_origin() {
         let origin = "https://pc.example";
         assert!(allowed_navigation(
             origin,
@@ -772,5 +1058,12 @@ mod tests {
         ] {
             assert!(!allowed_navigation(origin, url));
         }
+        let lan = "http://192.168.1.20:17583";
+        assert!(allowed_navigation(
+            lan,
+            "http://192.168.1.20:17583/codux/target/display/one"
+        ));
+        assert!(!allowed_navigation(lan, "https://192.168.1.20:17583/"));
+        assert!(!allowed_navigation(lan, "http://192.168.1.21:17583/"));
     }
 }

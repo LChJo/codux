@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// User-session host. It never configures Tailscale, installs a service,
-// contacts the updater or starts an independent Direct listener.
+// User-session LAN desktop host. It never configures Tailscale, installs a
+// service, contacts the updater or starts an independent listener.
 #include <winsock2.h>
 #include "CoduxPipe.h"
 #include "WinFs.h"
@@ -10,23 +10,7 @@
 #include <thread>
 
 namespace tv::codux {
-constexpr uint16_t localPort=17583, securePort=8443;
-
-bool configured(HostState& state,const std::string& origin) {
-    auto current=readTailnet();
-    if (!current.ok() || !current.net.authority.ends_with(":7443")) return false;
-    current.net.authority.erase(current.net.authority.rfind(':'));
-    current.net.authority+=":"+std::to_string(securePort);
-    if (origin!="https://"+current.net.authority) return false;
-    std::string raw,err;
-    if (!tailscale(L"serve status --json",raw,err)) return false;
-    auto doc=JsonDoc::parse(raw);
-    if (!doc.isObject() || evaluateServeConfig(doc.root(),current.net.authority,securePort,localPort)
-        !=ServeRouteState::AlreadyConfigured) return false;
-    std::lock_guard lock(state.mutex);
-    state.net=std::move(current.net);
-    return true;
-}
+constexpr uint16_t lanPort=17583;
 
 void maintain(HostState& state) {
     std::vector<std::shared_ptr<Session>> expired;
@@ -69,24 +53,24 @@ int run() {
     if (!std::getline(std::cin,line)) return 1;
     auto bind=JsonDoc::parse(line);
     if (!bind.isObject() || bind.root().str("type")!="codux.desktop.bind.v1") return 1;
-    auto origin=bind.root().str("origin");
     auto web=fs::join(executableDirectory(),L"Web");
     if (!fs::exists(fs::join(web,L"index.html")) || !fs::exists(fs::join(web,L"codux.js"))) return 2;
+    auto interfaces=listDirectInterfaces();
+    const std::string lanIp=interfaces.empty() ? std::string("127.0.0.1") : interfaces.front().address;
+    const std::string bindAddress=interfaces.empty() ? std::string("127.0.0.1") : std::string("0.0.0.0");
+    const std::string origin="http://"+lanIp+":"+std::to_string(lanPort);
     HostState state;
-    state.port=localPort;
+    state.port=lanPort;
     state.web=std::move(web);
     state.local=[](const Req&){return false;};
     state.available=[] {return displays();};
-    if (!configured(state,origin)) {
-        std::cout<<"codux.desktop.routeUnavailable"<<std::endl;
-        return 3;
-    }
+    state.net.ip=lanIp;
     http::Server server;
-    if (!server.wsaOk() || !server.bind_to_port("127.0.0.1",localPort)) {
+    if (!server.wsaOk() || !server.bind_to_port(bindAddress.c_str(),lanPort)) {
         std::cout<<"codux.desktop.bindFailed"<<std::endl;
         return 4;
     }
-    host_detail::registerTailnetAuth(server,state);
+    registerLanAuth(server,state,lanIp);
     host_detail::registerCommonRoutes(server,false,state);
     state.rtc.startHevcProbe();
     std::jthread worker([&]{server.listen_after_bind();});
@@ -96,7 +80,7 @@ int run() {
             maintain(state);
         }
     });
-    std::cout<<"codux.desktop.ready.v1"<<std::endl;
+    std::cout<<"codux.desktop.ready.v1 "<<origin<<std::endl;
     while (std::getline(std::cin,line)) {
         auto message=JsonDoc::parse(line);
         bool ok=message.isObject() && command(state,message.root());

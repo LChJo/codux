@@ -53,6 +53,10 @@ fn paired_window_switch() {
     fs::create_dir_all(&project).unwrap();
     fs::create_dir_all(&other).unwrap();
     let token = uuid::Uuid::new_v4().to_string();
+    // A random device ID isolates the optional OS credential round trip.
+    let device_id = uuid::Uuid::new_v4().to_string();
+    let mut chart_password = std::env::var_os("CODUX_TEST_DESKTOP_PASSWORD")
+        .map(|_| uuid::Uuid::new_v4().to_string());
     fs::write(
         client.join("settings.json"),
         r#"{"wslEnabled":false,"terminalVtBackend":"alacritty","remote":{"isEnabled":false}}"#,
@@ -61,7 +65,7 @@ fn paired_window_switch() {
     fs::write(server.join("settings.json"),serde_json::json!({
         "wslEnabled":false,"statisticsMode":"includingCache","terminalVtBackend":"alacritty","terminalShell":std::env::var("COMSPEC").unwrap(),
         "remote":{"isEnabled":true,"hostID":"smoke-server","hostToken":"fixture",
-            "cachedDevices":[{"id":"client","name":"fixture","hostId":"smoke-server","deviceToken":token}]}
+            "cachedDevices":[{"id":device_id,"name":"fixture","hostId":"smoke-server","deviceToken":token}]}
     }).to_string()).unwrap();
     let local_id = ProjectStore::new(client.clone())
         .create_or_select_project("Local", project.to_str().unwrap())
@@ -77,8 +81,11 @@ fn paired_window_switch() {
         host.change_desktop(Change::Origin("https://coduxchart.localhost:8443".into()))
             .unwrap();
         host.change_desktop(Change::Enabled(true)).unwrap();
+        if chart_password.is_some() {
+            host.change_desktop(Change::Password(chart_password.clone())).unwrap();
+        }
         host.change_desktop(Change::Device {
-            device_id: "client".into(),
+            device_id: device_id.clone(),
             allowed: true,
         })
         .unwrap();
@@ -94,7 +101,7 @@ fn paired_window_switch() {
     };
     let target = RemoteControllerTarget {
         host_id: "smoke-server".into(),
-        device_id: "client".into(),
+        device_id: device_id.clone(),
         device_token: token,
         ticket,
         relay_url: String::new(),
@@ -204,7 +211,7 @@ fn paired_window_switch() {
                     for step in ["controlling","watching","controlling","closed"]{
                         loop{
                             if !mounted{
-                                mounted=window.update(cx,|_,window,cx|view.update(cx,|app,cx|app.chart_start(window,cx))).unwrap();
+                                mounted=window.update(cx,|_,window,cx|view.update(cx,|app,cx|app.chart_start(&mut chart_password,window,cx))).unwrap();
                             }
                             if mounted && !retried && root.join("media/failed").exists() {
                                 window.update(cx,|_,window,cx|view.update(cx,|app,cx|app.chart_retry(window,cx))).unwrap();
@@ -302,6 +309,17 @@ fn paired_window_switch() {
                         timer.timer(Duration::from_millis(50)).await;
                     }
                     assert_eq!(host.snapshot().device_list[0].active_desktops,1);
+                    if host.snapshot().desktop_password_set {
+                        assert!(chart_password.is_none());
+                        let key=super::remote_desktop::desktop_password_key("smoke-server",&device_id);
+                        assert!(cx.update(|cx|cx.read_credentials(&key)).await.unwrap().is_some());
+                        cx.update(|cx|view.update(cx,|app,cx|app.forget_desktop_password("smoke-server",&device_id,cx)));
+                        while cx.update(|cx|cx.read_credentials(&key)).await.unwrap().is_some() {
+                            assert!(Instant::now()<deadline,"credential not removed");
+                            timer.timer(Duration::from_millis(30)).await;
+                        }
+                        println!("DESKTOP_PASSWORD_OK prompt save retry reopen forget");
+                    }
                     let count=|event:&str| received().lines().filter(|s|*s==event).count();
                     let pressed=(count("down"),count("keydown"));
                     let released=(count("up"),count("keyup"));
@@ -313,7 +331,7 @@ fn paired_window_switch() {
                     let server=host.clone();
                     codux_runtime::async_runtime::spawn_blocking(move||{
                         server.change_desktop(codux_runtime::remote::DesktopChange::Device {
-                            device_id:"client".into(),allowed:false
+                            device_id,allowed:false
                         }).unwrap();
                     }).await.unwrap();
                     assert_eq!(host.snapshot().device_list[0].active_desktops,0);

@@ -15,7 +15,7 @@ struct Desktop : Grant {
 };
 
 inline std::string cookieValue(const std::string& cookies) {
-    constexpr std::string_view prefix="__Secure-codux=";
+    constexpr std::string_view prefix="codux_lan=";
     std::string_view rest=cookies;
     std::string result;
     while (!rest.empty()) {
@@ -45,8 +45,84 @@ inline bool transferPath(std::string_view path) {
            path=="/api/files/upload" || path=="/api/files/download";
 }
 
-// Called *after* the upstream system-tailscaled, tailnet IP, Host, Origin,
-// and Funnel checks. An upstream Tailscale login alone never authorizes us.
+inline bool lanPeerAllowed(const std::string& ip) {
+    if (ip.empty()) return true;
+    int octets[4]{};
+    int count=0, value=0;
+    for(char c:ip) {
+        if(c>='0'&&c<='9') {
+            value=value*10+(c-'0');
+            if(value>255) return false;
+        } else if(c=='.') {
+            if(count>=3) return false;
+            octets[count++]=value;
+            value=0;
+        } else return false;
+    }
+    if(count!=3) return false;
+    octets[3]=value;
+    if(octets[0]==127) return true;
+    if(octets[0]==10) return true;
+    if(octets[0]==192&&octets[1]==168) return true;
+    if(octets[0]==172&&octets[1]>=16&&octets[1]<=31) return true;
+    if(octets[0]==169&&octets[1]==254) return true;
+    return false;
+}
+
+inline std::string hostNameOnly(const std::string& host) {
+    if(host.empty()) return {};
+    auto pos=host.rfind(':');
+    if(pos==std::string::npos) return host;
+    if(pos+1==host.size()) return host.substr(0,pos);
+    for(size_t i=pos+1;i<host.size();++i) {
+        if(host[i]<'0'||host[i]>'9') return host;
+    }
+    return host.substr(0,pos);
+}
+
+inline bool authorize(HostState& state,const Req& r,Res& res);
+
+// Local-network entry point for the managed TailRemote viewer. The provider
+// only listens for requests from the same LAN/loopback and keeps the per-launch
+// Codux ticket/cookie authorization intact.
+inline void registerLanAuth(http::Server& server,HostState& state,const std::string& lanIp) {
+    server.set_pre_routing_handler([&state,lanIp](const Req& r,Res& res) {
+        if(r.has_header("Tailscale-Funnel-Request") || !lanPeerAllowed(r.remote_addr)) {
+            host_detail::replyError(res,"LAN connection required",403);
+            return http::Server::HandlerResponse::Handled;
+        }
+        auto host=r.get_header_value("Host");
+        auto hostIp=hostNameOnly(host);
+        if(host.empty() || (hostIp!=lanIp && hostIp!="127.0.0.1" && hostIp!="localhost")) {
+            host_detail::replyError(res,"LAN host required",403);
+            return http::Server::HandlerResponse::Handled;
+        }
+        if(r.method!="GET" && r.method!="HEAD" && r.get_header_value("Origin")!="http://"+host) {
+            host_detail::replyError(res,"LAN same-origin connection required",403);
+            return http::Server::HandlerResponse::Handled;
+        }
+        if(!authorize(state,r,res)) {
+            host_detail::replyError(res,"Desktop authorization required",403);
+            return http::Server::HandlerResponse::Handled;
+        }
+        if(r.method!="GET" && r.method!="HEAD" && r.path!="/api/files/upload") {
+            if(r.has_header("Transfer-Encoding") && !r.get_header_value("Transfer-Encoding").empty()) {
+                host_detail::replyError(res,"Chunked transfer encoding is not supported on this endpoint",411);
+                return http::Server::HandlerResponse::Handled;
+            }
+            const size_t limit=r.path=="/api/clipboard" ? (4*1024*1024) : (512*1024);
+            if(r.contentLength>limit) {
+                host_detail::replyError(res,"Request body too large",413);
+                return http::Server::HandlerResponse::Handled;
+            }
+        }
+        if(!r.remote_addr.empty()) const_cast<Req&>(r).headers["X-Forwarded-For"]=r.remote_addr;
+        return http::Server::HandlerResponse::Unhandled;
+    });
+}
+
+// Called *after* the LAN host/peer/Origin checks. An upstream Tailscale login
+// alone never authorizes us.
 inline bool authorize(HostState& state,const Req& r,Res& res) {
     constexpr std::string_view prefix="/codux/";
     if (!r.path.starts_with(prefix)) return false;
@@ -72,7 +148,7 @@ inline bool authorize(HostState& state,const Req& r,Res& res) {
     }
     if (!r.grant->authenticate(once,cookieValue(r.get_header_value("Cookie")),constantTimeEqual,&issued)) return false;
     if (!issued.empty()) {
-        res.set_header("Set-Cookie","__Secure-codux="+issued+"; Path="+root+"; Secure; HttpOnly; SameSite=Strict");
+        res.set_header("Set-Cookie","codux_lan="+issued+"; Path="+root+"; HttpOnly; SameSite=Strict");
     }
     res.set_header("Cache-Control","no-store");
     res.set_header("Referrer-Policy","no-referrer");

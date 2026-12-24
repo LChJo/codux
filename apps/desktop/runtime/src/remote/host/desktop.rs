@@ -7,15 +7,60 @@ impl RemoteHostRuntime {
         managed::provider().is_some()
     }
 
+    /// Open the managed LAN provider for the local user's own desktop view.
+    /// Local consent is the explicit Desktop tab action; paired-device grants
+    /// remain separate in the Remote settings pane.
+    pub fn open_local_desktop(&self, launch_id: uuid::Uuid) -> Result<DesktopLaunch, DesktopState> {
+        let mut registry = self.managed_desktop.lock().unwrap();
+        if !registry.installed() {
+            return Err(if cfg!(windows) {
+                DesktopState::NotInstalled
+            } else {
+                DesktopState::Unsupported
+            });
+        }
+        let summary = self.snapshot();
+        let mut launch = DesktopLaunch {
+            host_id: summary.host_id,
+            runtime_instance_id: self.runtime_instance_id.clone(),
+            launch_id: launch_id.to_string(),
+            origin: summary.desktop.origin,
+            mode: DesktopMode::Managed,
+            ticket: None,
+        };
+        registry
+            .open_local(&mut launch)
+            .map_err(|code| match code {
+                INVALID_PACKAGE => DesktopState::InvalidPackage,
+                ROUTE_UNAVAILABLE => DesktopState::RouteUnavailable,
+                BIND_FAILED => DesktopState::BindFailed,
+                _ => DesktopState::Unavailable,
+            })?;
+        if desktop_origin(&launch.origin).is_err() {
+            registry.close_local(&launch.launch_id);
+            self.publish_desktop_counts(&registry);
+            return Err(DesktopState::Unauthorized);
+        }
+        Ok(launch)
+    }
+
+    pub fn close_local_desktop(&self, launch_id: &str) -> bool {
+        let mut registry = self.managed_desktop.lock().unwrap();
+        let closed = registry.close_local(launch_id);
+        self.publish_desktop_counts(&registry);
+        closed
+    }
+
     pub fn change_desktop(&self, change: DesktopChange) -> Result<RemoteSummary, String> {
         let mut registry = self.managed_desktop.lock().unwrap();
         let previous = self.service().summary();
+        let password_changed = matches!(&change, DesktopChange::Password(_));
         self.service().change_desktop(change)?;
         let current = self.reload_snapshot_from_settings();
+        let desktop_changed = password_changed || current.desktop != previous.desktop;
         for device in &previous.device_list {
             if previous.desktop_access(&device.id) == DesktopState::Ready
-                && (current.desktop_access(&device.id) != DesktopState::Ready
-                    || current.desktop != previous.desktop)
+                && (current.desktop_access(&device.id) != DesktopState::Ready || desktop_changed)
             {
                 let sessions = registry.sessions(&device.id);
                 registry.retire(&device.id, None);
@@ -39,7 +84,7 @@ impl RemoteHostRuntime {
                 }
             }
         }
-        if current.desktop != previous.desktop || !current.enabled {
+        if desktop_changed || !current.enabled {
             registry.stop_all()
         }
         self.publish_desktop_counts(&registry);
@@ -154,7 +199,9 @@ impl RemoteHostRuntime {
         if !self.route_active(envelope) {
             return;
         }
-        let summary = self.service().summary();
+        let mut settings = remote_settings_from_raw(&self.service().raw_settings());
+        let password = settings.desktop_password.take();
+        let summary = crate::remote::summary::remote_summary_from_settings(settings);
         if envelope.payload["hostId"] != summary.host_id
             || envelope.payload["runtimeInstanceId"] != self.runtime_instance_id
         {
@@ -175,6 +222,7 @@ impl RemoteHostRuntime {
                 DESKTOP_STATE,
                 json!(DesktopStatus {
                     state,
+                    password_required: state == DesktopState::Ready && password.is_some(),
                     mode,
                     platform: std::env::consts::OS.into(),
                 }),
@@ -209,14 +257,23 @@ impl RemoteHostRuntime {
         {
             return self.send_error(envelope, "Desktop access unavailable");
         }
-        let Ok(origin) = desktop_origin(&summary.desktop.origin) else {
+        if mode == DesktopMode::External && desktop_origin(&summary.desktop.origin).is_err() {
             return self.send_error(envelope, "Invalid desktop origin");
-        };
+        }
+        // Enforce on OPEN even when a caller skips STATUS. A close must always
+        // remain possible, including immediately after a password rotation.
+        if let Some(verifier) = password
+            && !envelope.payload["desktopPassword"]
+                .as_str()
+                .is_some_and(|p| verifier.matches(p))
+        {
+            return self.send_error(envelope, INVALID_PASSWORD);
+        }
         let mut launch = DesktopLaunch {
             host_id: summary.host_id,
             runtime_instance_id: self.runtime_instance_id.clone(),
             launch_id: id.to_string(),
-            origin,
+            origin: summary.desktop.origin.clone(),
             mode,
             ticket: None,
         };
@@ -224,6 +281,13 @@ impl RemoteHostRuntime {
             && let Err(code) = registry.open(device, route, &mut launch)
         {
             return self.send_error(envelope, code);
+        }
+        if desktop_origin(&launch.origin).is_err() {
+            if mode == DesktopMode::Managed {
+                registry.close(device, route, id);
+                self.publish_desktop_counts(&registry);
+            }
+            return self.send_error(envelope, "Invalid desktop origin");
         }
         let delivered = self.route_active(envelope)
             && self.send_on_route(

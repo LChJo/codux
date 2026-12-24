@@ -139,6 +139,7 @@ pub(in crate::app::settings) fn settings_remote_pane(
     // controller) share the same list, tagged "Host", with a Forget action.
     for host in saved_hosts {
         let device_id = host.device_id.clone();
+        let host_id = host.host_id.clone();
         let name = if host.host_name.trim().is_empty() {
             host.host_id.clone()
         } else {
@@ -206,6 +207,25 @@ pub(in crate::app::settings) fn settings_remote_pane(
                             link_paths.get(host.device_id.as_str()).copied(),
                             language,
                         ))
+                        .when(
+                            host.platform == "windows" || host.platform.is_empty(),
+                            |row| {
+                                let host_id = host_id.clone();
+                                let device_id = device_id.clone();
+                                row.child(settings_small_button(
+                                    format!("forget-desktop-password-{device_id}"),
+                                    settings_text(
+                                        language,
+                                        "remote.desktop.forgetPassword",
+                                        "Forget desktop password",
+                                    ),
+                                    cx,
+                                    move |app, _, _, cx| {
+                                        app.forget_desktop_password(&host_id, &device_id, cx)
+                                    },
+                                ))
+                            },
+                        )
                         .child(settings_icon_button_state(
                             SharedString::from(format!(
                                 "settings-remote-forget-{}",
@@ -215,7 +235,7 @@ pub(in crate::app::settings) fn settings_remote_pane(
                             false,
                             cx,
                             move |app, _event, _window, cx| {
-                                app.forget_remote_host_device(device_id.clone(), cx)
+                                app.forget_remote_host_device(&host_id, device_id.clone(), cx)
                             },
                         )),
                 )

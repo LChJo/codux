@@ -1,5 +1,5 @@
 use super::*;
-use codux_runtime::remote::{DesktopChange, DesktopMode, RemoteDeviceSummary};
+use codux_runtime::remote::{DesktopChange, RemoteDeviceSummary};
 
 impl CoduxApp {
     fn edit_desktop_access(&mut self, change: DesktopChange, cx: &mut Context<Self>) {
@@ -86,50 +86,9 @@ pub(super) fn desktop_settings_card(
     window: &mut Window,
     cx: &mut Context<CoduxApp>,
 ) -> AnyElement {
-    let managed = remote.desktop.mode == DesktopMode::Managed;
-    let origin = remote.desktop.origin.clone();
-    let field = window.use_keyed_state(
-        SharedString::from(format!("desktop-origin-{managed}-{origin}")),
-        cx,
-        |window, cx| {
-            InputState::new(window, cx)
-                .default_value(origin)
-                .placeholder(if managed {
-                    "https://pc.example.ts.net:8443"
-                } else {
-                    "https://pc.example.ts.net:7443"
-                })
-        },
-    );
-    let editor = div()
-        .w_full()
-        .flex()
-        .gap_2()
-        .items_center()
-        .child(div().flex_1().min_w_0().child(Input::new(&field).w_full()))
-        .child(settings_small_button_state(
-            "desktop-save-origin",
-            settings_text(language, "remote.desktop.save", "Save address"),
-            false,
-            false,
-            cx,
-            move |app, _, _, cx| {
-                let input = field.read(cx).value().to_string();
-                app.edit_desktop_access(DesktopChange::Origin(input), cx);
-            },
-        ))
-        .into_any_element();
-    let mut rows = Vec::new();
-    if cfg!(windows) || managed {
-        rows.push(settings_row(settings_text(language,"remote.desktop.managed","TailRemote · Managed"),
-            Some(settings_text(language,"remote.desktop.modeHelp","Changing provider clears the address and resets desktop access for all paired devices.")),
-            settings_toggle("desktop-managed",managed,cx,move |app,_,cx|{
-                app.edit_desktop_access(DesktopChange::Mode(if managed{DesktopMode::External}else{DesktopMode::Managed}),cx)
-            })).into_any_element());
-    }
-    rows.push(
+    let mut rows = vec![
         settings_row(
-            settings_text(language, "remote.desktop.enable", "Allow desktop access"),
+            settings_text(language, "remote.desktop.enable", "Allow desktop control"),
             None,
             settings_toggle(
                 "desktop-enabled",
@@ -144,9 +103,62 @@ pub(super) fn desktop_settings_card(
             ),
         )
         .into_any_element(),
+    ];
+    let placeholder = if remote.desktop_password_set {
+        settings_text(
+            language,
+            "remote.desktop.passwordSet",
+            "Password set · enter a new password",
+        )
+    } else {
+        settings_text(
+            language,
+            "remote.desktop.passwordOptional",
+            "Desktop password (optional)",
+        )
+    };
+    let field = window.use_keyed_state(
+        SharedString::from(format!("desktop-password-{}", remote.desktop_password_set)),
+        cx,
+        |window, cx| {
+            InputState::new(window, cx)
+                .masked(true)
+                .placeholder(placeholder)
+        },
     );
-    rows.push(editor);
-    if managed && !remote.desktop_provider_installed {
+    let mut editor = div()
+        .flex()
+        .w_full()
+        .items_center()
+        .gap_2()
+        .child(div().min_w_0().flex_1().child(Input::new(&field).w_full()))
+        .child(settings_small_button(
+            "desktop-save-password",
+            settings_text(language, "remote.desktop.savePassword", "Set password"),
+            cx,
+            move |app, _, window, cx| {
+                let password = field.read(cx).value().to_string();
+                if !password.is_empty() {
+                    field.update(cx, |s, cx| s.set_value("", window, cx));
+                    app.edit_desktop_access(DesktopChange::Password(Some(password)), cx);
+                }
+            },
+        ));
+    if remote.desktop_password_set {
+        editor = editor.child(settings_small_button(
+            "desktop-clear-password",
+            settings_text(language, "remote.desktop.clearPassword", "Remove password"),
+            cx,
+            |app, _, _, cx| app.edit_desktop_access(DesktopChange::Password(None), cx),
+        ));
+    }
+    rows.push(div().flex().flex_col().gap_2().child(editor).child(
+        div().text_xs().text_color(cx.theme().muted_foreground).child(settings_text(
+            language, "remote.desktop.passwordHelp",
+            "Paired devices still need permission. Changing the password disconnects desktop sessions.",
+        )),
+    ).into_any_element());
+    if !remote.desktop_provider_installed {
         rows.push(
             div()
                 .w_full()
@@ -155,18 +167,24 @@ pub(super) fn desktop_settings_card(
                 .child(settings_text(
                     language,
                     "remote.desktop.notInstalled",
-                    "Install the managed TailRemote package next to Codux on this host.",
+                    "Place the tailremote LAN desktop component next to Codux on this host.",
                 ))
                 .into_any_element(),
         );
     }
     settings_card(
-        Some(if managed{settings_text(language,"remote.desktop.managed","TailRemote · Managed")}else{
-            settings_text(language,"remote.desktop.external","TailRemote · Independent service")}),
-        Some(if managed{
-            settings_text(language,"remote.desktop.managedHelp","Requires the Codux TailRemote package and a private Tailscale HTTPS address on port 8443. Grants apply only to this signed-in Windows session.")
-        }else{
-            settings_text(language,"remote.desktop.help","Paste the HTTPS address from tailremote url on this computer. Grant desktop access to each paired controller below. TailRemote manages its own sign-in and sessions.")
-        }),rows,cx,
-    ).into_any_element()
+        Some(settings_text(
+            language,
+            "remote.desktop.managed",
+            "LAN desktop control",
+        )),
+        Some(settings_text(
+            language,
+            "remote.desktop.managedHelp",
+            "Works only on the same local network. Paired and authorized devices can control this signed-in Windows desktop.",
+        )),
+        rows,
+        cx,
+    )
+    .into_any_element()
 }

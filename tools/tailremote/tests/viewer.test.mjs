@@ -122,5 +122,6 @@ test('only same-origin provider routes can receive requests',async()=>{
   for(const url of ['https://other.invalid/','//other.invalid','/api/../escape','/outside'])
     await assert.rejects(f.viewer.fetch(url));
   assert.equal(f.requests.length,0);
-  assert.throws(()=>managedViewer({base:'http://desktop.invalid/codux/launch/'}));
+  assert.ok(managedViewer({base:'http://192.168.1.20:17583/codux/launch/'}));
+  assert.throws(()=>managedViewer({base:'http://desktop.invalid/not-codux/launch/'}));
 });

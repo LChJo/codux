@@ -224,47 +224,48 @@ fn desktop_access_works_without_any_project_and_revocation_preserves_workspace()
     pair.store().close_project("same-id").unwrap();
     let remote = pair.enter();
     assert!(remote.project_list().projects.is_empty());
-    assert!(matches!(
-        remote.open_machine_desktop(),
-        Err(DesktopState::Disabled)
-    ));
+    assert_eq!(
+        pair.host.snapshot().desktop_access("client"),
+        DesktopState::Disabled
+    );
     pair.host
         .change_desktop(DesktopChange::Enabled(true))
         .unwrap();
-    assert!(matches!(
-        remote.open_machine_desktop(),
-        Err(DesktopState::Unauthorized)
-    ));
+    assert_eq!(
+        pair.host.snapshot().desktop_access("client"),
+        DesktopState::Unauthorized
+    );
     let permission = |allowed| DesktopChange::Device {
         device_id: "client".into(),
         allowed,
     };
     pair.host.change_desktop(permission(true)).unwrap();
-    assert!(matches!(
-        remote.open_machine_desktop(),
-        Err(DesktopState::NotConfigured)
-    ));
-    pair.host
-        .change_desktop(DesktopChange::Origin(
-            "https://fixture.invalid:7443/".into(),
-        ))
-        .unwrap();
-    let viewer = remote.open_machine_desktop().unwrap();
-    assert_eq!(viewer.launch().origin, "https://fixture.invalid:7443");
-    assert!(viewer.launch().ticket.is_none());
-    pair.host.change_desktop(permission(false)).unwrap();
-    assert!(matches!(
-        remote.open_machine_desktop(),
-        Err(DesktopState::Unauthorized)
-    ));
-    assert!(
-        remote
-            .poll_machine_updates()
-            .events
-            .iter()
-            .any(|(kind, _)| kind == "desktop.revoked")
+    // LAN desktop control no longer asks for a Tailscale/HTTPS address.
+    assert_eq!(
+        pair.host.snapshot().desktop_access("client"),
+        DesktopState::Ready
     );
-    drop(viewer);
+    assert!(pair.host.snapshot().desktop.origin.is_empty());
+    assert_eq!(
+        pair.host.snapshot().desktop.mode,
+        codux_protocol::desktop::DesktopMode::Managed
+    );
+    assert!(matches!(
+        remote.open_machine_desktop(),
+        Err(DesktopState::NotInstalled | DesktopState::Unsupported)
+    ));
+    pair.host.change_desktop(permission(false)).unwrap();
+    assert_eq!(
+        pair.host.snapshot().desktop_access("client"),
+        DesktopState::Unauthorized
+    );
+    pair.host
+        .change_desktop(DesktopChange::Enabled(false))
+        .unwrap();
+    assert_eq!(
+        pair.host.snapshot().desktop_access("client"),
+        DesktopState::Disabled
+    );
     assert!(remote.machine_connected());
     assert!(pair.enter().project_list().projects.is_empty());
 }
@@ -544,6 +545,53 @@ fn favorite_commands_follow_the_host_and_survive_a_view_change() {
     assert!(b.remove(&cmd.id).is_err());
     assert!(c.remove(&cmd.id).unwrap());
     assert_eq!(c.list(Some("same-id")).len(), 1);
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "requires the pinned offline C++ host fixture from tools/tailremote"]
+fn desktop_password_requires_permission_and_revokes_on_rotation() {
+    let pair = Pair::new();
+    pair.host.use_fixture_desktop(PathBuf::from(
+        std::env::var_os("CODUX_TEST_DESKTOP_HOST").unwrap(),
+    ));
+    let change = |change| pair.host.change_desktop(change).unwrap();
+    change(DesktopChange::Origin("https://example.invalid:8443".into()));
+    change(DesktopChange::Enabled(true));
+    let remote = pair.enter();
+    let set = |p: &str| change(DesktopChange::Password(Some(p.to_owned())));
+    let open = |p| remote.open_machine_desktop_with_password(uuid::Uuid::new_v4(), p);
+    let summary = set("fixture secret");
+    assert!(summary.desktop_password_set);
+    assert!(!serde_json::to_string(&summary).unwrap().contains("pbkdf2"));
+    assert!(matches!(
+        open(Some("fixture secret")),
+        Err(DesktopState::Unauthorized)
+    ));
+    change(DesktopChange::Device {
+        device_id: "client".into(),
+        allowed: true,
+    });
+    assert!(matches!(open(None), Err(DesktopState::PasswordRequired)));
+    assert!(matches!(
+        open(Some("incorrect")),
+        Err(DesktopState::InvalidPassword)
+    ));
+    assert_eq!(pair.host.desktop_count("client"), 0);
+    let viewer = open(Some("fixture secret")).unwrap();
+    assert!(viewer.password_verified);
+    set("changed");
+    assert_eq!(pair.host.desktop_count("client"), 0);
+    viewer.close().unwrap();
+    assert!(matches!(
+        open(Some("fixture secret")),
+        Err(DesktopState::InvalidPassword)
+    ));
+    open(Some("changed")).unwrap().close().unwrap();
+    assert!(!change(DesktopChange::Password(None)).desktop_password_set);
+    let viewer = open(None).unwrap();
+    assert!(!viewer.password_verified);
+    viewer.close().unwrap();
 }
 
 #[cfg(windows)]

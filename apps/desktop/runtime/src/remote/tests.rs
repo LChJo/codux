@@ -141,6 +141,7 @@ fn display_host_name_replaces_generic_apple_name_with_user_name() {
 fn remote_pairing_payload_contains_iroh_transport_candidates() {
     let settings = RemoteSettings {
         desktop: Default::default(),
+        desktop_password: None,
         is_enabled: true,
         relay_preset: "custom".to_string(),
         relay_url: "http://relay.example".to_string(),

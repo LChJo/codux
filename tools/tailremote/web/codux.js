@@ -3,7 +3,7 @@
 export function managedViewer({ base, request, notify }) {
   const root = new URL(base);
   const [, prefix, launchId] = root.pathname.split('/');
-  if (root.protocol !== 'https:' || prefix !== 'codux' || !launchId ||
+  if ((root.protocol !== 'http:' && root.protocol !== 'https:') || prefix !== 'codux' || !launchId ||
       root.pathname !== '/codux/' + launchId + '/') throw new Error('Invalid managed origin');
   let driver, session, epoch = 0, controlling = false;
   let pending = null, ended = false, frame = false, reliable = false;
