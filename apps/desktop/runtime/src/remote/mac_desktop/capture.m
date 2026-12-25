@@ -104,6 +104,8 @@ typedef void (^FrameReply)(NSData *);
             (__bridge CFDictionaryRef)attrs, NULL, NULL, NULL, &_encoder)) return NO;
     }
     VTSessionSetProperty(_encoder, kVTCompressionPropertyKey_RealTime, kCFBooleanTrue);
+    // Low-latency rate control drops every frame after the first when no bitrate is set.
+    VTSessionSetProperty(_encoder, kVTCompressionPropertyKey_AverageBitRate, (__bridge CFNumberRef)@4000000);
     VTSessionSetProperty(_encoder, kVTCompressionPropertyKey_AllowFrameReordering, kCFBooleanFalse);
     VTSessionSetProperty(_encoder, kVTCompressionPropertyKey_ProfileLevel, kVTProfileLevel_H264_High_AutoLevel);
     VTSessionSetProperty(_encoder, kVTCompressionPropertyKey_MaxFrameDelayCount, (__bridge CFNumberRef)@0);
