@@ -142,6 +142,31 @@ fn paired_window_switch() {
             backend.update(cx,|app,cx|app.listen_for_workspace_requests(cx));
             cx.spawn(async move|cx|{
                 let timer=cx.background_executor().clone();
+                // Exercise the same dismissal used after copying, without touching
+                // the user's clipboard. The next poll must not reopen the sheet.
+                window.update(cx, |_, window, cx| backend.update(cx, |app, cx| {
+                    app.create_remote_pairing(window, cx);
+                })).unwrap();
+                let deadline = Instant::now() + Duration::from_secs(15);
+                while cx.update(|cx| backend.read(cx).remote_pairing_creating) {
+                    assert!(Instant::now() < deadline, "pairing link was not created");
+                    timer.timer(Duration::from_millis(20)).await;
+                }
+                window.update(cx, |_, window, cx| backend.update(cx, |app, cx| {
+                    assert!(app.remote_pairing_sheet_open);
+                    let pairing = app.state.remote.pairing.clone().unwrap();
+                    app.close_remote_pairing_sheet(cx);
+                    let result = app.runtime_service.poll_remote_pairing_status(&pairing);
+                    assert!(!app.apply_remote_pairing_poll_result(
+                        app.remote_pairing_poll_generation, &pairing, result, cx,
+                    ));
+                    assert!(!app.remote_pairing_sheet_open);
+                    app.create_remote_pairing(window, cx);
+                    assert!(app.remote_pairing_sheet_open && !app.remote_pairing_creating);
+                    assert_eq!(app.state.remote.pairing.as_ref().unwrap().pairing_id, pairing.pairing_id);
+                    app.cancel_remote_pairing(pairing.pairing_id, window, cx);
+                    assert!(!app.remote_pairing_sheet_open);
+                })).unwrap();
                 let mut retry_target=target.clone();
                 let connection=service.clone();
                 codux_runtime::async_runtime::spawn_blocking(move||connection.connect_machine_fixture(&target)).await.unwrap().unwrap();

@@ -34,6 +34,12 @@ impl CoduxApp {
         if self.window_mode != AppWindowMode::Settings {
             return;
         }
+        // A copied link outlives the settings window. Resume expiry tracking
+        // without bringing the QR sheet back when Settings is opened again.
+        if let Some(pairing) = self.runtime_service.reload_remote().pairing {
+            self.state.remote.pairing = Some(pairing.clone());
+            self.start_remote_pairing_poll(pairing, cx);
+        }
         let timer = cx.background_executor().clone();
         cx.spawn(async move |this: gpui::WeakEntity<Self>, cx| {
             loop {

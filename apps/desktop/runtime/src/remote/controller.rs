@@ -47,7 +47,8 @@ const CONTROLLER_EVENT_LIMIT: usize = 1024;
 /// other project's terminal load. Bound it tightly: memory is non-critical for
 /// a switch, fall back to local/empty fast.
 const MEMORY_READ_TIMEOUT: Duration = Duration::from_secs(3);
-/// The host operator must accept the pairing; allow a generous window.
+pub const PAIRING_REJECTED_MESSAGE: &str =
+    "The host rejected this link. It may have expired, been revoked or already been used. Ask the host to share a new link.";
 const PAIRING_TIMEOUT: Duration = Duration::from_secs(90);
 
 /// Everything needed to dial a remote host — produced from a pairing ticket.
@@ -820,7 +821,7 @@ impl RemoteController {
 
     /// Drive the pairing handshake against a host that has an active pairing:
     /// connect unpaired (self-minted device id, empty token, ticket-only iroh
-    /// candidate), send `pairing.request`, and wait for the operator to confirm.
+    /// candidate), send `pairing.request`, and wait for the host to confirm.
     /// On success returns the live controller plus the persistable host record.
     pub async fn pair(
         ticket: &PairingTicket,
@@ -851,6 +852,18 @@ impl RemoteController {
         )
         .await?;
 
+        controller
+            .complete_pairing(ticket, device_name, std::env::consts::OS)
+            .await
+    }
+
+    pub(crate) async fn complete_pairing(
+        self,
+        ticket: &PairingTicket,
+        device_name: &str,
+        platform: &str,
+    ) -> Result<(Self, SavedRemoteHost), String> {
+        let device_id = &self.device_id;
         let request = json!({
             "type": REMOTE_PAIRING_REQUEST,
             "deviceId": device_id,
@@ -860,36 +873,36 @@ impl RemoteController {
                 "secret": ticket.secret,
                 "deviceName": device_name,
                 "deviceId": device_id,
-                "platform": std::env::consts::OS,
+                "platform": platform,
             },
         });
         let bytes = serde_json::to_vec(&request).map_err(|error| error.to_string())?;
-        if !controller.transport.send(bytes, None) {
-            controller.shutdown().await;
+        if !self.transport.send(bytes, None) {
+            self.shutdown().await;
             return Err("Failed to send the pairing request to the host.".to_string());
         }
 
         let deadline = Instant::now() + PAIRING_TIMEOUT;
         loop {
-            for (kind, payload) in controller.drain_events() {
+            for (kind, payload) in self.drain_events() {
                 if kind == REMOTE_PAIRING_CONFIRMED {
-                    let saved = saved_host_from_confirmed(&device_id, &payload);
-                    if !controller
+                    let saved = saved_host_from_confirmed(device_id, &payload);
+                    if !self
                         .transport
                         .set_device_credentials(&saved.device_id, &saved.device_token)
                     {
-                        controller.shutdown().await;
+                        self.shutdown().await;
                         return Err("Failed to activate paired device credentials.".to_string());
                     }
-                    return Ok((controller, saved));
+                    return Ok((self, saved));
                 }
                 if kind == REMOTE_PAIRING_REJECTED {
-                    controller.shutdown().await;
-                    return Err("The host rejected the pairing request.".to_string());
+                    self.shutdown().await;
+                    return Err(PAIRING_REJECTED_MESSAGE.to_string());
                 }
             }
             if Instant::now() >= deadline {
-                controller.shutdown().await;
+                self.shutdown().await;
                 return Err("Timed out waiting for the host to confirm pairing.".to_string());
             }
             tokio::time::sleep(Duration::from_millis(200)).await;

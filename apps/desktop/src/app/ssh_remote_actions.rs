@@ -762,10 +762,19 @@ impl CoduxApp {
             return;
         }
 
-        let service = self.runtime_service.clone();
         self.remote_pairing_sheet_open = true;
-        self.remote_pairing_creating = true;
         self.remote_pairing_error = None;
+        // Reopening the QR must not invalidate a link already on the clipboard.
+        if let Some(pairing) = self.state.remote.pairing.as_ref()
+            && chrono::DateTime::parse_from_rfc3339(&pairing.expires_at)
+                .is_ok_and(|expiry| expiry > chrono::Utc::now())
+        {
+            self.invalidate_remote_panel(cx);
+            return;
+        }
+
+        let service = self.runtime_service.clone();
+        self.remote_pairing_creating = true;
         self.status_message = "remote pairing request started".to_string();
         self.runtime_trace("remote", "pairing_create start");
         cx.spawn(async move |this: gpui::WeakEntity<Self>, cx| {
@@ -799,7 +808,7 @@ impl CoduxApp {
                 let pairing = remote.pairing.clone();
                 self.state.remote = remote;
                 self.remote_pairing_error = None;
-                self.remote_pairing_sheet_open = self.state.remote.pairing.is_some();
+                self.remote_pairing_sheet_open &= self.state.remote.pairing.is_some();
                 self.normalize_selected_remote_device();
                 self.status_message = if code.is_empty() {
                     "remote pairing created".to_string()
@@ -812,7 +821,6 @@ impl CoduxApp {
                 self.runtime_trace("remote", "pairing_create ok");
             }
             Err(error) => {
-                self.remote_pairing_sheet_open = true;
                 self.remote_pairing_error = Some(error.clone());
                 self.runtime_trace("remote", &format!("pairing_create failed error={error}"));
                 self.status_message = format!("failed to create remote pairing: {error}");
@@ -875,7 +883,6 @@ impl CoduxApp {
 
     pub(super) fn close_remote_pairing_sheet(&mut self, cx: &mut Context<Self>) {
         self.remote_pairing_sheet_open = false;
-        self.remote_pairing_creating = false;
         self.remote_pairing_error = None;
         self.invalidate_remote_panel(cx);
     }
@@ -904,7 +911,8 @@ impl CoduxApp {
                 let finished = result.finished;
                 self.state.remote = result.summary;
                 self.remote_pairing_error = None;
-                self.remote_pairing_sheet_open = self.state.remote.pairing.is_some();
+                // Polling can finish the invitation, but must never reopen a dismissed sheet.
+                self.remote_pairing_sheet_open &= !finished && self.state.remote.pairing.is_some();
                 self.normalize_selected_remote_device();
                 self.status_message = self.state.remote.message.clone();
                 self.invalidate_remote_panel(cx);
@@ -959,7 +967,7 @@ impl CoduxApp {
             ))],
         });
         self.status_message = "pairing link copied".to_string();
-        self.invalidate_remote_panel(cx);
+        self.close_remote_pairing_sheet(cx);
     }
 
     /// Forget a host this desktop paired to (controller side): drop the saved
@@ -1001,6 +1009,9 @@ impl CoduxApp {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.remote_connect_ticket != value {
+            self.remote_connect_error = None;
+        }
         self.remote_connect_ticket = value;
         self.invalidate_remote_panel(cx);
     }
@@ -1063,7 +1074,12 @@ impl CoduxApp {
                         app.remote_connect_error = None;
                     }
                     Err(error) => {
-                        app.remote_connect_error = Some(error);
+                        app.remote_connect_error =
+                            Some(if error == codux_runtime::remote::PAIRING_REJECTED_MESSAGE {
+                                app.text("remote.connect.rejected", &error)
+                            } else {
+                                error
+                            });
                     }
                 }
                 app.invalidate_remote_panel(cx);

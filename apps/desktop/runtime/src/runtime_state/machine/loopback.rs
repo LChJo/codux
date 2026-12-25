@@ -93,6 +93,59 @@ impl Drop for Pair {
 }
 
 #[test]
+fn desktop_pairing_rejects_revoked_link_and_accepts_fresh_link_once() {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    use crate::remote::{PAIRING_REJECTED_MESSAGE, RemoteController, parse_pairing_ticket};
+
+    let pair = Pair::new();
+    let connect = |link: &str| {
+        // A slim QR normally carries a relay URL. The isolated host has no relay,
+        // so supply its local endpoint ticket while preserving the QR credentials.
+        let encoded = link.strip_prefix("codux://pair?payload=").unwrap();
+        let mut payload: serde_json::Value =
+            serde_json::from_slice(&URL_SAFE_NO_PAD.decode(encoded).unwrap()).unwrap();
+        payload["transports"][0]["ticket"] = json!(pair.target.ticket);
+        let link = format!("codux://pair?payload={}", URL_SAFE_NO_PAD.encode(payload.to_string()));
+        let ticket = parse_pairing_ticket(&link).unwrap();
+        let target = RemoteControllerTarget {
+            host_id: String::new(),
+            device_id: uuid::Uuid::new_v4().to_string(),
+            device_token: String::new(),
+            ticket: ticket.transports[0].ticket.clone(),
+            ..pair.target.clone()
+        };
+        crate::async_runtime::block_on(async {
+            RemoteController::connect_smoke_loopback(&target, Arc::new(|_, _| {}))
+                .await?
+                .complete_pairing(&ticket, "Test Mac", "macos")
+                .await
+        })
+    };
+    let revoked = pair.host.create_pairing().unwrap().pairing.unwrap();
+    pair.host.cancel_pairing(&revoked.pairing_id).unwrap();
+    assert_eq!(
+        connect(&revoked.qr_payload).err().as_deref(),
+        Some(PAIRING_REJECTED_MESSAGE)
+    );
+
+    let active = pair.host.create_pairing().unwrap().pairing.unwrap();
+    assert!(!pair.host.poll_pairing_status(&active).unwrap().finished);
+    let (controller, saved) = connect(&active.qr_payload).unwrap();
+    assert_eq!(saved.host_id, "server");
+    assert!(!saved.device_token.is_empty());
+    let result = pair.host.poll_pairing_status(&active).unwrap();
+    assert!(result.finished);
+    assert!(result.summary.device_list.iter().any(|device| {
+        device.id == saved.device_id && device.platform == "macos" && !device.allow_desktop
+    }));
+    crate::async_runtime::block_on(controller.shutdown());
+    assert_eq!(
+        connect(&active.qr_payload).err().as_deref(),
+        Some(PAIRING_REJECTED_MESSAGE)
+    );
+}
+
+#[test]
 fn authenticated_workspace_routes_files_metadata_and_rejects_stale_handles() {
     let pair = Pair::new();
     let remote = pair.enter();

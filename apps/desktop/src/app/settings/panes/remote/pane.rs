@@ -243,6 +243,20 @@ pub(in crate::app::settings) fn settings_remote_pane(
         );
     }
 
+    if let Some(pairing) = remote.pairing.as_ref() {
+        device_rows.insert(
+            0,
+            div()
+                .py(px(10.0))
+                .child(settings_small_button(
+                    "settings-remote-pairing-reopen",
+                    super::overlays::pairing_expiry_label(pairing, language),
+                    cx,
+                    |app, _event, window, cx| app.create_remote_pairing(window, cx),
+                ))
+                .into_any_element(),
+        );
+    }
     if device_rows.is_empty() {
         device_rows.push(
             div()

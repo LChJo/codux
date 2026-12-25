@@ -1,6 +1,11 @@
 {
   "strings": {
     "de": {
+      "remote.pair.revoke": "Link widerrufen",
+      "remote.pair.copyClose": "Link kopieren und schließen",
+      "remote.pair.hint": "QR-Code scannen oder Link kopieren. Der einmalige Link bleibt nach dem Schließen gültig.",
+      "remote.pair.until": "Kopplungslink gültig bis %@",
+      "remote.connect.rejected": "Der Host hat den Link abgelehnt. Er wurde möglicherweise widerrufen, bereits verwendet oder ist abgelaufen. Bitte einen neuen Link anfordern.",
       "remote.machine.localSettings": "Lokale Einstellungen",
       "remote.machine.statsScope": "Die Cache-Einstellung wird auf %@ gespeichert.",
       "remote.machine.statsUnavailable": "Statistiken auf %@ nicht verfügbar.",
@@ -120,6 +125,11 @@
       "remote.connect.ticket_required": "Fügen Sie einen Kopplungslink oder ein Kopplungsticket ein."
     },
     "en": {
+      "remote.pair.revoke": "Revoke link",
+      "remote.pair.copyClose": "Copy link and close",
+      "remote.pair.hint": "Scan the QR code or copy the link. Closing this window keeps the one-time link active.",
+      "remote.pair.until": "Pairing link active until %@",
+      "remote.connect.rejected": "The host rejected this link. It may have expired, been revoked or already been used. Ask the host to share a new link.",
       "remote.machine.localSettings": "Local settings",
       "remote.machine.statsScope": "Cache preference is saved on %@.",
       "remote.machine.statsUnavailable": "Statistics are unavailable on %@.",
@@ -246,6 +256,11 @@
       "remote.connect.submit": "Connect"
     },
     "es": {
+      "remote.pair.revoke": "Revocar enlace",
+      "remote.pair.copyClose": "Copiar enlace y cerrar",
+      "remote.pair.hint": "Escanea el código QR o copia el enlace. El enlace de un solo uso sigue activo al cerrar la ventana.",
+      "remote.pair.until": "Enlace de emparejamiento válido hasta las %@",
+      "remote.connect.rejected": "El anfitrión rechazó el enlace. Puede haber caducado, haberse revocado o haberse usado ya. Pide un enlace nuevo.",
       "remote.machine.localSettings": "Ajustes locales",
       "remote.machine.statsScope": "La preferencia de caché se guarda en %@.",
       "remote.machine.statsUnavailable": "Las estadísticas no están disponibles en %@.",
@@ -365,6 +380,11 @@
       "remote.connect.ticket_required": "Pega un enlace o ticket de emparejamiento."
     },
     "fr": {
+      "remote.pair.revoke": "Révoquer le lien",
+      "remote.pair.copyClose": "Copier le lien et fermer",
+      "remote.pair.hint": "Scannez le code QR ou copiez le lien. Le lien à usage unique reste actif après la fermeture de cette fenêtre.",
+      "remote.pair.until": "Lien d’appairage actif jusqu’à %@",
+      "remote.connect.rejected": "L’hôte a refusé le lien. Il a peut-être expiré, été révoqué ou déjà utilisé. Demandez un nouveau lien.",
       "remote.machine.localSettings": "Réglages locaux",
       "remote.machine.statsScope": "La préférence de cache est enregistrée sur %@.",
       "remote.machine.statsUnavailable": "Statistiques indisponibles sur %@.",
@@ -484,6 +504,11 @@
       "remote.connect.ticket_required": "Collez un lien ou un ticket d'appairage."
     },
     "ja": {
+      "remote.pair.revoke": "リンクを無効化",
+      "remote.pair.copyClose": "リンクをコピーして閉じる",
+      "remote.pair.hint": "QR コードをスキャンするか、リンクをコピーしてください。閉じた後もリンクは 1 回だけ使用できます。",
+      "remote.pair.until": "ペアリングリンクの有効期限 %@",
+      "remote.connect.rejected": "ホストがリンクを拒否しました。期限切れ、無効化済み、または使用済みの可能性があります。ホストに新しいリンクを依頼してください。",
       "remote.machine.localSettings": "このコンピュータの設定",
       "remote.machine.statsScope": "キャッシュの設定は %@ に保存されます。",
       "remote.machine.statsUnavailable": "%@ の統計を取得できません。",
@@ -603,6 +628,11 @@
       "remote.connect.ticket_required": "ペアリングリンクまたはペアリングチケットを貼り付けてください。"
     },
     "ko": {
+      "remote.pair.revoke": "링크 취소",
+      "remote.pair.copyClose": "링크 복사 후 닫기",
+      "remote.pair.hint": "QR 코드를 스캔하거나 링크를 복사하세요. 창을 닫아도 일회용 링크는 유효합니다.",
+      "remote.pair.until": "페어링 링크 만료 시간 %@",
+      "remote.connect.rejected": "호스트가 링크를 거부했습니다. 만료되었거나 취소 또는 사용된 링크일 수 있습니다. 호스트에 새 링크를 요청하세요.",
       "remote.machine.localSettings": "이 컴퓨터 설정",
       "remote.machine.statsScope": "캐시 설정은 %@에 저장됩니다.",
       "remote.machine.statsUnavailable": "%@의 통계를 불러올 수 없습니다.",
@@ -722,6 +752,11 @@
       "remote.connect.ticket_required": "페어링 링크 또는 페어링 티켓을 붙여넣으세요."
     },
     "pt-BR": {
+      "remote.pair.revoke": "Revogar link",
+      "remote.pair.copyClose": "Copiar link e fechar",
+      "remote.pair.hint": "Escaneie o código QR ou copie o link. O link de uso único continua válido após fechar a janela.",
+      "remote.pair.until": "Link de pareamento válido até %@",
+      "remote.connect.rejected": "O host recusou o link. Ele pode ter expirado, sido revogado ou já usado. Peça um novo link ao host.",
       "remote.machine.localSettings": "Configurações locais",
       "remote.machine.statsScope": "A preferência de cache é salva em %@.",
       "remote.machine.statsUnavailable": "As estatísticas não estão disponíveis em %@.",
@@ -841,6 +876,11 @@
       "remote.connect.ticket_required": "Cole um link ou ticket de pareamento."
     },
     "ru": {
+      "remote.pair.revoke": "Отозвать ссылку",
+      "remote.pair.copyClose": "Скопировать и закрыть",
+      "remote.pair.hint": "Отсканируйте QR-код или скопируйте ссылку. После закрытия окна одноразовая ссылка останется активной.",
+      "remote.pair.until": "Ссылка для сопряжения действует до %@",
+      "remote.connect.rejected": "Хост отклонил ссылку. Возможно, срок её действия истёк, она отозвана или уже использована. Запросите новую ссылку.",
       "remote.machine.localSettings": "Локальные настройки",
       "remote.machine.statsScope": "Настройка кеша сохраняется на %@.",
       "remote.machine.statsUnavailable": "Статистика на %@ недоступна.",
@@ -960,6 +1000,11 @@
       "remote.connect.ticket_required": "Вставьте ссылку или билет сопряжения."
     },
     "zh-Hans": {
+      "remote.pair.revoke": "撤销链接",
+      "remote.pair.copyClose": "复制链接并关闭",
+      "remote.pair.hint": "扫码或复制链接即可配对。关闭窗口后链接仍有效，仅限使用一次。",
+      "remote.pair.until": "配对链接有效至 %@",
+      "remote.connect.rejected": "主机拒绝了配对请求。链接可能已撤销、过期或用过，请在主机上重新分享设备，复制新链接后再试。",
       "remote.machine.localSettings": "本机设置",
       "remote.machine.statsScope": "缓存统计口径保存在 %@ 上。",
       "remote.machine.statsUnavailable": "无法获取 %@ 的统计。",
@@ -1086,6 +1131,11 @@
       "remote.connect.submit": "连接"
     },
     "zh-Hant": {
+      "remote.pair.revoke": "撤銷連結",
+      "remote.pair.copyClose": "複製連結並關閉",
+      "remote.pair.hint": "掃描 QR 碼或複製連結即可配對。關閉視窗後連結仍有效，僅限使用一次。",
+      "remote.pair.until": "配對連結有效至 %@",
+      "remote.connect.rejected": "主機拒絕了配對請求。連結可能已撤銷、過期或用過，請在主機上重新分享裝置，複製新連結後再試。",
       "remote.machine.localSettings": "本機設定",
       "remote.machine.statsScope": "快取統計方式儲存在 %@ 上。",
       "remote.machine.statsUnavailable": "無法取得 %@ 的統計。",

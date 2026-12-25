@@ -324,18 +324,15 @@ impl CoduxApp {
                             .child(settings_pane_body(self, pane, window, cx)),
                     ),
             )
-            .when(
-                self.remote_pairing_sheet_open || self.state.remote.pairing.is_some(),
-                |this| {
-                    this.child(remote_pairing_overlay(
-                        self.state.remote.pairing.clone(),
-                        self.remote_pairing_creating,
-                        self.remote_pairing_error.as_deref(),
-                        language,
-                        cx,
-                    ))
-                },
-            )
+            .when(self.remote_pairing_sheet_open, |this| {
+                this.child(remote_pairing_overlay(
+                    self.state.remote.pairing.clone(),
+                    self.remote_pairing_creating,
+                    self.remote_pairing_error.as_deref(),
+                    language,
+                    cx,
+                ))
+            })
             .when_some(
                 self.state.remote.pending_pairing_list.first().cloned(),
                 |this, pairing| this.child(remote_pending_pairing_overlay(pairing, language, cx)),

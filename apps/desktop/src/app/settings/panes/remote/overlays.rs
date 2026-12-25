@@ -62,22 +62,36 @@ pub(in crate::app::settings) fn remote_pairing_overlay(
                     div()
                         .mt(px(24.0))
                         .flex()
+                        .flex_wrap()
                         .gap(px(8.0))
                         .justify_center()
-                        .when_some(
-                            pairing.as_ref().map(|pairing| pairing.qr_payload.clone()),
-                            |row, payload| {
-                                row.child(settings_small_button(
-                                    "settings-remote-pairing-copy",
-                                    settings_text(language, "remote.copyLink", "Copy link"),
-                                    cx,
-                                    move |app, _event, _window, cx| {
-                                        app.copy_remote_pairing_link(payload.clone(), cx)
-                                    },
-                                ))
-                            },
-                        )
-                        .child(remote_pairing_cancel_button(pairing, language, cx)),
+                        .when_some(pairing.as_ref(), |row, pairing| {
+                            let id = pairing.pairing_id.clone();
+                            row.child(settings_small_button(
+                                "settings-remote-pairing-cancel",
+                                settings_text(language, "remote.pair.revoke", "Revoke link"),
+                                cx,
+                                move |app, _event, window, cx| {
+                                    app.cancel_remote_pairing(id.clone(), window, cx)
+                                },
+                            ))
+                        })
+                        .child(settings_small_button(
+                            "settings-remote-pairing-close",
+                            settings_text(language, "common.close", "Close"),
+                            cx,
+                            |app, _event, _window, cx| app.close_remote_pairing_sheet(cx),
+                        ))
+                        .when_some(pairing, |row, pairing| {
+                            row.child(dialog_primary_button(
+                                "settings-remote-pairing-copy",
+                                settings_text(language, "remote.pair.copyClose", "Copy link and close"),
+                                cx,
+                                move |app, _event, _window, cx| {
+                                    app.copy_remote_pairing_link(pairing.qr_payload.clone(), cx)
+                                },
+                            ))
+                        }),
                 ),
         )
         .into_any_element()
@@ -314,11 +328,7 @@ pub(super) fn remote_pairing_detail(
                     .text_size(rems(0.75))
                     .line_height(rems(1.0))
                     .text_color(cx.theme().muted_foreground)
-                    .child(settings_text(
-                        language,
-                        "settings.remote.waiting_scan",
-                        "Waiting for mobile scan...",
-                    )),
+                    .child(pairing_expiry_label(pairing, language)),
             )
             .child(
                 div()
@@ -328,8 +338,8 @@ pub(super) fn remote_pairing_detail(
                     .text_color(cx.theme().muted_foreground)
                     .child(settings_text(
                         language,
-                        "settings.remote.scan_code",
-                        "Scan code",
+                        "remote.pair.hint",
+                        "Scan the QR code or copy the link. Closing this window keeps the one-time link active.",
                     )),
             )
             .child(
@@ -367,29 +377,12 @@ pub(super) fn remote_pairing_detail(
         .into_any_element()
 }
 
-pub(super) fn remote_pairing_cancel_button(
-    pairing: Option<RemotePairingInfo>,
-    language: &str,
-    cx: &mut Context<CoduxApp>,
-) -> AnyElement {
-    if let Some(pairing) = pairing {
-        let pairing_id = pairing.pairing_id;
-        return settings_small_button(
-            "settings-remote-pairing-cancel",
-            settings_text(language, "common.cancel", "Cancel"),
-            cx,
-            move |app, _event, window, cx| {
-                app.cancel_remote_pairing(pairing_id.clone(), window, cx)
-            },
-        );
-    }
-
-    settings_small_button(
-        "settings-remote-pairing-close",
-        settings_text(language, "common.cancel", "Cancel"),
-        cx,
-        |app, _event, _window, cx| app.close_remote_pairing_sheet(cx),
-    )
+pub(super) fn pairing_expiry_label(pairing: &RemotePairingInfo, language: &str) -> String {
+    let expiry = chrono::DateTime::parse_from_rfc3339(&pairing.expires_at)
+        .map(|date| date.with_timezone(&chrono::Local).format("%H:%M:%S").to_string())
+        .unwrap_or_else(|_| pairing.expires_at.clone());
+    settings_text(language, "remote.pair.until", "Pairing link active until %@")
+        .replace("%@", &expiry)
 }
 
 pub(in crate::app::settings) fn remote_pending_pairing_overlay(
