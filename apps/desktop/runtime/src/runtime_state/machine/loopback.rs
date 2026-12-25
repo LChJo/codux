@@ -146,6 +146,28 @@ fn desktop_pairing_rejects_revoked_link_and_accepts_fresh_link_once() {
 }
 
 #[test]
+fn large_blackboard_reply_keeps_the_same_machine_connection_usable() {
+    use crate::blackboard::{Actor, Component, Store};
+
+    let pair = Pair::new();
+    let remote = pair.enter();
+    let project = remote.machine_projects().remove(0);
+    let store = Store::open(&pair.base.join("server")).unwrap();
+    let body = "测试".repeat(750_000);
+    for title in ["first", "second"] {
+        store.write(&project.id, Component::Notes, None, title, &body, json!({}), Actor::user()).unwrap();
+    }
+    let snapshot = remote.blackboard_snapshot(&project).unwrap();
+    let notes = snapshot.list(Component::Notes);
+    assert_eq!(notes.len(), 2);
+    assert!(notes.iter().all(|entry| entry.body == body));
+    assert_eq!(
+        remote.read_project_file_edit_buffer(&project.path, "marker.txt").unwrap().0,
+        "original"
+    );
+}
+
+#[test]
 fn authenticated_workspace_routes_files_metadata_and_rejects_stale_handles() {
     let pair = Pair::new();
     let remote = pair.enter();

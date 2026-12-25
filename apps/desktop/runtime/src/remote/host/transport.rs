@@ -222,6 +222,12 @@ impl RemoteHostRuntime {
             return false;
         };
         let bytes = data.into_bytes();
+        if bytes.len() > codux_remote_transport::IROH_MAX_FRAME_BYTES {
+            crate::runtime_trace::runtime_trace(
+                "remote",
+                &format!("large_message kind={kind} bytes={}", bytes.len()),
+            );
+        }
         let ok = if let Some(route) = route {
             route.transport_generation == self.connection_generation.load(Ordering::SeqCst)
                 && device_id.is_some_and(|d| {

@@ -43,7 +43,10 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::{Mutex as AsyncMutex, mpsc};
 
 pub const CODUX_REMOTE_ALPN: &[u8] = b"/codux/remote/1";
-const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
+pub const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
+// Only negotiated host -> controller messages may span frames. The high bit
+// marks a full frame followed immediately by more bytes on the same stream.
+const MORE_FRAMES: u32 = 1 << 31;
 const STREAM_KIND_CONTROL: u8 = 0;
 const STREAM_KIND_TERMINAL: u8 = 1;
 const IROH_RELAY_URL_ENV: &str = "CODUX_IROH_RELAY_URL";
@@ -80,6 +83,7 @@ struct PeerSenders {
     control: IrohSender,
     terminal: IrohSender,
     closed: Arc<AtomicBool>,
+    accepts_fragments: Arc<AtomicBool>,
 }
 
 pub struct RemoteIrohHostTransport {
@@ -257,6 +261,20 @@ impl RemoteIrohHostTransport {
 
     async fn handle_connection(self: Arc<Self>, connection: Connection) {
         let peer_key = connection.remote_id().to_string();
+        // Sample the selected route at the time of a write diagnostic. Iroh
+        // may move from a relay to a direct path after the initial handshake.
+        let writer_log = self.on_log.clone().map(|log| {
+            let connection = connection.clone();
+            Arc::new(move |message: String| {
+                let paths = connection.paths();
+                let path = paths
+                    .iter()
+                    .find(|p| p.is_selected())
+                    .map(|p| path_label(p.remote_addr()))
+                    .unwrap_or("unknown");
+                log(format!("{message} path={path}"));
+            }) as RemoteTransportLogHandler
+        });
         let (control_tx, control_rx) = mpsc::channel::<Vec<u8>>(CONTROL_QUEUE_CAPACITY);
         let (terminal_tx, terminal_rx) = mpsc::channel::<Vec<u8>>(TERMINAL_QUEUE_CAPACITY);
         let peer_senders = PeerSenders {
@@ -264,6 +282,7 @@ impl RemoteIrohHostTransport {
             control: control_tx,
             terminal: terminal_tx,
             closed: Arc::new(AtomicBool::new(false)),
+            accepts_fragments: Arc::new(AtomicBool::new(false)),
         };
         let mut control_rx = Some(control_rx);
         let mut terminal_rx = Some(terminal_rx);
@@ -302,13 +321,21 @@ impl RemoteIrohHostTransport {
                         ));
                         continue;
                     }
-                    spawn_writer(send, rx, self.on_log.clone(), {
-                        let transport = Arc::clone(&self);
-                        let peer_key = peer_key.clone();
-                        let peer_id = peer_senders.id;
-                        let closed = Arc::clone(&peer_senders.closed);
-                        move || transport.close_peer(peer_id, &peer_key, "control_write", &closed)
-                    });
+                    spawn_writer(
+                        send,
+                        rx,
+                        Some(peer_senders.accepts_fragments.clone()),
+                        writer_log.clone(),
+                        {
+                            let transport = Arc::clone(&self);
+                            let peer_key = peer_key.clone();
+                            let peer_id = peer_senders.id;
+                            let closed = Arc::clone(&peer_senders.closed);
+                            move || {
+                                transport.close_peer(peer_id, &peer_key, "control_write", &closed)
+                            }
+                        },
+                    );
                     self.spawn_peer_reader(recv, peer_key.clone(), peer_senders.clone(), "control");
                 }
                 STREAM_KIND_TERMINAL => {
@@ -325,13 +352,21 @@ impl RemoteIrohHostTransport {
                         ));
                         continue;
                     }
-                    spawn_writer(send, rx, self.on_log.clone(), {
-                        let transport = Arc::clone(&self);
-                        let peer_key = peer_key.clone();
-                        let peer_id = peer_senders.id;
-                        let closed = Arc::clone(&peer_senders.closed);
-                        move || transport.close_peer(peer_id, &peer_key, "terminal_write", &closed)
-                    });
+                    spawn_writer(
+                        send,
+                        rx,
+                        Some(peer_senders.accepts_fragments.clone()),
+                        writer_log.clone(),
+                        {
+                            let transport = Arc::clone(&self);
+                            let peer_key = peer_key.clone();
+                            let peer_id = peer_senders.id;
+                            let closed = Arc::clone(&peer_senders.closed);
+                            move || {
+                                transport.close_peer(peer_id, &peer_key, "terminal_write", &closed)
+                            }
+                        },
+                    );
                     self.spawn_peer_reader(
                         recv,
                         peer_key.clone(),
@@ -452,6 +487,7 @@ impl RemoteIrohHostTransport {
             let closed = Arc::clone(&senders.closed);
             let read_result = read_loop(
                 recv,
+                false,
                 peer_key.clone(),
                 Arc::new(move |device_id, data| {
                     transport_for_frame.handle_frame(
@@ -530,6 +566,13 @@ impl RemoteIrohHostTransport {
         if !(self.on_authorize)(&device_id, device_token) {
             self.send_transport_rejection(senders, &raw, false);
             return;
+        }
+        if value
+            .get("acceptFrameFragments")
+            .and_then(serde_json::Value::as_bool)
+            == Some(true)
+        {
+            senders.accepts_fragments.store(true, Ordering::Release);
         }
         if !self.authenticate_peer(peer_key, &device_id, senders) {
             return;
@@ -1328,6 +1371,21 @@ pub(crate) async fn write_frame(send: &mut SendStream, data: &[u8]) -> Result<()
     if data.len() > MAX_FRAME_BYTES {
         return Err("frame too large".to_string());
     }
+    write_message(send, data).await
+}
+
+async fn write_message(send: &mut SendStream, mut data: &[u8]) -> Result<(), String> {
+    while data.len() > MAX_FRAME_BYTES {
+        let (frame, rest) = data.split_at(MAX_FRAME_BYTES);
+        let len = (MAX_FRAME_BYTES as u32 | MORE_FRAMES).to_be_bytes();
+        send.write_all(&len)
+            .await
+            .map_err(|error| error.to_string())?;
+        send.write_all(frame)
+            .await
+            .map_err(|error| error.to_string())?;
+        data = rest;
+    }
     let len = (data.len() as u32).to_be_bytes();
     send.write_all(&len)
         .await
@@ -1353,22 +1411,39 @@ async fn read_stream_kind(recv: &mut RecvStream) -> Result<u8, String> {
 }
 
 pub(crate) async fn read_frame(recv: &mut RecvStream) -> Result<Option<Vec<u8>>, String> {
-    let mut len = [0u8; 4];
-    match recv.read_exact(&mut len).await {
-        Ok(_) => {}
-        Err(error) if error.to_string().contains("closed") => return Ok(None),
-        Err(error) if error.to_string().contains("finished") => return Ok(None),
-        Err(error) => return Err(error.to_string()),
+    read_message(recv, false).await
+}
+
+async fn read_message(
+    recv: &mut RecvStream,
+    allow_fragments: bool,
+) -> Result<Option<Vec<u8>>, String> {
+    let mut buf = Vec::new();
+    loop {
+        let mut len = [0u8; 4];
+        if let Err(error) = recv.read_exact(&mut len).await {
+            let error = error.to_string();
+            if buf.is_empty() && (error.contains("closed") || error.contains("finished")) {
+                return Ok(None);
+            }
+            return Err(error);
+        }
+        let header = u32::from_be_bytes(len);
+        let more = header & MORE_FRAMES != 0;
+        let size = (header & !MORE_FRAMES) as usize;
+        if size > MAX_FRAME_BYTES || (more && (!allow_fragments || size != MAX_FRAME_BYTES)) {
+            return Err("invalid frame size or continuation".to_string());
+        }
+        let start = buf.len();
+        buf.try_reserve(size).map_err(|error| error.to_string())?;
+        buf.resize(start + size, 0);
+        recv.read_exact(&mut buf[start..])
+            .await
+            .map_err(|error| error.to_string())?;
+        if !more {
+            return Ok(Some(buf));
+        }
     }
-    let size = u32::from_be_bytes(len) as usize;
-    if size > MAX_FRAME_BYTES {
-        return Err("frame too large".to_string());
-    }
-    let mut buf = vec![0u8; size];
-    recv.read_exact(&mut buf)
-        .await
-        .map_err(|error| error.to_string())?;
-    Ok(Some(buf))
 }
 
 async fn write_web_tunnel_response(
@@ -1395,24 +1470,76 @@ async fn write_web_tunnel_response(
 
 async fn read_loop(
     mut recv: RecvStream,
+    allow_fragments: bool,
     fallback_device_id: String,
     on_message: RemoteTransportMessageHandler,
 ) -> Result<(), String> {
-    while let Some(data) = read_frame(&mut recv).await? {
+    while let Some(data) = read_message(&mut recv, allow_fragments).await? {
         on_message(fallback_device_id.clone(), data);
     }
     Ok(())
 }
 
+// Older controllers cannot decode continuations. Fail just the matching
+// request, never an unrelated waiter (unsolicited pushes have no requestId).
+fn legacy_frame_error(data: &[u8]) -> Option<Vec<u8>> {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct ReplyHeader {
+        request_id: String,
+        device_id: Option<String>,
+        session_id: Option<String>,
+        seq: Option<i64>,
+    }
+    let header: ReplyHeader = serde_json::from_slice(data).ok()?;
+    let error = codux_protocol::RemoteOutgoingEnvelope {
+        kind: codux_protocol::REMOTE_ERROR.into(),
+        request_id: Some(header.request_id),
+        device_id: header.device_id,
+        session_id: header.session_id,
+        seq: header.seq,
+        payload: serde_json::json!({
+            "code": "response_requires_fragments",
+            "message": "Update the controller to receive this large response."
+        }),
+    };
+    serde_json::to_vec(&error)
+        .ok()
+        .filter(|bytes| bytes.len() <= MAX_FRAME_BYTES)
+}
+
 fn spawn_writer(
     mut send: SendStream,
     mut rx: mpsc::Receiver<Vec<u8>>,
+    peer_fragments: Option<Arc<AtomicBool>>,
     on_log: Option<RemoteTransportLogHandler>,
     on_close: impl Fn() + Send + 'static,
 ) {
     tokio::spawn(async move {
-        while let Some(data) = rx.recv().await {
-            if let Err(error) = write_frame(&mut send, &data).await {
+        while let Some(mut data) = rx.recv().await {
+            if data.len() > MAX_FRAME_BYTES {
+                // A local encoding limit is not an I/O failure. No bytes have
+                // been written, so the next envelope can safely use the stream.
+                let Some(flag) = peer_fragments.as_ref() else {
+                    continue;
+                };
+                if flag.load(Ordering::Acquire) {
+                    log_transport(
+                        &on_log,
+                        format!("iroh_write fragmented bytes={}", data.len()),
+                    );
+                } else {
+                    log_transport(
+                        &on_log,
+                        format!("iroh_write legacy_frame_too_large bytes={}", data.len()),
+                    );
+                    let Some(error) = legacy_frame_error(&data) else {
+                        continue;
+                    };
+                    data = error;
+                }
+            }
+            if let Err(error) = write_message(&mut send, &data).await {
                 if let Some(on_log) = on_log.as_ref() {
                     on_log(format!("iroh_write failed error={error}"));
                 }
@@ -1440,12 +1567,12 @@ fn spawn_control_stream(
             on_close();
             return;
         }
-        spawn_writer(send, rx, on_log.clone(), {
+        spawn_writer(send, rx, None, on_log.clone(), {
             let on_close = Arc::clone(&on_close);
             move || on_close()
         });
         let result = match read_stream_kind(&mut recv).await {
-            Ok(STREAM_KIND_CONTROL) => read_loop(recv, String::new(), on_message).await,
+            Ok(STREAM_KIND_CONTROL) => read_loop(recv, true, String::new(), on_message).await,
             Ok(kind) => Err(format!("unexpected controller stream kind {kind}")),
             Err(error) => Err(error),
         };
@@ -1476,12 +1603,12 @@ fn spawn_terminal_stream(
             on_close();
             return;
         }
-        spawn_writer(send, rx, on_log.clone(), {
+        spawn_writer(send, rx, None, on_log.clone(), {
             let on_close = Arc::clone(&on_close);
             move || on_close()
         });
         let result = match read_stream_kind(&mut recv).await {
-            Ok(STREAM_KIND_TERMINAL) => read_loop(recv, String::new(), on_message).await,
+            Ok(STREAM_KIND_TERMINAL) => read_loop(recv, true, String::new(), on_message).await,
             Ok(kind) => Err(format!("unexpected terminal stream kind {kind}")),
             Err(error) => Err(error),
         };
@@ -1557,6 +1684,7 @@ fn authenticated_controller_envelope(
     let credentials = credentials.lock().ok()?.clone();
     let mut envelope = serde_json::from_slice::<serde_json::Value>(&data).ok()?;
     let object = envelope.as_object_mut()?;
+    object.insert("acceptFrameFragments".into(), true.into());
     if !credentials.device_id.trim().is_empty() {
         object.insert(
             "deviceId".to_string(),
@@ -1569,7 +1697,11 @@ fn authenticated_controller_envelope(
             serde_json::json!(credentials.device_token),
         );
     }
-    serde_json::to_vec(&envelope).ok()
+    // Host readers also serve unauthenticated peers and remain single-frame.
+    // Fail locally before enqueueing an unsendable controller request.
+    serde_json::to_vec(&envelope)
+        .ok()
+        .filter(|bytes| bytes.len() <= MAX_FRAME_BYTES)
 }
 
 fn upload_metadata_from_blob_envelope(
@@ -1747,18 +1879,22 @@ fn publish_path_state(connection: &Connection, on_state: &RemoteTransportStateHa
     on_state(String::new(), "connected:path=unknown".to_string());
 }
 
-fn publish_transport_state_for_addr(
-    on_state: &RemoteTransportStateHandler,
-    remote_addr: &TransportAddr,
-    rtt: Option<std::time::Duration>,
-) {
-    let path = if remote_addr.is_relay() {
+fn path_label(remote_addr: &TransportAddr) -> &'static str {
+    if remote_addr.is_relay() {
         "relay"
     } else if remote_addr.is_ip() {
         "direct"
     } else {
         "unknown"
-    };
+    }
+}
+
+fn publish_transport_state_for_addr(
+    on_state: &RemoteTransportStateHandler,
+    remote_addr: &TransportAddr,
+    rtt: Option<std::time::Duration>,
+) {
+    let path = path_label(remote_addr);
     let addr = transport_addr_label(remote_addr);
     let relay_url = match remote_addr {
         TransportAddr::Relay(url) => Some(url.to_string()),
@@ -2047,6 +2183,53 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn oversized_reply_preserves_legacy_stream_and_round_trips_with_fragments() {
+        let host = smoke_endpoint_builder(None)
+            .unwrap()
+            .alpns(vec![CODUX_REMOTE_ALPN.to_vec()])
+            .bind()
+            .await
+            .unwrap();
+        let client = smoke_endpoint_builder(None).unwrap().bind().await.unwrap();
+        let (outgoing, incoming) =
+            tokio::join!(client.connect(host.addr(), CODUX_REMOTE_ALPN), async {
+                host.accept().await.unwrap().await.unwrap()
+            });
+        let outgoing = outgoing.unwrap();
+        let send = incoming.open_uni().await.unwrap();
+        let (tx, rx) = mpsc::channel(4);
+        let fragments = Arc::new(AtomicBool::new(false));
+        spawn_writer(send, rx, Some(fragments.clone()), None, || {});
+        let large = serde_json::to_vec(&serde_json::json!({
+            "type":"blackboard.result", "requestId":"large", "seq":17,
+            "payload":{"result":"中".repeat(MAX_FRAME_BYTES / 3 * 2)}
+        }))
+        .unwrap();
+        let next = br#"{"type":"host.info","requestId":"next"}"#;
+        tx.send(large.clone()).await.unwrap();
+        tx.send(next.to_vec()).await.unwrap();
+        let mut recv = outgoing.accept_uni().await.unwrap();
+        let error: RemoteEnvelope =
+            serde_json::from_slice(&read_frame(&mut recv).await.unwrap().unwrap()).unwrap();
+        assert_eq!(error.kind, codux_protocol::REMOTE_ERROR);
+        assert_eq!(error.request_id.as_deref(), Some("large"));
+        assert_eq!(error.seq, Some(17));
+        assert_eq!(read_frame(&mut recv).await.unwrap().unwrap(), next);
+
+        fragments.store(true, Ordering::Release);
+        tx.send(large.clone()).await.unwrap();
+        tx.send(next.to_vec()).await.unwrap();
+        assert!(read_message(&mut recv, true).await.unwrap().unwrap() == large);
+        assert_eq!(read_message(&mut recv, true).await.unwrap().unwrap(), next);
+        tx.send(large).await.unwrap();
+        assert!(
+            read_frame(&mut recv).await.is_err(),
+            "unnegotiated reader accepted fragments"
+        );
+        outgoing.close(0u32.into(), b"done");
+    }
+
+    #[tokio::test]
     async fn smoke_loopback_effective_endpoint() {
         let endpoint = smoke_endpoint_builder(None).unwrap().bind().await.unwrap();
         verify_smoke_endpoint(&endpoint).unwrap();
@@ -2062,6 +2245,7 @@ mod tests {
             control,
             terminal,
             closed: Arc::new(AtomicBool::new(false)),
+            accepts_fragments: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -2160,6 +2344,7 @@ mod tests {
 
         assert_eq!(envelope["deviceId"], "device-1");
         assert_eq!(envelope["deviceToken"], "token-1");
+        assert_eq!(envelope["acceptFrameFragments"], true);
         assert!(envelope["payload"].as_object().unwrap().is_empty());
     }
 
