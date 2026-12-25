@@ -106,6 +106,7 @@ Codux 使用非侵入式 wrapper 和各工具适配器。为了注入 Codux 上�
 - **能直连就直连。** Codux 优先走 P2P，网络环境不允许时自动回落到中继。
 - **不是 SSH 远程桌面。** 设备配对一次，之后就是直接连到 Codux 自己。
 - **不需要公网 IP。** 桌面、手机和主机端都可以在家庭、公司和移动网络下完成配对与重连。
+- **局域网远控。** Windows 控制端可查看和操作已授权的 Mac 主屏或 Windows 桌面。Mac 被控端内置采集功能，Windows 被控端需要配套的 TailRemote 组件。详见[配对、系统权限和远控密码](tools/tailremote/README.md)。
 
 ```mermaid
 flowchart LR
