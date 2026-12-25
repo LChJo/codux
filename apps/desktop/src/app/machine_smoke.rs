@@ -73,9 +73,10 @@ fn paired_window_switch() {
     codux_runtime::config::flush_all_config_writes();
     let host = Arc::new(RemoteHostRuntime::new_smoke_loopback(server));
     let with_chart = root.join("media/frame.h264").is_file();
+    let mac_chart = root.join("media/mac").is_file();
     if with_chart {
         use codux_runtime::remote::{DesktopChange as Change, DesktopMode};
-        host.use_media_fixture();
+        if mac_chart { host.use_mac_media_fixture(); } else { host.use_media_fixture(); }
         host.change_desktop(Change::Mode(DesktopMode::Managed))
             .unwrap();
         host.change_desktop(Change::Origin("https://coduxchart.localhost:8443".into()))
@@ -228,8 +229,8 @@ fn paired_window_switch() {
                 if with_chart{
                     let deadline=Instant::now()+Duration::from_secs(36);
                     let mut begin=Instant::now();
-                    std::fs::write(root.join("media/fail-once"), b"test").unwrap();
-                    let mut retried=false;
+                    if !mac_chart { std::fs::write(root.join("media/fail-once"), b"test").unwrap(); }
+                    let mut retried=mac_chart;
                     let mut mounted=false;
                     let mut previous="";
                     let received=||std::fs::read_to_string(root.join("media/received.txt")).unwrap_or_default();
@@ -372,7 +373,7 @@ fn paired_window_switch() {
                         assert_eq!(host.snapshot().device_list[0].active_desktops,0);
                         assert!(cx.update(|cx|view.read(cx).runtime_service.machine_connected()));
                     }
-                    println!("DESKTOP_CHART_OK WebView2 502-retry H264 input release acquire native-menu close reopen revoke reject-retry");
+                    println!("DESKTOP_CHART_OK WebView2 {} H264 input release acquire native-menu close reopen revoke reject-retry", if mac_chart {"Mac QUIC"}else{"502-retry"});
                 }
                 timer.timer(Duration::from_millis(250)).await;
                 window.update(cx,|_,window,cx|owner.update(cx,|app,cx|{

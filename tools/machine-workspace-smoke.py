@@ -29,6 +29,7 @@ def main():
     test = {
         "desktop": "app::machine_smoke::paired_window_switch",
         "desktop-password": "app::machine_smoke::paired_window_switch",
+        "desktop-mac": "app::machine_smoke::paired_window_switch",
         "switch": "app::machine_smoke::paired_window_switch",
         "streams": "app::machine_smoke::shared_terminal_windows",
         "agent": None,
@@ -73,17 +74,20 @@ def main():
                     raise SystemExit(result.returncode or 1)
                 print(f"MACHINE_SMOKE_OK headless agent {kind}")
             return
-        if mode in ("desktop", "desktop-password"):
-            if mode == "desktop-password":
+        if mode in ("desktop", "desktop-password", "desktop-mac"):
+            if mode in ("desktop-password", "desktop-mac"):
                 env["CODUX_TEST_DESKTOP_PASSWORD"] = "1"
-            fixture = Path(sys.argv[3]).resolve(strict=True)
-            web = Path(sys.argv[4]).resolve(strict=True)
-            if fixture.name != "codux-managed-host-test.exe" or not (web / "codux.js").is_file():
-                raise ValueError("Expected offline fixture and patched Web directory")
             media = root / "media"
             media.mkdir()
-            shutil.copy2(fixture, media / fixture.name)
-            shutil.copytree(web, media / "Web", ignore=shutil.ignore_patterns("source.zip"))
+            if mode == "desktop-mac":
+                (media / "mac").touch()
+            else:
+                fixture = Path(sys.argv[3]).resolve(strict=True)
+                web = Path(sys.argv[4]).resolve(strict=True)
+                if fixture.name != "codux-managed-host-test.exe" or not (web / "codux.js").is_file():
+                    raise ValueError("Expected offline fixture and patched Web directory")
+                shutil.copy2(fixture, media / fixture.name)
+                shutil.copytree(web, media / "Web", ignore=shutil.ignore_patterns("source.zip"))
             env["WEBVIEW2_USER_DATA_FOLDER"] = str(root / "view-data")
             subprocess.run([
                 "ffmpeg", "-nostdin", "-loglevel", "error", "-f", "lavfi",
@@ -98,11 +102,11 @@ def main():
                                 creationflags=subprocess.CREATE_NO_WINDOW)
         output = result.stdout.decode("utf-8", errors="replace")
         if (result.returncode or "MACHINE_SMOKE_OK" not in output
-                or mode in ("desktop", "desktop-password") and "DESKTOP_CHART_OK" not in output
-                or mode == "desktop-password" and "DESKTOP_PASSWORD_OK" not in output):
+                or mode in ("desktop", "desktop-password", "desktop-mac") and "DESKTOP_CHART_OK" not in output
+                or mode in ("desktop-password", "desktop-mac") and "DESKTOP_PASSWORD_OK" not in output):
             print(output)
             raise SystemExit(result.returncode or 1)
-        if mode in ("desktop", "desktop-password"):
+        if mode in ("desktop", "desktop-password", "desktop-mac"):
             for line in output.splitlines():
                 if "DESKTOP_CHART_OK" in line or "H264 first frame" in line or "DESKTOP_PASSWORD_OK" in line:
                     print(line)

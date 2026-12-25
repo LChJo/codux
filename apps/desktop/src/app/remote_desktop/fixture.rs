@@ -128,7 +128,12 @@ impl CoduxApp {
             .viewer
             .as_ref()
             .expect("no managed launch");
-        assert_eq!(v.launch().origin, ORIGIN);
+        if fixture_dir().join("mac").is_file() {
+            assert!(v.mac().is_some());
+            assert_eq!(v.address(), "127.0.0.1");
+        } else {
+            assert_eq!(v.launch().origin, ORIGIN);
+        }
         assert!(v.launch().ticket.is_some());
         self.mount_desktop(window, cx);
         // The foreground task creates WebView2 after this GPUI update returns.
