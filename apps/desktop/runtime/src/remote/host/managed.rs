@@ -1,5 +1,7 @@
-//! The only local control link to the opt-in Windows desktop provider.
+//! Managed desktop grants for the Windows helper and native macOS capture.
 //! Inherited, private pipes have no discoverable listener and die with Codux.
+#[cfg(any(target_os = "macos", feature = "smoke-loopback"))]
+use crate::remote::mac_desktop::server::{Server, Source};
 use codux_protocol::{RemotePeerRoute, desktop::*};
 use rand::{RngCore, rngs::OsRng};
 use serde_json::{Value, json};
@@ -248,6 +250,8 @@ fn local_route() -> RemotePeerRoute {
 }
 
 struct Owner {
+    #[cfg(any(target_os = "macos", feature = "smoke-loopback"))]
+    mac: Option<Server>,
     route: RemotePeerRoute,
     device: String,
     binding: String,
@@ -255,6 +259,10 @@ struct Owner {
 
 #[derive(Default)]
 pub(super) struct Registry {
+    #[cfg(feature = "smoke-loopback")]
+    pub(super) mac_fixture: Option<PathBuf>,
+    #[cfg(feature = "smoke-loopback")]
+    pub(super) isolated: bool,
     pipe: Option<Pipe>,
     active: HashMap<String, Owner>,
     lost: Vec<(String, String, RemotePeerRoute)>,
@@ -287,6 +295,16 @@ impl Registry {
     }
 
     pub(super) fn take_lost(&mut self) -> Vec<(String, String, RemotePeerRoute)> {
+        #[cfg(any(target_os = "macos", feature = "smoke-loopback"))]
+        self.active.retain(|id, owner| {
+            if owner.mac.as_ref().is_some_and(Server::finished) {
+                self.lost
+                    .push((owner.device.clone(), id.clone(), owner.route));
+                self.closed.insert((owner.route, id.clone()));
+                return false;
+            }
+            true
+        });
         if self
             .pipe
             .as_mut()
@@ -298,7 +316,18 @@ impl Registry {
     }
 
     pub(super) fn installed(&self) -> bool {
-        self.fixture().is_some() || provider().is_some()
+        #[cfg(feature = "smoke-loopback")]
+        if self.isolated {
+            return self.mac_fixture.is_some() || self.fixture().is_some();
+        }
+        self.mac() || self.fixture().is_some() || provider().is_some()
+    }
+    pub(super) fn mac(&self) -> bool {
+        #[cfg(feature = "smoke-loopback")]
+        if self.isolated {
+            return self.mac_fixture.is_some();
+        }
+        cfg!(target_os = "macos") && self.fixture().is_none()
     }
     pub(super) fn sessions(&self, device: &str) -> Vec<(String, RemotePeerRoute)> {
         self.active
@@ -315,7 +344,37 @@ impl Registry {
         device: &str,
         route: RemotePeerRoute,
         launch: &mut DesktopLaunch,
+        client_key: Option<&str>,
     ) -> Result<(), &'static str> {
+        #[cfg(any(target_os = "macos", feature = "smoke-loopback"))]
+        if self.mac() {
+            let id = launch.launch_id.clone();
+            if self.active.contains_key(&id) || self.closed.contains(&(route, id.clone())) {
+                return Err(PROVIDER_UNAVAILABLE);
+            }
+            let source = match () {
+                #[cfg(feature = "smoke-loopback")]
+                () if self.mac_fixture.is_some() => {
+                    Source::Fixture(self.mac_fixture.clone().unwrap())
+                }
+                #[cfg(target_os = "macos")]
+                () => Source::Screen,
+                #[cfg(not(target_os = "macos"))]
+                () => return Err(PROVIDER_UNAVAILABLE),
+            };
+            let server = Server::start(source, client_key.ok_or(PROVIDER_UNAVAILABLE)?, launch)?;
+            self.active.insert(
+                id,
+                Owner {
+                    route,
+                    device: device.into(),
+                    binding: String::new(),
+                    mac: Some(server),
+                },
+            );
+            return Ok(());
+        }
+        let _ = client_key;
         self.open_for(device, route, launch)
     }
 
@@ -375,6 +434,8 @@ impl Registry {
         self.active.insert(
             id.clone(),
             Owner {
+                #[cfg(any(target_os = "macos", feature = "smoke-loopback"))]
+                mac: None,
                 route,
                 device: device.into(),
                 binding,
@@ -388,12 +449,14 @@ impl Registry {
             if owner.route != route || owner.device != device {
                 return false;
             }
-            if !self.pipe.as_mut().is_some_and(|pipe| {
-                pipe.call(
-                    json!({"type":"close","owner":owner.binding,"launchId":id}),
-                    "ok",
-                )
-            }) {
+            if !self.mac()
+                && !self.pipe.as_mut().is_some_and(|pipe| {
+                    pipe.call(
+                        json!({"type":"close","owner":owner.binding,"launchId":id}),
+                        "ok",
+                    )
+                })
+            {
                 self.provider_failed();
                 return false;
             }

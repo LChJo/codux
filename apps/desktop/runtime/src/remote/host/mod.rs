@@ -235,6 +235,7 @@ impl RemoteHostRuntime {
         let mut runtime = Self::new(support_dir);
         // The mode remains immutable across automatic host transport restarts.
         runtime.smoke_loopback = true;
+        runtime.managed_desktop.get_mut().unwrap().isolated = true;
         runtime
     }
 
@@ -699,8 +700,13 @@ impl RemoteHostRuntime {
             "version": codux_protocol::workspace::WORKSPACE_VERSION,
             "domains": self.workspace_domains(),
         });
+        let provider = if self.managed_desktop.lock().unwrap().mac() {
+            codux_protocol::desktop::MAC_PROVIDER
+        } else {
+            "tailremote"
+        };
         payload["capabilities"]["desktopControl"] = json!({
-            "version": 1, "provider": "tailremote", "mode": self.snapshot().desktop.mode
+            "version": 1, "provider": provider, "mode": self.snapshot().desktop.mode
         });
         self.reply(envelope, REMOTE_HOST_INFO, payload);
     }

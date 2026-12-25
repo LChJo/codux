@@ -125,6 +125,15 @@
       "remote.connect.ticket_required": "Fügen Sie einen Kopplungslink oder ein Kopplungsticket ein."
     },
     "en": {
+      "remote.desktop.macScreen": "Screen Recording",
+      "remote.desktop.macInput": "Accessibility",
+      "remote.desktop.macAllow": "Allow…",
+      "remote.desktop.macAllowed": "Allowed",
+      "remote.desktop.macHelp": "Allow Screen Recording to share the Mac’s main display on the LAN. Allow Accessibility for keyboard and mouse control. Restart Codux after granting permissions.",
+      "remote.desktop.macViewOnly": "View only · Allow Accessibility on the Mac and reconnect to control it.",
+      "remote.desktop.macScreenRequired": "On the Mac, allow Screen Recording for Codux in Remote settings, then restart Codux.",
+      "remote.desktop.macNetwork": "Check the Mac’s LAN address, local network permission and UDP connectivity.",
+      "remote.desktop.macCapture": "No video. Check the Mac display, Screen Recording permission and H.264 support on this device.",
       "remote.pair.revoke": "Revoke link",
       "remote.pair.copyClose": "Copy link and close",
       "remote.pair.hint": "Scan the QR code or copy the link. Closing this window keeps the one-time link active.",
@@ -1000,6 +1009,15 @@
       "remote.connect.ticket_required": "Вставьте ссылку или билет сопряжения."
     },
     "zh-Hans": {
+      "remote.desktop.macScreen": "屏幕录制",
+      "remote.desktop.macInput": "辅助功能",
+      "remote.desktop.macAllow": "去授权",
+      "remote.desktop.macAllowed": "已授权",
+      "remote.desktop.macHelp": "允许「屏幕录制」后，已配对且获授权的设备可在局域网内查看 Mac 主屏。要操作键盘和鼠标，还需允许「辅助功能」。授权后请重启 Codux。",
+      "remote.desktop.macViewOnly": "仅观看 · 如需控制，请在 Mac 上允许 Codux 使用「辅助功能」后重连。",
+      "remote.desktop.macScreenRequired": "请在 Mac 的 Codux「设置 → 远程」中授权「屏幕录制」，重启 Codux 后重试。",
+      "remote.desktop.macNetwork": "请检查 Mac 的局域网地址、本地网络权限及 UDP 连接。",
+      "remote.desktop.macCapture": "没有收到可显示的画面，请检查 Mac 主屏、录屏权限和本机 H.264 解码支持。",
       "remote.pair.revoke": "撤销链接",
       "remote.pair.copyClose": "复制链接并关闭",
       "remote.pair.hint": "扫码或复制链接即可配对。关闭窗口后链接仍有效，仅限使用一次。",
@@ -1131,6 +1149,15 @@
       "remote.connect.submit": "连接"
     },
     "zh-Hant": {
+      "remote.desktop.macScreen": "螢幕錄製",
+      "remote.desktop.macInput": "輔助使用",
+      "remote.desktop.macAllow": "前往授權",
+      "remote.desktop.macAllowed": "已授權",
+      "remote.desktop.macHelp": "允許「螢幕錄製」後，已配對且獲授權的裝置可在區域網路內檢視 Mac 主螢幕。若要操作鍵盤和滑鼠，還需允許「輔助使用」。授權後請重新啟動 Codux。",
+      "remote.desktop.macViewOnly": "僅觀看 · 如需控制，請在 Mac 上允許 Codux 使用「輔助使用」後重新連線。",
+      "remote.desktop.macScreenRequired": "請在 Mac 的 Codux「設定 → 遠端」中授權「螢幕錄製」，重新啟動 Codux 後再試。",
+      "remote.desktop.macNetwork": "請檢查 Mac 的區域網路位址、區域網路權限及 UDP 連線。",
+      "remote.desktop.macCapture": "未收到可顯示的畫面，請檢查 Mac 主螢幕、錄影權限和本機 H.264 解碼支援。",
       "remote.pair.revoke": "撤銷連結",
       "remote.pair.copyClose": "複製連結並關閉",
       "remote.pair.hint": "掃描 QR 碼或複製連結即可配對。關閉視窗後連結仍有效，僅限使用一次。",

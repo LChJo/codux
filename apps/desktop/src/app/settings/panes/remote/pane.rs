@@ -208,7 +208,7 @@ pub(in crate::app::settings) fn settings_remote_pane(
                             language,
                         ))
                         .when(
-                            host.platform == "windows" || host.platform.is_empty(),
+                            matches!(host.platform.as_str(), "windows" | "macos" | ""),
                             |row| {
                                 let host_id = host_id.clone();
                                 let device_id = device_id.clone();

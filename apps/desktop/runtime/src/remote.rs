@@ -4,6 +4,7 @@ mod controller_store;
 mod crypto;
 mod devices;
 mod desktop;
+pub mod mac_desktop;
 pub use codux_protocol::desktop::{DesktopLaunch, DesktopMode, DesktopState, DesktopStatus};
 pub use desktop::{DesktopSettings, DesktopChange, desktop_origin};
 mod envelope;

@@ -158,6 +158,37 @@ pub(super) fn desktop_settings_card(
             "Paired devices still need permission. Changing the password disconnects desktop sessions.",
         )),
     ).into_any_element());
+    #[cfg(target_os = "macos")]
+    for (input, key, title) in [
+        (false, "remote.desktop.macScreen", "Screen Recording"),
+        (true, "remote.desktop.macInput", "Accessibility"),
+    ] {
+        use codux_runtime::remote::mac_desktop;
+        let granted = mac_desktop::permission_granted(input);
+        let action = if granted {
+            settings_text(language, "remote.desktop.macAllowed", "Allowed")
+        } else {
+            settings_text(language, "remote.desktop.macAllow", "Allow…")
+        };
+        rows.push(
+            settings_row(
+                settings_text(language, key, title),
+                None,
+                settings_small_button_state(
+                    key,
+                    action,
+                    false,
+                    granted,
+                    cx,
+                    move |app, _, _, cx| {
+                        mac_desktop::request_permission(input);
+                        app.invalidate_remote_panel(cx);
+                    },
+                ),
+            )
+            .into_any_element(),
+        );
+    }
     if !remote.desktop_provider_installed {
         rows.push(
             div()
@@ -178,11 +209,19 @@ pub(super) fn desktop_settings_card(
             "remote.desktop.managed",
             "LAN desktop control",
         )),
-        Some(settings_text(
-            language,
-            "remote.desktop.managedHelp",
-            "Works only on the same local network. Paired and authorized devices can control this signed-in Windows desktop.",
-        )),
+        Some(if cfg!(target_os = "macos") {
+            settings_text(
+                language,
+                "remote.desktop.macHelp",
+                "Allow Screen Recording to share the Mac’s main display on the LAN. Allow Accessibility for keyboard and mouse control. Restart Codux after granting permissions.",
+            )
+        } else {
+            settings_text(
+                language,
+                "remote.desktop.managedHelp",
+                "Works only on the same local network. Paired and authorized devices can control this signed-in Windows desktop.",
+            )
+        }),
         rows,
         cx,
     )

@@ -8,6 +8,8 @@ use codux_runtime::{
 mod control;
 #[cfg(all(test, windows, feature = "smoke-loopback"))]
 mod fixture;
+#[cfg(any(windows, target_os = "macos"))]
+mod mac;
 use control::{Controls, ViewerEvent};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -27,6 +29,8 @@ pub(super) struct DesktopSession {
     mounting: bool,
     remember_password: bool,
     pending_launch: Option<String>,
+    // Media teardown may beat DESKTOP_REVOKED on the workspace connection.
+    failed_launch: Option<String>,
     viewer: Option<DesktopViewer>,
     verified_origin: Option<(DesktopMode, String)>,
     control: Controls,
@@ -228,6 +232,7 @@ impl CoduxApp {
         session.opening = false;
         session.mounting = false;
         session.pending_launch = None;
+        session.failed_launch = None;
         session.control = Controls::default();
         let managed = session
             .viewer
@@ -320,6 +325,7 @@ impl CoduxApp {
         }
         if let Some(launch) = payload["launchId"].as_str() {
             if self.machine.desktop.pending_launch.as_deref() != Some(launch)
+                && self.machine.desktop.failed_launch.as_deref() != Some(launch)
                 && self
                     .machine
                     .desktop
@@ -439,7 +445,7 @@ impl CoduxApp {
                                 app.save_desktop_password(&key, &password, cx);
                             }
                             let verified = app.machine.desktop.verified_origin.as_ref()
-                                == Some(&(viewer.launch().mode, viewer.launch().origin.clone()));
+                                == Some(&(viewer.launch().mode, viewer.address()));
                             app.machine.desktop.viewer = Some(viewer);
                             if verified {
                                 app.mount_desktop(window, cx);
@@ -470,7 +476,8 @@ impl CoduxApp {
             let Some(viewer) = desktop.viewer.as_mut() else {
                 return;
             };
-            let origin = viewer.launch().origin.clone();
+            let origin = viewer.address();
+            let mac_viewer = viewer.mac();
             let mode = viewer.launch().mode;
             let launch = viewer.launch().launch_id.clone();
             let managed = mode == DesktopMode::Managed;
@@ -527,7 +534,11 @@ impl CoduxApp {
                     return;
                 }
                 let owned = OwnedWindowHandle(raw);
-                let webview = build_desktop_webview(&owned, &origin, mode, &launch, ticket, tx);
+                let webview = if let Some(viewer) = mac_viewer {
+                    mac::build(&owned, viewer, &launch, tx)
+                } else {
+                    build_desktop_webview(&owned, &origin, mode, &launch, ticket, tx)
+                };
                 let _ = handle.update(cx, |_, window, cx| {
                     let _ = this.update(cx, |app, cx| {
                         let session = &mut app.machine.desktop;
@@ -606,7 +617,23 @@ impl CoduxApp {
 
     #[cfg(any(target_os = "windows", target_os = "macos"))]
     fn control_unconfirmed(&mut self, cx: &mut Context<Self>) {
+        let session = &self.machine.desktop;
+        let launch = session
+            .viewer
+            .as_ref()
+            .map(|v| v.launch().launch_id.clone());
+        let mac_failure = session.viewer.as_ref().and_then(|v| v.mac()).and_then(|_| {
+            session.control.pending.is_none().then_some(
+                if session.control.authorized && !session.control.frame {
+                    DesktopState::MacCapture
+                } else {
+                    DesktopState::MacNetwork
+                },
+            )
+        });
         self.close_remote_desktop(cx);
+        self.machine.desktop.failed_launch = launch;
+        self.machine.desktop.error = mac_failure;
         self.machine.desktop.notice = Some(Notice::ControlUnconfirmed);
         self.invalidate_workspace(cx);
     }
@@ -727,7 +754,12 @@ impl CoduxApp {
                     self.text("remote.desktop.acquiring", "Requesting control…")
                 }
             } else if c.ready {
-                if c.controlling {
+                if c.view_only {
+                    self.text(
+                        "remote.desktop.macViewOnly",
+                        "View only · Allow Accessibility on the Mac and reconnect to control it.",
+                    )
+                } else if c.controlling {
                     self.text("remote.desktop.controlling", "Controlling")
                 } else {
                     self.text("remote.desktop.watching", "View only")
@@ -759,7 +791,7 @@ impl CoduxApp {
             }
             #[cfg(any(target_os = "windows", target_os = "macos"))]
             if managed && self.machine.desktop.view.is_some() {
-                if c.ready && c.pending.is_none() {
+                if c.ready && !c.view_only && c.pending.is_none() {
                     bar = bar.child(
                         Button::new("change-desktop-control")
                             .small()
@@ -934,7 +966,7 @@ impl CoduxApp {
                 .child(
                     div()
                         .font_weight(FontWeight::MEDIUM)
-                        .child(viewer.launch().origin.clone()),
+                        .child(viewer.address()),
                 )
                 .child(
                     Button::new("desktop-confirm")
@@ -963,6 +995,18 @@ impl CoduxApp {
                 }
             } else {
                 match self.machine.desktop.error {
+                    Some(DesktopState::ScreenPermission) => self.text(
+                        "remote.desktop.macScreenRequired",
+                        "On the Mac, allow Screen Recording for Codux in Remote settings, then restart Codux.",
+                    ),
+                    Some(DesktopState::MacNetwork) => self.text(
+                        "remote.desktop.macNetwork",
+                        "Check the Mac’s LAN address, local network permission and UDP connectivity.",
+                    ),
+                    Some(DesktopState::MacCapture) => self.text(
+                        "remote.desktop.macCapture",
+                        "No video. Check the Mac display, Screen Recording permission and H.264 support on this device.",
+                    ),
                     Some(DesktopState::Unsupported) => self.text(
                         "remote.desktop.unsupported",
                         "This version or platform does not support the embedded viewer.",

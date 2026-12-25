@@ -1,0 +1,134 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<style>
+  body { margin:0; background:#101417; display:grid; height:100vh; place-items:center; overflow:hidden }
+  canvas { width:100%; height:100vh; object-fit:contain; outline:none; touch-action:none }
+</style>
+<canvas id="stage" tabindex="0"></canvas>
+<script>
+'use strict';
+const stage = document.getElementById('stage'), ctx = stage.getContext('2d');
+const launchId = location.pathname.split('/')[2];
+const post = (kind, extra = {}) => window.ipc.postMessage(JSON.stringify({kind, launchId, ...extra}));
+let state, frame = false, ended = false, pending = false, decoder, queue = Promise.resolve();
+function stop() {
+  ended = true;
+  if (decoder && decoder.state !== 'closed') decoder.close();
+}
+function fail() {
+  if (!ended) { stop(); post('unconfirmed'); }
+}
+function ready(requestId = '') {
+  post('ready', {sessionId:launchId, requestId, epoch:state.epoch,
+    controlling:state.controlling, viewOnly:!state.canControl});
+}
+async function request(path, options) {
+  const response = await fetch(path, options);
+  if (!response.ok || ended) throw Error('Disconnected');
+  return response;
+}
+function submit(event, done) {
+  const body = JSON.stringify({...event, epoch:state.epoch});
+  queue = queue.then(async () => {
+    if (ended) return;
+    const reply = await request('input', {method:'POST', body});
+    if (done) done(await reply.json());
+  }).catch(fail);
+}
+const enabled = () => frame && !ended && !pending && state.controlling;
+function blurInput() { if (enabled()) submit({type:'blur'}); }
+window.coduxViewer = {
+  stop, blur:blurInput,
+  control(type, requestId, session, epoch) {
+    if (!frame || ended || pending || session !== launchId || epoch !== state.epoch ||
+        type !== (state.controlling ? 'control.release' : 'control.acquire')) return fail();
+    pending = true;
+    submit({type}, reply => {
+      state = reply;
+      pending = false;
+      ready(requestId);
+    });
+  }
+};
+window.addEventListener('blur', blurInput);
+window.addEventListener('pagehide', stop);
+stage.addEventListener('contextmenu', e => e.preventDefault());
+function mods(e) { return +e.shiftKey | e.ctrlKey<<1 | e.altKey<<2 | e.metaKey<<3; }
+function point(e) {
+  const r = stage.getBoundingClientRect();
+  const scale = Math.min(r.width/stage.width, r.height/stage.height);
+  const x = (e.clientX-r.left-r.width/2)/(stage.width*scale)+0.5;
+  const y = (e.clientY-r.top-r.height/2)/(stage.height*scale)+0.5;
+  return {x:Math.max(0,Math.min(1,x)), y:Math.max(0,Math.min(1,y)), mods:mods(e)};
+}
+stage.onmousedown = e => {
+  stage.focus();
+  if (enabled()) submit({type:'button', ...point(e), button:e.button, down:true, clicks:e.detail || 1});
+};
+window.onmouseup = e => {
+  if (enabled()) submit({type:'button', ...point(e), button:e.button, down:false, clicks:e.detail || 1});
+};
+window.onmousemove = e => {
+  if (enabled()) submit({type:'move', ...point(e), buttons:e.buttons});
+};
+stage.onwheel = e => {
+  e.preventDefault();
+  if (enabled()) submit({type:'wheel', ...point(e), dx:Math.round(e.deltaX), dy:Math.round(e.deltaY)});
+};
+// DOM physical codes -> macOS virtual key codes. Windows Meta maps to Command.
+const keys = {
+  KeyA:0,KeyS:1,KeyD:2,KeyF:3,KeyH:4,KeyG:5,KeyZ:6,KeyX:7,KeyC:8,KeyV:9,KeyB:11,
+  KeyQ:12,KeyW:13,KeyE:14,KeyR:15,KeyY:16,KeyT:17,Digit1:18,Digit2:19,Digit3:20,
+  Digit4:21,Digit6:22,Digit5:23,Equal:24,Digit9:25,Digit7:26,Minus:27,Digit8:28,Digit0:29,
+  BracketRight:30,KeyO:31,KeyU:32,BracketLeft:33,KeyI:34,KeyP:35,Enter:36,KeyL:37,KeyJ:38,
+  Quote:39,KeyK:40,Semicolon:41,Backslash:42,Comma:43,Slash:44,KeyN:45,KeyM:46,Period:47,
+  Tab:48,Space:49,Backquote:50,Backspace:51,Escape:53,MetaRight:54,MetaLeft:55,ShiftLeft:56,
+  CapsLock:57,AltLeft:58,ControlLeft:59,ShiftRight:60,AltRight:61,ControlRight:62,
+  NumpadEnter:76,F1:122,F2:120,F3:99,F4:118,F5:96,F6:97,F7:98,F8:100,F9:101,F10:109,
+  F11:103,F12:111,Home:115,PageUp:116,Delete:117,End:119,PageDown:121,
+  ArrowLeft:123,ArrowRight:124,ArrowDown:125,ArrowUp:126
+};
+stage.onkeydown = stage.onkeyup = e => {
+  if (!enabled() || !Object.hasOwn(keys,e.code)) return;
+  e.preventDefault();
+  submit({type:'key',code:keys[e.code],down:e.type==='keydown',mods:mods(e)});
+};
+async function run() {
+  state = await (await request('state')).json();
+  post('authorized');
+  decoder = new VideoDecoder({
+    error:fail,
+    output(image) {
+      try {
+        if (stage.width !== image.displayWidth || stage.height !== image.displayHeight) {
+          stage.width = image.displayWidth;
+          stage.height = image.displayHeight;
+        }
+        ctx.drawImage(image,0,0);
+        if (!frame) { frame = true; post('frame'); ready(); }
+      } finally { image.close(); }
+    }
+  });
+  // Each response is one Annex B access unit. The first contains SPS + PPS + IDR.
+  let first = true;
+  while (!ended) {
+    const size = Math.round(innerWidth*devicePixelRatio)+'x'+Math.round(innerHeight*devicePixelRatio);
+    const data = new Uint8Array(await (await request('frame?'+size)).arrayBuffer());
+    let key = false;
+    for (let i=0; i+4<data.length; ++i) {
+      if (data[i] || data[i+1] || data[i+2]!==1) continue;
+      const type = data[i+3]&31;
+      if (type===7 && first) {
+        const profile = Array.from(data.slice(i+4,i+7), b=>b.toString(16).padStart(2,'0')).join('');
+        decoder.configure({codec:'avc1.'+profile, optimizeForLatency:true});
+      }
+      if (type===5) {key=true;break;}
+      if (type===1) break;
+    }
+    decoder.decode(new EncodedVideoChunk({type:key?'key':'delta', timestamp:Math.round(performance.now()*1000),data}));
+    first = false;
+  }
+}
+run().catch(fail);
+</script>

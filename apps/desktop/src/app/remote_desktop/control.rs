@@ -15,6 +15,8 @@ pub(super) struct ViewerEvent {
     epoch: u32,
     #[serde(default)]
     controlling: bool,
+    #[serde(default)]
+    view_only: bool,
 }
 
 #[derive(Default)]
@@ -23,6 +25,7 @@ pub(super) struct Controls {
     pub(super) frame: bool,
     pub(super) ready: bool,
     pub(super) controlling: bool,
+    pub(super) view_only: bool,
     pub(super) pending: Option<String>,
     session: String,
     epoch: u32,
@@ -71,6 +74,7 @@ impl Controls {
                     }
                 }
                 self.ready = true;
+                self.view_only = event.view_only;
                 self.controlling = event.controlling;
                 self.session = event.session_id;
                 self.epoch = event.epoch;
@@ -87,7 +91,7 @@ impl Controls {
     }
 
     pub(super) fn change(&mut self) -> Option<(String, String)> {
-        if !self.ready || self.pending.is_some() {
+        if !self.ready || self.view_only || self.pending.is_some() {
             return None;
         }
         let request = uuid::Uuid::new_v4().to_string();
@@ -128,6 +132,7 @@ mod tests {
             session_id: "present".into(),
             epoch,
             controlling,
+            view_only: false,
         }
     }
     #[test]

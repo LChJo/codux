@@ -15,6 +15,9 @@ pub const BIND_FAILED: &str = "desktop.bindFailed";
 pub const ROUTE_UNAVAILABLE: &str = "desktop.routeUnavailable";
 pub const PROVIDER_UNAVAILABLE: &str = "desktop.providerUnavailable";
 pub const INVALID_PASSWORD: &str = "desktop.invalidPassword";
+pub const MAC_PROVIDER: &str = "codux-mac";
+pub const SCREEN_PERMISSION: &str = "desktop.screenPermission";
+pub const MAC_NETWORK: &str = "desktop.macNetwork";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -28,6 +31,9 @@ pub enum DesktopMode {
 #[serde(rename_all = "camelCase")]
 pub enum DesktopState {
     Unsupported,
+    ScreenPermission,
+    MacNetwork,
+    MacCapture,
     Disabled,
     Unauthorized,
     PasswordRequired,

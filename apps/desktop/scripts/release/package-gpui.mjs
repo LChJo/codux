@@ -292,6 +292,8 @@ function macosInfoPlist() {
   <string>14.0</string>
   <key>NSHighResolutionCapable</key>
   <true/>
+  <key>NSLocalNetworkUsageDescription</key>
+  <string>Connect to paired Codux devices and share your desktop with authorized devices on this network.</string>
 </dict>
 </plist>
 `;

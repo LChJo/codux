@@ -1,4 +1,5 @@
 use super::*;
+use crate::remote::mac_desktop;
 use crate::remote::{DesktopChange, desktop_origin};
 use codux_protocol::desktop::*;
 
@@ -10,6 +11,7 @@ enum DesktopBackend {
 }
 
 pub struct DesktopViewer {
+    mac: Option<Arc<mac_desktop::Viewer>>,
     launch: DesktopLaunch,
     backend: DesktopBackend,
     pub password_verified: bool,
@@ -17,6 +19,15 @@ pub struct DesktopViewer {
 }
 
 impl DesktopViewer {
+    pub fn mac(&self) -> Option<Arc<mac_desktop::Viewer>> {
+        self.mac.clone()
+    }
+    pub fn address(&self) -> String {
+        self.mac
+            .as_ref()
+            .map(|v| v.address())
+            .unwrap_or_else(|| self.launch.origin.clone())
+    }
     pub fn launch(&self) -> &DesktopLaunch {
         &self.launch
     }
@@ -113,6 +124,7 @@ impl RuntimeService {
                 return Err(DesktopState::Unauthorized);
             }
             return Ok(DesktopViewer {
+                mac: None,
                 launch,
                 backend: DesktopBackend::Local(self.remote_host.clone()),
                 password_verified: false,
@@ -120,7 +132,8 @@ impl RuntimeService {
             });
         };
         let api = &m.identity.capabilities["desktopControl"];
-        if api["version"] != 1 || api["provider"] != "tailremote" {
+        let mac = api["provider"] == MAC_PROVIDER;
+        if api["version"] != 1 || (!mac && api["provider"] != "tailremote") {
             return Err(DesktopState::Unsupported);
         }
         let controller = m.controller().map_err(|_| DesktopState::Unavailable)?;
@@ -141,6 +154,10 @@ impl RuntimeService {
         // Only the authenticated paired control channel receives the password.
         // Keep it out of close requests, the LAN viewer, and the provider pipe.
         let mut request = target.clone();
+        let key = mac.then(mac_desktop::ClientKey::new);
+        if let Some(key) = &key {
+            request["viewerKey"] = key.id().into();
+        }
         if status.password_required {
             request["desktopPassword"] = password.ok_or(DesktopState::PasswordRequired)?.into();
         }
@@ -148,6 +165,8 @@ impl RuntimeService {
             .machine_request(DESKTOP_OPENED, DESKTOP_OPEN, request)
             .map_err(|code| match code.as_str() {
                 INVALID_PASSWORD => DesktopState::InvalidPassword,
+                SCREEN_PERMISSION => DesktopState::ScreenPermission,
+                MAC_NETWORK => DesktopState::MacNetwork,
                 INVALID_PACKAGE => DesktopState::InvalidPackage,
                 ROUTE_UNAVAILABLE => DesktopState::RouteUnavailable,
                 BIND_FAILED => DesktopState::BindFailed,
@@ -157,7 +176,7 @@ impl RuntimeService {
                 serde_json::from_value::<DesktopLaunch>(value)
                     .map_err(|_| DesktopState::Unavailable)
             });
-        let mut launch = result.inspect_err(|_| {
+        let launch = result.inspect_err(|_| {
             controller.fire(DESKTOP_CLOSE, target.clone());
         })?;
         let valid_ticket = match status.mode {
@@ -167,19 +186,24 @@ impl RuntimeService {
                 .as_deref()
                 .is_some_and(|t| t.len() == 64 && t.bytes().all(|b| b.is_ascii_hexdigit())),
         };
-        let origin = desktop_origin(&launch.origin);
+        let native = key.and_then(|key| key.viewer(&launch)).map(Arc::new);
+        let valid_origin = if mac {
+            status.mode == DesktopMode::Managed && native.is_some()
+        } else {
+            desktop_origin(&launch.origin).as_ref() == Ok(&launch.origin)
+        };
         if launch.host_id != m.identity.host.host_id
             || launch.runtime_instance_id != m.identity.instance
             || target["launchId"] != launch.launch_id
             || launch.mode != status.mode
             || !valid_ticket
-            || origin.as_ref() != Ok(&launch.origin)
+            || !valid_origin
         {
             controller.fire(DESKTOP_CLOSE, target);
             return Err(DesktopState::Unauthorized);
         }
-        launch.origin = origin.unwrap();
         let viewer = DesktopViewer {
+            mac: native,
             launch,
             backend: DesktopBackend::Remote(controller),
             password_verified: status.password_required,

@@ -4,7 +4,7 @@ use codux_protocol::desktop::*;
 
 impl RemoteHostRuntime {
     pub(crate) fn desktop_provider_installed() -> bool {
-        managed::provider().is_some()
+        cfg!(target_os = "macos") || managed::provider().is_some()
     }
 
     /// Open the managed LAN provider for the local user's own desktop view.
@@ -12,6 +12,9 @@ impl RemoteHostRuntime {
     /// remain separate in the Remote settings pane.
     pub fn open_local_desktop(&self, launch_id: uuid::Uuid) -> Result<DesktopLaunch, DesktopState> {
         let mut registry = self.managed_desktop.lock().unwrap();
+        if registry.mac() {
+            return Err(DesktopState::Unsupported);
+        }
         if !registry.installed() {
             return Err(if cfg!(windows) {
                 DesktopState::NotInstalled
@@ -166,6 +169,19 @@ impl RemoteHostRuntime {
     }
 
     #[cfg(all(windows, feature = "smoke-loopback"))]
+    pub fn use_mac_media_fixture(&self) {
+        assert!(self.smoke_loopback);
+        let root = self.support_dir.parent().unwrap();
+        assert!(
+            root.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("codux-machine-smoke-")
+        );
+        self.managed_desktop.lock().unwrap().mac_fixture = Some(root.join("media"));
+    }
+
+    #[cfg(all(windows, feature = "smoke-loopback"))]
     pub fn use_media_fixture(&self) {
         assert!(self.smoke_loopback);
         let root = std::path::PathBuf::from(std::env::var_os("CODUX_MACHINE_SMOKE_ROOT").unwrap());
@@ -278,11 +294,16 @@ impl RemoteHostRuntime {
             ticket: None,
         };
         if mode == DesktopMode::Managed
-            && let Err(code) = registry.open(device, route, &mut launch)
+            && let Err(code) = registry.open(
+                device,
+                route,
+                &mut launch,
+                envelope.payload["viewerKey"].as_str(),
+            )
         {
             return self.send_error(envelope, code);
         }
-        if desktop_origin(&launch.origin).is_err() {
+        if !registry.mac() && desktop_origin(&launch.origin).is_err() {
             if mode == DesktopMode::Managed {
                 registry.close(device, route, id);
                 self.publish_desktop_counts(&registry);
