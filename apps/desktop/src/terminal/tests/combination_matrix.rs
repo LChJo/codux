@@ -30,6 +30,14 @@ fn baseline(
     let export = host
         .baseline_snapshot_request(200000, 2000, None)
         .snapshot_with_integrity();
+    baseline_from_export(export, end, seq)
+}
+
+fn baseline_from_export(
+    export: codux_terminal_core::HeadlessTerminalBaselineSnapshot,
+    end: usize,
+    seq: i64,
+) -> (String, RuntimeTerminalBaseline) {
     let history = export.history.unwrap();
     let key = export.snapshot;
     let proof = TerminalHistoryProof {
@@ -72,6 +80,171 @@ fn text(state: &TerminalModel) -> String {
         .iter()
         .map(|c| c.text.as_str())
         .collect()
+}
+
+#[test]
+fn hosted_first_attach_replays_at_the_host_grid_before_live_output() {
+    let mut host = HeadlessTerminalScreen::new(100, 32, 500);
+    let seed = "host history\r\n".repeat(45) + "\x1b[32;94HWIN";
+    host.process_replay(seed.as_bytes());
+    let (history, first) = baseline(&mut host, seed.len(), 1);
+    let mut pane = TerminalModel::new_for_test(72, 20, 500);
+    pane.apply_verified_hosted_baseline(history.as_bytes(), &first)
+        .unwrap();
+    assert_eq!(pane.dimensions(), (100, 32));
+    assert_eq!(*pane.handle.engine_dims.lock(), (100, 32));
+    assert_eq!(pane.handle.screen.lock().snapshot(), host.snapshot());
+    assert_eq!(
+        pane.handle.screen.lock().primary_history(),
+        host.primary_history()
+    );
+    pane.process_output_data(b"-OK", false);
+    assert!(text(&pane).contains("WIN-OK"));
+    assert!(pane.written_bytes_for_test().is_empty());
+}
+
+#[test]
+fn hosted_first_attach_after_layout_preserves_paired_primary_and_alternate() {
+    use codux_runtime::runtime_terminal::TerminalHistoryScope;
+    let mut host = HeadlessTerminalScreen::new(100, 32, 500);
+    let seed = "Windows history\r\n".repeat(45) + "\x1b[?1049hEditor";
+    host.process_replay(seed.as_bytes());
+    let paired = host
+        .paired_baseline_request(200000, 2000)
+        .snapshot_with_integrity();
+    let generation = paired.retained_generation.unwrap();
+    let (history, mut first) = baseline_from_export(paired, seed.len(), 1);
+    first.history_proof.as_mut().unwrap().history_scope = TerminalHistoryScope::Retained {
+        generation,
+        alternate: true,
+    };
+    let mut pane = TerminalModel::new_for_test(120, 40, 500);
+    let mut layout = pane.window_size;
+    layout.num_cols = 72;
+    layout.num_lines = 20;
+    pane.resize(72, 20, layout);
+    pane.apply_model_events();
+    assert_eq!(*pane.handle.engine_dims.lock(), (72, 20));
+    pane.apply_verified_hosted_baseline(history.as_bytes(), &first)
+        .unwrap();
+    assert_eq!(pane.dimensions(), (100, 32));
+    assert!(text(&pane).contains("Editor"));
+    host.process_replay(b"\x1b[?1049l");
+    pane.process_output_data(b"\x1b[?1049l", false);
+    assert!(text(&pane).contains("history"));
+    assert_eq!(
+        pane.handle.screen.lock().snapshot().cells,
+        host.snapshot().cells
+    );
+    assert_eq!(
+        pane.handle.screen.lock().primary_history(),
+        host.primary_history()
+    );
+}
+
+#[test]
+fn hosted_screen_only_alternate_accepts_the_visible_grid_without_raw_history() {
+    use codux_runtime::runtime_terminal::TerminalHistoryScope;
+    let mut host = HeadlessTerminalScreen::new(100, 32, 500);
+    // Clear saved lines before entering a full-screen application. The host
+    // can prove the active grid, but cannot export paired primary history.
+    let seed = b"\x1b[3JPRIVATE\x1b[?1049h\x1b[?1hEDITOR";
+    host.process_replay(seed);
+    let sample = host
+        .paired_baseline_request(200000, 2000)
+        .snapshot_with_integrity();
+    assert!(sample.retained_generation.is_none() && sample.history.is_none());
+    assert!(sample.snapshot.input_mode.alternate_screen);
+    let (_, mut first) = baseline(
+        &mut HeadlessTerminalScreen::new(100, 32, 500),
+        seed.len(),
+        1,
+    );
+    let proof = first.history_proof.as_mut().unwrap();
+    proof.history_scope = TerminalHistoryScope::Screen;
+    proof.primary_origin_complete = false;
+    proof.buffer_length = 0;
+    proof.line_limit_truncated = None;
+    proof.char_limit_truncated = None;
+    first.screen_data = sample.snapshot.data;
+    first.wrapped_rows = sample.snapshot.wrapped_rows;
+    let mut pane = TerminalModel::new_for_test(72, 20, 500);
+    assert!(pane.apply_verified_hosted_baseline(seed, &first).is_err());
+    pane.apply_verified_hosted_baseline(b"", &first).unwrap();
+    assert_eq!(
+        pane.handle.screen.lock().snapshot().cells,
+        host.snapshot().cells
+    );
+    assert!(pane.handle.live_input_mode().alternate_screen);
+    assert!(pane.handle.live_input_mode().application_cursor);
+    assert_eq!(pane.hosted_recovery_watermark, Some(seed.len()));
+    pane.process_output_data(b"-OK", false);
+    assert!(text(&pane).contains("EDITOR-OK"));
+    assert!(pane.apply_verified_hosted_baseline(b"", &first).is_err());
+    pane.process_output_data(b"\x1b[?1049lPROMPT", false);
+    assert!(!pane.handle.live_input_mode().alternate_screen);
+    assert!(text(&pane).contains("PROMPT"));
+    assert!(!text(&pane).contains("PRIVATE"));
+    assert!(pane.written_bytes_for_test().is_empty());
+}
+
+#[test]
+fn hosted_screen_only_initial_attach_replaces_a_deferred_layout_once() {
+    use codux_runtime::runtime_terminal::TerminalHistoryScope;
+    let mut host = HeadlessTerminalScreen::new(110, 28, 500);
+    host.process_replay(b"Windows prompt");
+    let (_, mut first) = baseline(&mut host, 14, 1);
+    let proof = first.history_proof.as_mut().unwrap();
+    proof.history_scope = TerminalHistoryScope::Screen;
+    proof.primary_origin_complete = false;
+    proof.buffer_length = 0;
+    let mut pane = TerminalModel::new_for_test(80, 24, 500);
+    pane.events
+        .push_back(TerminalInternalEvent::Resize { cols: 60, rows: 16 });
+    pane.apply_verified_hosted_baseline(b"", &first).unwrap();
+    pane.apply_model_events();
+    assert_eq!(pane.dimensions(), (110, 28));
+    assert_eq!(pane.handle.screen.lock().snapshot(), host.snapshot());
+    assert!(pane.apply_verified_hosted_baseline(b"", &first).is_err());
+    assert!(pane.written_bytes_for_test().is_empty());
+}
+
+#[test]
+fn hosted_grid_mismatch_cannot_overwrite_content_or_install_invalid_candidates() {
+    let mut host = HeadlessTerminalScreen::new(100, 32, 500);
+    host.process_replay(b"remote");
+    let (history, first) = baseline(&mut host, 6, 1);
+    let mut pane = TerminalModel::new_for_test(80, 24, 500);
+    let empty = pane.handle.screen.lock().snapshot();
+    let mut invalid = baseline(&mut host, 6, 1).1;
+    invalid.history_proof.as_mut().unwrap().cols = usize::MAX;
+    assert!(
+        pane.apply_verified_hosted_baseline(history.as_bytes(), &invalid)
+            .is_err()
+    );
+    invalid = baseline(&mut host, 6, 1).1;
+    invalid.wrapped_rows.pop();
+    assert!(
+        pane.apply_verified_hosted_baseline(history.as_bytes(), &invalid)
+            .is_err()
+    );
+    invalid = baseline(&mut host, 6, 1).1;
+    invalid.screen_data = "\x1b[?1049hbad".into();
+    assert!(
+        pane.apply_verified_hosted_baseline(history.as_bytes(), &invalid)
+            .is_err()
+    );
+    assert_eq!(pane.handle.screen.lock().snapshot(), empty);
+    assert_eq!(pane.dimensions(), (80, 24));
+    assert_eq!(*pane.handle.engine_dims.lock(), (80, 24));
+    assert!(pane.hosted_recovery_instance.is_none());
+    pane.process_output_data(b"previous output", false);
+    let previous = pane.handle.screen.lock().snapshot();
+    assert!(
+        pane.apply_verified_hosted_baseline(history.as_bytes(), &first)
+            .is_err()
+    );
+    assert_eq!(pane.handle.screen.lock().snapshot(), previous);
 }
 
 fn combination(host_kind: VtBackendKind, renderer: VtBackendKind) {

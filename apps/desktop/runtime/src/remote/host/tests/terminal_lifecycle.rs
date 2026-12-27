@@ -58,10 +58,11 @@ fn remote_terminal_list_indexes_all_project_worktree_layouts() {
         Default::default(),
         Arc::clone(&terminals),
     );
+    // The list intentionally omits exited sessions. Keep the shells open
+    // until both layouts have been saved and the live list has been read.
     let default_session = terminals
         .create(
             TerminalPtyConfig {
-                command: Some("printf default".to_string()),
                 project_id: Some("project-b".to_string()),
                 terminal_id: Some("terminal-default".to_string()),
                 ..Default::default()
@@ -72,7 +73,6 @@ fn remote_terminal_list_indexes_all_project_worktree_layouts() {
     let worktree_session = terminals
         .create(
             TerminalPtyConfig {
-                command: Some("printf worktree".to_string()),
                 project_id: Some("project-b".to_string()),
                 terminal_id: Some("terminal-worktree".to_string()),
                 ..Default::default()
@@ -115,6 +115,12 @@ fn remote_terminal_list_indexes_all_project_worktree_layouts() {
             ))
         })
         .collect::<HashMap<_, _>>();
+    terminals
+        .kill(&default_session)
+        .expect("stop default terminal");
+    terminals
+        .kill(&worktree_session)
+        .expect("stop worktree terminal");
 
     assert_eq!(
         terminal_worktrees.get(&default_session).map(String::as_str),
@@ -145,7 +151,6 @@ fn remote_terminal_list_reports_all_worktree_splits_under_root_project() {
             terminals
                 .create(
                     TerminalPtyConfig {
-                        command: Some(format!("printf split-{index}")),
                         project_id: Some("worktree-b".to_string()),
                         terminal_id: Some(format!("terminal-worktree-{index}")),
                         ..Default::default()
@@ -190,6 +195,9 @@ fn remote_terminal_list_reports_all_worktree_splits_under_root_project() {
         .filter(|terminal| terminal.get("projectId").and_then(Value::as_str) == Some("project-b"))
         .filter(|terminal| terminal.get("worktreeId").and_then(Value::as_str) == Some("worktree-b"))
         .collect::<Vec<_>>();
+    for id in &sessions {
+        terminals.kill(id).expect("stop split terminal");
+    }
     worktree_terminals.sort_by_key(|terminal| {
         terminal
             .get("layoutOrder")

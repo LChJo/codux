@@ -220,8 +220,11 @@ host's geometry and drops every row it retained: no history travelled, so
 none may be merged. Live output continues on top of it through the normal
 watermark checks, and the viewer reports the missing history without failing
 the session. A hosted pane with existing history or a restored bootstrap
-refuses a screen-only replacement. A new empty model may accept a matching
-screen at its initial geometry before it has a committed watermark.
+refuses a screen-only replacement. Before receiving output or committing a
+watermark, an empty desktop pane may adopt the host geometry after validating
+the candidate. A screen-scoped alternate keyframe restores the active grid
+with an empty primary buffer. Exiting the alternate screen shows subsequent
+primary output only. Restoring earlier primary content requires a paired grid.
 Older controllers retain their previous refusal behavior.
 
 ### Paired retained grid
