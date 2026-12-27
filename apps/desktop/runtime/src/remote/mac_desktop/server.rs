@@ -27,15 +27,7 @@ impl Source {
                 if !native::screen_allowed() {
                     return Err(SCREEN_PERMISSION);
                 }
-                let mut interfaces = netdev::get_interfaces();
-                interfaces.sort_by_key(|i| (!i.name.starts_with("en"), !i.default));
-                interfaces
-                    .into_iter()
-                    .filter(|i| i.is_up() && !i.is_loopback())
-                    .flat_map(|i| i.ipv4)
-                    .map(|n| n.addr())
-                    .find(|ip| ip.is_private() || ip.is_link_local())
-                    .ok_or(MAC_NETWORK)
+                lan_addresses().into_iter().next().ok_or(MAC_NETWORK)
             }
         }
     }
@@ -315,7 +307,13 @@ impl Session {
                 Frames::Screen(capture) => {
                     let width = u32::from_be_bytes(bytes[1..5].try_into().ok()?);
                     let height = u32::from_be_bytes(bytes[5..9].try_into().ok()?);
-                    capture.frame(width, height).await
+                    let frame = capture.frame(width, height).await;
+                    if frame.is_none() {
+                        crate::runtime_trace::runtime_trace("mac-desktop", "host capture failed");
+                    }
+                    // Send an explicit empty FIN on failure. Older viewers
+                    // already reject empty frames and will close safely.
+                    Some(frame.unwrap_or_default())
                 }
             },
             b"state" => Some(self.grant.lock().as_ref()?.reply()),
@@ -382,6 +380,8 @@ mod tests {
                 let get = b"f\0\0\0\0\0\0\0\0";
                 assert!(stranger.request(get).await.is_none());
                 assert_eq!(viewer.request(get).await.unwrap(), frame);
+                std::fs::write(dir.join("frame.h264"), []).unwrap();
+                assert_eq!(viewer.request(get).await, Some(vec![]));
                 let down = br#"{"type":"key","code":59,"mods":2,"down":true,"epoch":1}"#;
                 assert!(viewer.request(down).await.is_some());
                 assert!(

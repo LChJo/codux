@@ -81,6 +81,9 @@ pub(super) fn build(
                             "application/json"
                         };
                         match viewer.request(bytes).await {
+                            Some(data) if route == "frame" && data.is_empty() => {
+                                (503, "text/plain", vec![])
+                            }
                             Some(data) => (200, mime, data),
                             None => (502, "text/plain", vec![]),
                         }

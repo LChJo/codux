@@ -106,7 +106,7 @@ Powered by [iroh](https://iroh.computer), desktop, phone, and a headless host al
 - **Direct when possible.** Codux prefers P2P paths and falls back to relay when the network requires it.
 - **Not SSH remote desktop.** Pair devices once, then connect straight into Codux itself.
 - **No public IP required.** Desktop, phone, and host can pair and reconnect across ordinary home, office, and mobile networks.
-- **LAN desktop control.** From Windows, view and control a paired Mac’s main display or a Windows desktop after the host grants access. Mac hosts include capture support. Windows hosts need the Codux TailRemote component. See the [setup guide](tools/tailremote/README.md).
+- **LAN desktop control.** The macOS and Windows x64 installers include TailRemote. Codux starts it for authorized sessions and stops it on disconnect. See the [setup guide](tools/tailremote/README.md).
 
 ```mermaid
 flowchart LR

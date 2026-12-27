@@ -1,5 +1,5 @@
-//! Dedicated LAN-only media link. The authenticated workspace OPEN exchanges
-//! ephemeral public keys. Neither peer needs a second password or a web server.
+//! The built-in LAN media link exchanges ephemeral public keys over the
+//! authenticated workspace. Packaged Macs also support managed TailRemote.
 use codux_protocol::desktop::DesktopLaunch;
 use iroh::{
     Endpoint, EndpointAddr, EndpointId, RelayMode, SecretKey,
@@ -12,8 +12,26 @@ use tokio::sync::OnceCell;
 mod native;
 #[cfg(any(target_os = "macos", feature = "smoke-loopback"))]
 pub(crate) mod server;
+pub mod tailremote;
 #[cfg(target_os = "macos")]
 pub use native::{permission_granted, request_permission};
+
+#[cfg(target_os = "macos")]
+pub(crate) fn lan_addresses() -> Vec<Ipv4Addr> {
+    let mut interfaces = netdev::get_interfaces();
+    interfaces.sort_by_key(|i| (!i.name.starts_with("en"), !i.default));
+    let mut addresses = interfaces
+        .into_iter()
+        .filter(|i| i.is_up() && !i.is_loopback())
+        .flat_map(|i| i.ipv4)
+        .map(|n| n.addr())
+        .filter(|ip| ip.is_private() || ip.is_link_local())
+        .collect::<Vec<_>>();
+    // An unplugged or unconfigured Ethernet interface on a Mac mini can
+    // retain a link-local address while Wi-Fi has a usable private address.
+    addresses.sort_by_key(Ipv4Addr::is_link_local);
+    addresses
+}
 
 const ALPN: &[u8] = b"/codux/mac-desktop/1";
 
@@ -96,12 +114,12 @@ impl Viewer {
         let (mut send, mut recv) = connection.open_bi().await.ok()?;
         send.write_all(bytes).await.ok()?;
         send.finish().ok()?;
-        // FIN with no body also occurs when a rejected request drops its reply
-        // stream. Every successful operation has an explicit acknowledgement.
+        // An empty frame reply reports capture failure, distinct from a broken
+        // transport. Never accept an empty FIN as an input acknowledgement.
         recv.read_to_end(usize::MAX)
             .await
             .ok()
-            .filter(|data| !data.is_empty())
+            .filter(|data| !data.is_empty() || (bytes.len() == 9 && bytes[0] == b'f'))
     }
 }
 

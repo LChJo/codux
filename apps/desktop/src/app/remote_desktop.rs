@@ -1,5 +1,5 @@
 //! Dedicated viewer. Only the authenticated host chooses the TailRemote origin.
-//! External viewers expose no Codux IPC, document observer or clipboard bridge.
+//! The macOS TailRemote viewer handles its own input and exposes no Codux IPC.
 use super::*;
 use codux_runtime::{
     remote::{DesktopMode, DesktopState},
@@ -84,7 +84,7 @@ fn build_desktop_webview(
     mode: DesktopMode,
     launch: &str,
     ticket: Option<String>,
-    tx: flume::Sender<ViewerEvent>,
+    tx: Option<flume::Sender<ViewerEvent>>,
 ) -> Option<wry::WebView> {
     let managed = mode == DesktopMode::Managed;
     let pinned = origin.to_string();
@@ -109,11 +109,11 @@ fn build_desktop_webview(
         let mut headers = HeaderMap::new();
         headers.insert(AUTHORIZATION, auth);
         let root = format!("{origin}/codux/{launch}/");
-        let expected = origin.to_string();
-        let id = launch.to_string();
-        builder = builder
-            .with_url_and_headers(root, headers)
-            .with_ipc_handler(move |request| {
+        builder = builder.with_url_and_headers(root, headers);
+        if let Some(tx) = tx {
+            let expected = origin.to_string();
+            let id = launch.to_string();
+            builder = builder.with_ipc_handler(move |request| {
                 if !control::managed_navigation(&expected, &id, &request.uri().to_string()) {
                     return;
                 }
@@ -123,6 +123,7 @@ fn build_desktop_webview(
                     let _ = tx.send(event);
                 }
             });
+        }
     } else {
         builder = builder.with_url(origin);
     }
@@ -243,7 +244,12 @@ impl CoduxApp {
             view.update(cx, |view, _| {
                 // Upstream releases pressed keys on blur and retires WebRTC
                 // on pagehide. Destroy the child even if the page has crashed.
-                if managed {
+                if managed
+                    && !session
+                        .viewer
+                        .as_ref()
+                        .is_some_and(DesktopViewer::mac_tailremote)
+                {
                     let _ = view.raw().evaluate_script("window.coduxViewer?.stop()");
                 }
                 view.hide();
@@ -438,21 +444,34 @@ impl CoduxApp {
                     app.machine.desktop.pending_launch = None;
                     match result {
                         Ok(viewer) if app.runtime_service.machine_connected() => {
+                            if viewer.mac_tailremote() {
+                                app.runtime_trace(
+                                    "remote-desktop",
+                                    "macOS bundled TailRemote host ready",
+                                );
+                            }
                             if viewer.password_verified
                                 && remember
                                 && let Some(password) = password
                             {
                                 app.save_desktop_password(&key, &password, cx);
                             }
-                            let verified = app.machine.desktop.verified_origin.as_ref()
-                                == Some(&(viewer.launch().mode, viewer.address()));
+                            let verified = viewer.launch().mode == DesktopMode::Managed
+                                && app.machine.desktop.verified_origin.as_ref()
+                                    == Some(&(viewer.launch().mode, viewer.address()));
                             app.machine.desktop.viewer = Some(viewer);
                             if verified {
                                 app.mount_desktop(window, cx);
                             }
                         }
                         Ok(_) => app.machine.desktop.error = Some(DesktopState::Unavailable),
-                        Err(error) => app.machine.desktop.error = Some(error),
+                        Err(error) => {
+                            app.runtime_trace(
+                                "remote-desktop",
+                                &format!("open failed reason={error:?}"),
+                            );
+                            app.machine.desktop.error = Some(error);
+                        }
                     }
                     app.invalidate_workspace(cx);
                 });
@@ -478,6 +497,7 @@ impl CoduxApp {
             };
             let origin = viewer.address();
             let mac_viewer = viewer.mac();
+            let mac_tailremote = viewer.mac_tailremote();
             let mode = viewer.launch().mode;
             let launch = viewer.launch().launch_id.clone();
             let managed = mode == DesktopMode::Managed;
@@ -513,7 +533,7 @@ impl CoduxApp {
                 timer.timer(Duration::from_millis(1)).await;
                 let wanted = handle
                     .update(cx, |_, _, cx| {
-                        this.update(cx, |app, cx| {
+                        this.update(cx, |app, _| {
                             let session = &app.machine.desktop;
                             session.generation == generation
                                 && session.viewer.is_some()
@@ -525,7 +545,7 @@ impl CoduxApp {
                     .unwrap_or(false);
                 if !wanted {
                     let _ = handle.update(cx, |_, _, cx| {
-                        let _ = this.update(cx, |app, cx| {
+                        let _ = this.update(cx, |app, _| {
                             if app.machine.desktop.generation == generation {
                                 app.machine.desktop.mounting = false;
                             }
@@ -534,10 +554,18 @@ impl CoduxApp {
                     return;
                 }
                 let owned = OwnedWindowHandle(raw);
+                let windows_managed = managed && mac_viewer.is_none() && !mac_tailremote;
                 let webview = if let Some(viewer) = mac_viewer {
                     mac::build(&owned, viewer, &launch, tx)
                 } else {
-                    build_desktop_webview(&owned, &origin, mode, &launch, ticket, tx)
+                    build_desktop_webview(
+                        &owned,
+                        &origin,
+                        mode,
+                        &launch,
+                        ticket,
+                        windows_managed.then_some(tx),
+                    )
                 };
                 let _ = handle.update(cx, |_, window, cx| {
                     let _ = this.update(cx, |app, cx| {
@@ -551,7 +579,7 @@ impl CoduxApp {
                             session.view =
                                 Some(cx.new(|cx| gpui_wry::WebView::new(webview, window, cx)));
 
-                            if managed {
+                            if managed && !mac_tailremote {
                                 cx.spawn(async move |this: gpui::WeakEntity<Self>, cx| {
                                     while let Ok(event) = rx.recv_async().await {
                                         let live = this.update(cx, |app, cx| {
@@ -564,9 +592,27 @@ impl CoduxApp {
                                             {
                                                 return false;
                                             }
-                                            if app.machine.desktop.control.apply(event).is_err() {
-                                                app.control_unconfirmed(cx);
+                                            let had_frame = app.machine.desktop.control.frame;
+                                            let was_authorized =
+                                                app.machine.desktop.control.authorized;
+                                            if let Err(reason) =
+                                                app.machine.desktop.control.apply(event)
+                                            {
+                                                app.control_unconfirmed(reason, cx);
                                                 return false;
+                                            }
+                                            let c = &app.machine.desktop.control;
+                                            if windows_managed
+                                                && (had_frame != c.frame
+                                                    || was_authorized != c.authorized)
+                                            {
+                                                app.runtime_trace(
+                                                    "remote-desktop",
+                                                    &format!(
+                                                        "windows viewer authorized={} frame={}",
+                                                        c.authorized, c.frame
+                                                    ),
+                                                );
                                             }
                                             app.invalidate_workspace(cx);
                                             true
@@ -616,21 +662,23 @@ impl CoduxApp {
     }
 
     #[cfg(any(target_os = "windows", target_os = "macos"))]
-    fn control_unconfirmed(&mut self, cx: &mut Context<Self>) {
+    fn control_unconfirmed(&mut self, reason: Option<DesktopState>, cx: &mut Context<Self>) {
         let session = &self.machine.desktop;
         let launch = session
             .viewer
             .as_ref()
             .map(|v| v.launch().launch_id.clone());
-        let mac_failure = session.viewer.as_ref().and_then(|v| v.mac()).and_then(|_| {
-            session.control.pending.is_none().then_some(
-                if session.control.authorized && !session.control.frame {
-                    DesktopState::MacCapture
-                } else {
-                    DesktopState::MacNetwork
-                },
-            )
-        });
+        let mac_failure = session.viewer.as_ref().and_then(|v| v.mac()).and(reason);
+        self.runtime_trace(
+            "remote-desktop",
+            &format!(
+                "viewer closed reason={:?} authorized={} frame={} pending={}",
+                mac_failure,
+                session.control.authorized,
+                session.control.frame,
+                session.control.pending.is_some()
+            ),
+        );
         self.close_remote_desktop(cx);
         self.machine.desktop.failed_launch = launch;
         self.machine.desktop.error = mac_failure;
@@ -647,7 +695,7 @@ impl CoduxApp {
             return;
         };
         if view.read(cx).raw().evaluate_script(&script).is_err() {
-            self.control_unconfirmed(cx);
+            self.control_unconfirmed(None, cx);
             return;
         }
         let generation = self.machine.desktop.generation;
@@ -660,7 +708,7 @@ impl CoduxApp {
                 if app.machine.desktop.generation == generation
                     && app.machine.desktop.control.pending.as_ref() == Some(&request)
                 {
-                    app.control_unconfirmed(cx)
+                    app.control_unconfirmed(None, cx)
                 }
             });
         })
@@ -685,13 +733,9 @@ impl CoduxApp {
                     if visible {
                         view.show()
                     } else {
-                        if self
-                            .machine
-                            .desktop
-                            .viewer
-                            .as_ref()
-                            .is_some_and(|v| v.launch().mode == DesktopMode::Managed)
-                        {
+                        if self.machine.desktop.viewer.as_ref().is_some_and(|v| {
+                            v.launch().mode == DesktopMode::Managed && !v.mac_tailremote()
+                        }) {
                             let _ = view.raw().evaluate_script("window.coduxViewer?.blur()");
                         }
                         view.hide();
@@ -745,8 +789,8 @@ impl CoduxApp {
         if let Some(viewer) = self.machine.desktop.viewer.as_ref() {
             let c = &self.machine.desktop.control;
             let managed = viewer.launch().mode == DesktopMode::Managed;
-            let label = if !managed {
-                self.text("remote.desktop.managed", "LAN desktop control")
+            let label = if viewer.mac_tailremote() || !managed {
+                "TailRemote".to_owned()
             } else if c.pending.is_some() {
                 if c.controlling {
                     self.text("remote.desktop.releasing", "Releasing control…")
@@ -766,6 +810,11 @@ impl CoduxApp {
                 }
             } else if c.frame {
                 self.text("remote.desktop.inputWait", "Waiting for input channel…")
+            } else if c.authorized && viewer.mac().is_none() {
+                self.text(
+                    "remote.desktop.windowsFrameWait",
+                    "Waiting for video… Unlock Windows and check for an active display.",
+                )
             } else if c.authorized {
                 self.text("remote.desktop.frameWait", "Waiting for video…")
             } else {
@@ -791,7 +840,7 @@ impl CoduxApp {
             }
             #[cfg(any(target_os = "windows", target_os = "macos"))]
             if managed && self.machine.desktop.view.is_some() {
-                if c.ready && !c.view_only && c.pending.is_none() {
+                if !viewer.mac_tailremote() && c.ready && !c.view_only && c.pending.is_none() {
                     bar = bar.child(
                         Button::new("change-desktop-control")
                             .small()
@@ -950,7 +999,12 @@ impl CoduxApp {
                         })),
                 );
         } else if let Some(viewer) = self.machine.desktop.viewer.as_ref() {
-            let confirm = if viewer.launch().mode == DesktopMode::Managed {
+            let confirm = if viewer.mac_tailremote() {
+                self.text(
+                    "remote.desktop.tailConfirm",
+                    "Verify the Mac’s LAN address. The bundled TailRemote viewer uses HTTP for setup on a trusted LAN.",
+                )
+            } else if viewer.launch().mode == DesktopMode::Managed {
                 self.text(
                     "remote.desktop.confirmManaged",
                     "Verify the LAN address belongs to the selected computer. Opening it gives you keyboard and mouse control.",
@@ -958,7 +1012,7 @@ impl CoduxApp {
             } else {
                 self.text(
                     "remote.desktop.confirm",
-                    "Verify this address on the selected computer before opening its desktop.",
+                    "Verify this LAN address on the selected computer before opening its desktop.",
                 )
             };
             prompt = prompt
@@ -997,7 +1051,7 @@ impl CoduxApp {
                 match self.machine.desktop.error {
                     Some(DesktopState::ScreenPermission) => self.text(
                         "remote.desktop.macScreenRequired",
-                        "On the Mac, allow Screen Recording for Codux in Remote settings, then restart Codux.",
+                        "On the remote Mac, allow Screen Recording in Codux Settings → Remote. Follow the macOS prompt and reconnect.",
                     ),
                     Some(DesktopState::MacNetwork) => self.text(
                         "remote.desktop.macNetwork",
@@ -1005,7 +1059,11 @@ impl CoduxApp {
                     ),
                     Some(DesktopState::MacCapture) => self.text(
                         "remote.desktop.macCapture",
-                        "No video. Check the Mac display, Screen Recording permission and H.264 support on this device.",
+                        "The Mac could not capture or encode video. Check its display and Screen Recording permission.",
+                    ),
+                    Some(DesktopState::MacDecode) => self.text(
+                        "remote.desktop.macDecode",
+                        "This device could not decode the Mac’s H.264 video. Check the system WebView.",
                     ),
                     Some(DesktopState::Unsupported) => self.text(
                         "remote.desktop.unsupported",
@@ -1021,11 +1079,11 @@ impl CoduxApp {
                     ),
                     Some(DesktopState::NotInstalled) => self.text(
                         "remote.desktop.notInstalled",
-                        "Place the tailremote LAN desktop component next to Codux on this host.",
+                        "The desktop component is missing. Reinstall the latest Codux on the host.",
                     ),
                     Some(DesktopState::InvalidPackage) => self.text(
                         "remote.desktop.invalidPackage",
-                        "The managed package failed verification. Reinstall it on the host.",
+                        "The desktop component failed verification. Reinstall Codux on the host.",
                     ),
                     Some(DesktopState::RouteUnavailable) => self.text(
                         "remote.desktop.routeUnavailable",

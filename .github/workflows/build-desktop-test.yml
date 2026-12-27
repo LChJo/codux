@@ -10,6 +10,7 @@ on:
       - 'apps/desktop/scripts/release/**'
       - 'apps/agent/scripts/release/**'
       - 'apps/desktop/resources/conpty/**'
+      - 'tools/tailremote/**'
       - 'tools/build-windows.ps1'
       - 'tools/package-windows.ps1'
   workflow_dispatch:

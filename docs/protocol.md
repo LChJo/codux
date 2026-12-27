@@ -103,33 +103,52 @@ include a revision or affected row count.
 
 ### Desktop control
 
-`capabilities.desktopControl` declares `version: 1`, `provider: "tailremote"`
-and `mode` equal to `external` or `managed`. This advertises the protocol.
+`capabilities.desktopControl` declares `version: 1`, a `provider` and a `mode`.
+Mac hosts advertise `codux-mac` and Windows hosts advertise `tailremote`.
+Both use `managed` mode. A Mac with the embedded runtime adds
+`capabilities.desktopControl.tailRemote: 1`. Earlier clients can ignore it.
+An old external origin in local settings is discarded on load.
+
 `desktop.status` → `desktop.state` checks current access. The host switch
-and per-device grants default to off. `desktop.open` → `desktop.opened`
-binds a freshly generated `launchId` and the confirmed mode to the target.
-A viewer checks the returned target, mode and canonical HTTPS origin. Each
-`desktop.close` → `desktop.closed` affects only that launch.
-`desktop.revoked` identifies the retired launch or changed permission.
+and per-device grants default to off. The host rechecks pairing, the
+transport route, both grants and any desktop password on `desktop.open`.
+The request binds a fresh `launchId` and the confirmed mode to the target.
+The viewer validates the target, mode and provider-specific address in
+`desktop.opened`. Each `desktop.close` → `desktop.closed` affects only that
+launch. `desktop.revoked` identifies the retired launch or changed permission.
 
 The transport supplies a process-local peer route for each authenticated
 connection. That route is skipped by serialization. It scopes receive
-ordering, targeted replies and retirement. Managed grants bind host,
-runtime, transport generation, peer, device, grant revision and launch.
-The Windows provider accepts grants over private inherited pipes and
-revokes outstanding sessions at EOF. A viewer consumes its one-time
-ticket through the initial Authorization header under
-`/codux/<launchId>/`. The session cookie is Secure, HttpOnly, SameSite
-Strict and scoped to that path. Never record tickets, cookies, input,
-media or SDP in diagnostics.
+ordering, targeted replies and retirement. A host retires its desktop
+grants on connection loss, permission changes, password rotation and shutdown.
 
-Managed input uses a session and epoch. A release or acquisition carries
-the previous epoch and a request ID. The provider invalidates old input,
-releases held keys and buttons and cancels unfinished transfers before
-acknowledging the new epoch. The viewer needs a decoded frame and a
-reliable channel before enabling controls. An ambiguous acknowledgement
-closes the viewer. The independent provider keeps its own authorization
-and lifetime. The controller never claims to have stopped it.
+A client opting into the bundled macOS provider sends `tailRemote: 1` in
+`desktop.open` and omits `viewerKey`. The host verifies its own bundle and
+the nested helper, then starts one instance for this launch. A private
+inherited pipe passes the launch ID, one private or link-local IPv4 address
+and a one-time ticket. The helper requires the enclosing executable as
+parent, checks screen access, binds that address on an ephemeral TCP port
+and reports the port. It stops when the pipe closes. The upstream WebRTC
+viewer handles its own controls without a Codux IPC bridge. It runs in a
+nonpersistent WebView pinned to this launch. Codux never starts, discovers
+or stops a separate TailRemote installation.
+
+When the Mac extension is absent, compatible peers exchange ephemeral
+public keys in `viewerKey` and `ticket` for native LAN QUIC at the advertised
+`quic://` address. That viewer loads local code only.
+
+On Windows x64 the installed user-session helper shares one private pipe
+for multiple launches. Its grants bind the host, runtime, transport generation,
+peer, device, grant revision and launch. Closing the last grant closes the
+pipe and ends the helper. The Windows and native QUIC viewers use a session
+and epoch for input. Release and acquisition carry the previous epoch and
+a request ID. An ambiguous acknowledgement closes that viewer.
+
+Both managed TailRemote viewers exchange the ticket in the initial
+Authorization header at `/codux/<launchId>/` for an HttpOnly, SameSite
+Strict cookie scoped to that path. Bootstrap and signaling use plain HTTP.
+Only use these viewers on a trusted LAN. Never record tickets, passwords,
+cookies, input, media or SDP in diagnostics.
 
 ## Terminal history recovery proof (V1)
 

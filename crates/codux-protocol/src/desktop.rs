@@ -34,6 +34,7 @@ pub enum DesktopState {
     ScreenPermission,
     MacNetwork,
     MacCapture,
+    MacDecode,
     Disabled,
     Unauthorized,
     PasswordRequired,

@@ -16,8 +16,8 @@ function stop() {
   ended = true;
   if (decoder && decoder.state !== 'closed') decoder.close();
 }
-function fail() {
-  if (!ended) { stop(); post('unconfirmed'); }
+function fail(kind = 'unconfirmed') {
+  if (!ended) { stop(); post(kind); }
 }
 function ready(requestId = '') {
   post('ready', {sessionId:launchId, requestId, epoch:state.epoch,
@@ -25,7 +25,10 @@ function ready(requestId = '') {
 }
 async function request(path, options) {
   const response = await fetch(path, options);
-  if (!response.ok || ended) throw Error('Disconnected');
+  if (!response.ok || ended) {
+    if (response.status === 503 && path.startsWith('frame?')) fail('captureFailed');
+    throw Error('Disconnected');
+  }
   return response;
 }
 function submit(event, done) {
@@ -34,7 +37,7 @@ function submit(event, done) {
     if (ended) return;
     const reply = await request('input', {method:'POST', body});
     if (done) done(await reply.json());
-  }).catch(fail);
+  }).catch(() => fail());
 }
 const enabled = () => frame && !ended && !pending && state.controlling;
 function blurInput() { if (enabled()) submit({type:'blur'}); }
@@ -95,26 +98,32 @@ stage.onkeydown = stage.onkeyup = e => {
   submit({type:'key',code:keys[e.code],down:e.type==='keydown',mods:mods(e)});
 };
 async function run() {
-  state = await (await request('state')).json();
+  try { state = await (await request('state')).json(); }
+  catch { return fail('networkFailed'); }
   post('authorized');
   decoder = new VideoDecoder({
-    error:fail,
+    error:() => fail('decodeFailed'),
     output(image) {
       try {
+        if (ended) return;
         if (stage.width !== image.displayWidth || stage.height !== image.displayHeight) {
           stage.width = image.displayWidth;
           stage.height = image.displayHeight;
         }
         ctx.drawImage(image,0,0);
         if (!frame) { frame = true; post('frame'); ready(); }
-      } finally { image.close(); }
+      } catch { fail('decodeFailed'); }
+      finally { image.close(); }
     }
   });
   // Each response is one Annex B access unit. The first contains SPS + PPS + IDR.
   let first = true;
   while (!ended) {
     const size = Math.round(innerWidth*devicePixelRatio)+'x'+Math.round(innerHeight*devicePixelRatio);
-    const data = new Uint8Array(await (await request('frame?'+size)).arrayBuffer());
+    let data;
+    try { data = new Uint8Array(await (await request('frame?'+size)).arrayBuffer()); }
+    catch { return fail('networkFailed'); }
+    if (ended) return;
     let key = false;
     for (let i=0; i+4<data.length; ++i) {
       if (data[i] || data[i+1] || data[i+2]!==1) continue;
@@ -130,5 +139,5 @@ async function run() {
     first = false;
   }
 }
-run().catch(fail);
+run().catch(() => fail('decodeFailed'));
 </script>

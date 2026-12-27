@@ -1,4 +1,4 @@
-//! Managed desktop grants for the Windows helper and native macOS capture.
+//! Managed desktop grants for TailRemote and native macOS capture.
 //! Inherited, private pipes have no discoverable listener and die with Codux.
 #[cfg(any(target_os = "macos", feature = "smoke-loopback"))]
 use crate::remote::mac_desktop::server::{Server, Source};
@@ -119,6 +119,14 @@ fn validate(path: &Path) -> Option<()> {
 
 use crate::remote::controller::DEFAULT_REQUEST_TIMEOUT;
 
+fn new_ticket() -> Result<String, &'static str> {
+    let mut bytes = [0u8; 32];
+    OsRng
+        .try_fill_bytes(&mut bytes)
+        .map_err(|_| PROVIDER_UNAVAILABLE)?;
+    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
 struct Pipe {
     child: Child,
     output: mpsc::Receiver<String>,
@@ -127,7 +135,7 @@ struct Pipe {
 
 impl Pipe {
     fn start(origin: &str, fixture: Option<&Path>) -> Result<Self, &'static str> {
-        let mut command = if let Some(path) = fixture {
+        let command = if let Some(path) = fixture {
             // Only an isolated smoke-loopback host can set Registry::fixture.
             if !cfg!(feature = "smoke-loopback") {
                 return Err(PROVIDER_UNAVAILABLE);
@@ -142,36 +150,7 @@ impl Pipe {
             program.current_dir(path);
             program
         };
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            command.creation_flags(0x08000000); // CREATE_NO_WINDOW for a console helper.
-        }
-        let mut child = command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|_| PROVIDER_UNAVAILABLE)?;
-        let reader = BufReader::new(child.stdout.take().ok_or(PROVIDER_UNAVAILABLE)?);
-        let (tx, output) = mpsc::channel();
-        // The provider may exit during initialization or media negotiation.
-        // Never hold the desktop registry indefinitely on a blocked read.
-        let mut pipe = Self {
-            child,
-            output,
-            origin: origin.into(),
-        };
-        std::thread::Builder::new()
-            .name("codux-desktop-replies".into())
-            .spawn(move || {
-                for line in reader.lines().map_while(Result::ok) {
-                    if tx.send(line).is_err() {
-                        break;
-                    }
-                }
-            })
-            .map_err(|_| PROVIDER_UNAVAILABLE)?;
+        let mut pipe = Self::spawn(command, origin)?;
         match pipe
             .exchange(json!({"type":"codux.desktop.bind.v1","origin":origin}))
             .as_deref()
@@ -199,6 +178,71 @@ impl Pipe {
             Some("codux.desktop.bindFailed") => Err(BIND_FAILED),
             _ => Err(PROVIDER_UNAVAILABLE),
         }
+    }
+
+    fn spawn(mut command: Command, origin: &str) -> Result<Self, &'static str> {
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x08000000); // CREATE_NO_WINDOW for a console helper.
+        }
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|_| PROVIDER_UNAVAILABLE)?;
+        let reader = BufReader::new(child.stdout.take().ok_or(PROVIDER_UNAVAILABLE)?);
+        let (tx, output) = mpsc::channel();
+        // The provider may exit during initialization or media negotiation.
+        // Never hold the desktop registry indefinitely on a blocked read.
+        let pipe = Self {
+            child,
+            output,
+            origin: origin.into(),
+        };
+        std::thread::Builder::new()
+            .name("codux-desktop-replies".into())
+            .spawn(move || {
+                for line in reader.lines().map_while(Result::ok) {
+                    if tx.send(line).is_err() {
+                        break;
+                    }
+                }
+            })
+            .map_err(|_| PROVIDER_UNAVAILABLE)?;
+        Ok(pipe)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn start_mac(
+        mut command: Command,
+        ip: std::net::Ipv4Addr,
+        launch: &mut DesktopLaunch,
+    ) -> Result<Self, &'static str> {
+        command.arg("--codux");
+        let mut pipe = Self::spawn(command, "")?;
+        let ticket = new_ticket()?;
+        let line = pipe
+            .exchange(json!({
+                "launchId": launch.launch_id,
+                "address": ip,
+                "ticket": ticket
+            }))
+            .ok_or(PROVIDER_UNAVAILABLE)?;
+        match line.as_str() {
+            "permission" => return Err(SCREEN_PERMISSION),
+            "bindFailed" => return Err(MAC_NETWORK),
+            _ => {}
+        }
+        let port = line
+            .strip_prefix("ready ")
+            .and_then(|s| s.parse::<u16>().ok())
+            .filter(|port| *port >= 1024)
+            .ok_or(PROVIDER_UNAVAILABLE)?;
+        launch.origin = format!("http://{ip}:{port}");
+        launch.ticket = Some(ticket);
+        Ok(pipe)
     }
 
     fn call(&mut self, message: Value, expected: &str) -> bool {
@@ -231,12 +275,19 @@ impl Drop for Pipe {
         // The control pipe is non-inheritable and closes on normal shutdown.
         // Reap a stuck helper too, so an abandoned grant cannot keep streaming.
         if !matches!(
-            self.output.recv_timeout(DEFAULT_REQUEST_TIMEOUT),
+            self.output.recv_timeout(std::time::Duration::from_secs(3)),
             Err(mpsc::RecvTimeoutError::Disconnected)
         ) {
             let _ = self.child.kill();
         }
-        let _ = self.child.wait();
+        let status = self.child.wait();
+        crate::runtime_trace::runtime_trace(
+            "remote-desktop",
+            &format!(
+                "managed helper stopped clean={}",
+                status.is_ok_and(|s| s.success())
+            ),
+        );
     }
 }
 
@@ -249,9 +300,18 @@ fn local_route() -> RemotePeerRoute {
     }
 }
 
+// A Mac launch owns exactly one provider. Dropping the owner stops only
+// this native server or closes the private stdin of this specific process.
+#[cfg(any(target_os = "macos", feature = "smoke-loopback"))]
+enum MacSession {
+    Native(Server),
+    #[cfg(target_os = "macos")]
+    TailRemote(Pipe),
+}
+
 struct Owner {
     #[cfg(any(target_os = "macos", feature = "smoke-loopback"))]
-    mac: Option<Server>,
+    mac: Option<MacSession>,
     route: RemotePeerRoute,
     device: String,
     binding: String,
@@ -259,6 +319,8 @@ struct Owner {
 
 #[derive(Default)]
 pub(super) struct Registry {
+    #[cfg(all(target_os = "macos", test, feature = "smoke-loopback"))]
+    pub(super) tailremote_fixture: Option<PathBuf>,
     #[cfg(feature = "smoke-loopback")]
     pub(super) mac_fixture: Option<PathBuf>,
     #[cfg(feature = "smoke-loopback")]
@@ -297,7 +359,13 @@ impl Registry {
     pub(super) fn take_lost(&mut self) -> Vec<(String, String, RemotePeerRoute)> {
         #[cfg(any(target_os = "macos", feature = "smoke-loopback"))]
         self.active.retain(|id, owner| {
-            if owner.mac.as_ref().is_some_and(Server::finished) {
+            let ended = match &mut owner.mac {
+                Some(MacSession::Native(server)) => server.finished(),
+                #[cfg(target_os = "macos")]
+                Some(MacSession::TailRemote(pipe)) => matches!(pipe.child.try_wait(), Ok(Some(_))),
+                None => false,
+            };
+            if ended {
                 self.lost
                     .push((owner.device.clone(), id.clone(), owner.route));
                 self.closed.insert((owner.route, id.clone()));
@@ -318,17 +386,55 @@ impl Registry {
     pub(super) fn installed(&self) -> bool {
         #[cfg(feature = "smoke-loopback")]
         if self.isolated {
-            return self.mac_fixture.is_some() || self.fixture().is_some();
+            return self.mac() || self.fixture().is_some();
         }
         self.mac() || self.fixture().is_some() || provider().is_some()
     }
     pub(super) fn mac(&self) -> bool {
         #[cfg(feature = "smoke-loopback")]
         if self.isolated {
-            return self.mac_fixture.is_some();
+            return self.mac_fixture.is_some() || self.bundled_tailremote();
         }
         cfg!(target_os = "macos") && self.fixture().is_none()
     }
+    pub(super) fn bundled_tailremote(&self) -> bool {
+        #[cfg(feature = "smoke-loopback")]
+        if self.isolated {
+            #[cfg(all(target_os = "macos", test))]
+            return self.tailremote_fixture.is_some();
+            #[cfg(not(all(target_os = "macos", test)))]
+            return false;
+        }
+        #[cfg(target_os = "macos")]
+        return crate::remote::mac_desktop::tailremote::installed();
+        #[cfg(not(target_os = "macos"))]
+        false
+    }
+
+    #[cfg(target_os = "macos")]
+    fn start_tailremote(&self, launch: &mut DesktopLaunch) -> Result<Pipe, &'static str> {
+        use crate::remote::mac_desktop::{lan_addresses, tailremote};
+        #[cfg(all(test, feature = "smoke-loopback"))]
+        if self.isolated {
+            let path = self
+                .tailremote_fixture
+                .as_ref()
+                .ok_or(PROVIDER_UNAVAILABLE)?;
+            return Pipe::start_mac(Command::new(path), [192, 168, 1, 75].into(), launch);
+        }
+        let started = lan_addresses()
+            .into_iter()
+            .next()
+            .ok_or(MAC_NETWORK)
+            .and_then(|ip| Pipe::start_mac(tailremote::command()?, ip, launch));
+        let result = started.as_ref().err().copied().unwrap_or("ready");
+        crate::runtime_trace::runtime_trace(
+            "remote-desktop",
+            &format!("macOS bundled TailRemote start result={result}"),
+        );
+        started
+    }
+
     pub(super) fn sessions(&self, device: &str) -> Vec<(String, RemotePeerRoute)> {
         self.active
             .iter()
@@ -345,31 +451,45 @@ impl Registry {
         route: RemotePeerRoute,
         launch: &mut DesktopLaunch,
         client_key: Option<&str>,
+        tailremote: bool,
     ) -> Result<(), &'static str> {
+        if tailremote && (client_key.is_some() || !self.bundled_tailremote() || !self.mac()) {
+            return Err(PROVIDER_UNAVAILABLE);
+        }
         #[cfg(any(target_os = "macos", feature = "smoke-loopback"))]
         if self.mac() {
             let id = launch.launch_id.clone();
             if self.active.contains_key(&id) || self.closed.contains(&(route, id.clone())) {
                 return Err(PROVIDER_UNAVAILABLE);
             }
-            let source = match () {
-                #[cfg(feature = "smoke-loopback")]
-                () if self.mac_fixture.is_some() => {
-                    Source::Fixture(self.mac_fixture.clone().unwrap())
-                }
+            let session = match () {
                 #[cfg(target_os = "macos")]
-                () => Source::Screen,
-                #[cfg(not(target_os = "macos"))]
-                () => return Err(PROVIDER_UNAVAILABLE),
+                () if tailremote => MacSession::TailRemote(self.start_tailremote(launch)?),
+                () => {
+                    let source = match () {
+                        #[cfg(feature = "smoke-loopback")]
+                        () if self.isolated => {
+                            Source::Fixture(self.mac_fixture.clone().ok_or(PROVIDER_UNAVAILABLE)?)
+                        }
+                        #[cfg(target_os = "macos")]
+                        () => Source::Screen,
+                        #[cfg(not(target_os = "macos"))]
+                        () => return Err(PROVIDER_UNAVAILABLE),
+                    };
+                    MacSession::Native(Server::start(
+                        source,
+                        client_key.ok_or(PROVIDER_UNAVAILABLE)?,
+                        launch,
+                    )?)
+                }
             };
-            let server = Server::start(source, client_key.ok_or(PROVIDER_UNAVAILABLE)?, launch)?;
             self.active.insert(
                 id,
                 Owner {
                     route,
                     device: device.into(),
                     binding: String::new(),
-                    mac: Some(server),
+                    mac: Some(session),
                 },
             );
             return Ok(());
@@ -419,11 +539,7 @@ impl Registry {
             revision.to_string()
         ])
         .to_string();
-        let mut bytes = [0u8; 32];
-        OsRng
-            .try_fill_bytes(&mut bytes)
-            .map_err(|_| PROVIDER_UNAVAILABLE)?;
-        let ticket: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+        let ticket = new_ticket()?;
         if !pipe.call(
             json!({"type":"open","owner":binding,"launchId":id,"ticket":ticket}),
             "ok",

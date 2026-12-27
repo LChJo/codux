@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { readWindowsMetadata, sha256, writeWindowsNotices } from "./windows-notices.mjs";
@@ -39,6 +40,37 @@ export function stageWindowsRuntime({ root, packageDir, appName, windowsTarget, 
     helperPath,
     path.join(packageDir, "runtime-root", "scripts", "wrappers", "codux-wrapper-helper.exe"),
   );
+}
+
+// The preview and installer ship exactly the same verified, user-session
+// provider. Neither the native test executables nor the build tree are staged.
+export function stageWindowsTailRemote({ root, packageDir, provider }) {
+  const installed = path.join(packageDir, "tailremote");
+  const verify = (folder) => {
+    execFileSync(process.platform === "win32" ? "python" : "python3",
+      [path.join(root, "tools", "tailremote", "build.py"), "--verify", folder],
+      { cwd: root, stdio: "inherit", windowsHide: true });
+  };
+  verify(provider);
+  fs.cpSync(provider, installed, { recursive: true, errorOnExist: true, force: false });
+  verify(installed);
+
+  const manifest = JSON.parse(fs.readFileSync(path.join(installed, "manifest.json"), "utf8"));
+  const sbom = path.join(packageDir, "SBOM.json");
+  const inventory = JSON.parse(fs.readFileSync(sbom, "utf8"));
+  const source = "https://github.com/LewisOrton/tailremote/tree/" + manifest.upstream;
+  inventory.components.push({
+    type: "native", name: "CoduxTailRemote", version: manifest.upstream,
+    source, patchSha256: manifest.patch, license: "AGPL-3.0-only",
+    licenseFile: "tailremote/LICENSE", thirdPartyNotices: "tailremote/THIRD_PARTY_LICENSES.md",
+    correspondingSource: "tailremote/Web/source.zip",
+    files: Object.entries(manifest.files).map(([name, digest]) => ({ name: "tailremote/" + name, sha256: digest })),
+  });
+  fs.writeFileSync(sbom, JSON.stringify(inventory, null, 2) + "\n");
+  fs.appendFileSync(path.join(packageDir, "THIRD-PARTY-NOTICES.txt"),
+    "\nCoduxTailRemote | AGPLv3 | " + source + "\n" +
+    "License: tailremote/LICENSE\nDependencies: tailremote/THIRD_PARTY_LICENSES.md\n" +
+    "Corresponding source and build instructions: tailremote/Web/source.zip\n");
 }
 
 export function stageRuntimeAssets(desktopAssetsRoot, destination) {

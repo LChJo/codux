@@ -41,6 +41,9 @@ pub(crate) fn remote_settings_from_raw(raw: &Map<String, Value>) -> RemoteSettin
         super::relay::remote_relay_url_for_preset(&settings.relay_preset, &settings.relay_url);
     // This build exposes the managed TailRemote host over the local network
     // only. Ignore legacy external/provider selections stored by older builds.
-    settings.desktop.mode = codux_protocol::desktop::DesktopMode::Managed;
+    if settings.desktop.mode == codux_protocol::desktop::DesktopMode::External {
+        settings.desktop.origin.clear();
+        settings.desktop.mode = codux_protocol::desktop::DesktopMode::Managed;
+    }
     settings
 }

@@ -68,6 +68,9 @@ jobs:
             -framework CoreGraphics -framework CoreMedia -framework CoreVideo -framework VideoToolbox \
             -o "$RUNNER_TEMP/codux-test-mac-encoder"
           "$RUNNER_TEMP/codux-test-mac-encoder"
+      - name: Test bundled Mac desktop grants with an isolated pipe helper
+        if: runner.os == 'macOS'
+        run: cargo test --locked -p codux-runtime --features smoke-loopback --lib desktop_bundled_tailremote
       - name: Check desktop and agent
         run: cargo check --locked -p codux -p codux-agent -p codux-wrapper-helper
       - name: Test terminal runtime

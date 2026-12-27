@@ -74,6 +74,14 @@ assert.ok(script.split('Section "Uninstall"')[0].includes('Delete "$INSTDIR\\gho
 assert.ok(script.includes('RMDir /r "$INSTDIR\\ghostty-third-party"'));
 assert.match(script, /\/SD IDNO/);
 
+for (const section of script.split('Section "Uninstall"')) {
+  assert.ok(section.includes('IfFileExists "$INSTDIR\\tailremote\\CoduxTailRemote.exe"'));
+  assert.ok(section.includes('IfFileExists "$INSTDIR\\tailremote\\manifest.json"'));
+  assert.ok(section.includes('RMDir /r "$INSTDIR\\tailremote"'));
+}
+assert.ok(script.includes('FileOpen $0 "$INSTDIR\\tailremote\\CoduxTailRemote.exe" a'));
+assert.ok(script.indexOf('RMDir /r "$INSTDIR\\tailremote"') < script.indexOf('File /r "'));
+
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "codux-package-runtime-"));
 try {
   const runtimeRoot = path.join(tempDir, "runtime-root");

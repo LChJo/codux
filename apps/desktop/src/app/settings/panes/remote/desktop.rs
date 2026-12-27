@@ -1,5 +1,46 @@
 use super::*;
-use codux_runtime::remote::{DesktopChange, RemoteDeviceSummary};
+use codux_runtime::remote::{DesktopChange, DesktopMode, RemoteDeviceSummary};
+
+#[cfg(target_os = "macos")]
+use codux_runtime::remote::mac_desktop::{self, tailremote};
+
+// Probe the actual capture process. Its privacy grant may differ from the
+// main application’s, and can change while System Settings is in front.
+#[cfg(target_os = "macos")]
+#[derive(Default)]
+struct MacPermissionCheck {
+    busy: bool,
+    refresh_pending: bool,
+    result: Option<tailremote::Permissions>,
+}
+
+#[cfg(target_os = "macos")]
+impl MacPermissionCheck {
+    fn refresh(&mut self, request: Option<bool>, cx: &mut Context<Self>) {
+        if self.busy {
+            self.refresh_pending = true;
+            return;
+        }
+        self.busy = true;
+        cx.spawn(async move |this: gpui::WeakEntity<Self>, cx| {
+            let result = codux_runtime::async_runtime::spawn_blocking(move || {
+                tailremote::permissions(request)
+            })
+            .await
+            .ok()
+            .flatten();
+            let _ = this.update(cx, |check, cx| {
+                check.busy = false;
+                check.result = result;
+                if std::mem::take(&mut check.refresh_pending) {
+                    check.refresh(None, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+}
 
 impl CoduxApp {
     fn edit_desktop_access(&mut self, change: DesktopChange, cx: &mut Context<Self>) {
@@ -159,35 +200,113 @@ pub(super) fn desktop_settings_card(
         )),
     ).into_any_element());
     #[cfg(target_os = "macos")]
-    for (input, key, title) in [
-        (false, "remote.desktop.macScreen", "Screen Recording"),
-        (true, "remote.desktop.macInput", "Accessibility"),
-    ] {
-        use codux_runtime::remote::mac_desktop;
-        let granted = mac_desktop::permission_granted(input);
-        let action = if granted {
-            settings_text(language, "remote.desktop.macAllowed", "Allowed")
-        } else {
-            settings_text(language, "remote.desktop.macAllow", "Allow…")
-        };
-        rows.push(
-            settings_row(
-                settings_text(language, key, title),
-                None,
-                settings_small_button_state(
-                    key,
-                    action,
-                    false,
-                    granted,
-                    cx,
-                    move |app, _, _, cx| {
+    if remote.desktop.mode == DesktopMode::Managed {
+        let probe = tailremote::installed().then(|| {
+            window.use_keyed_state("mac-desktop-permissions", cx, |window, cx| {
+                let mut check = MacPermissionCheck::default();
+                cx.observe_window_activation(
+                    window,
+                    |check: &mut MacPermissionCheck, window, cx| {
+                        if window.is_window_active() {
+                            check.refresh(None, cx);
+                        }
+                    },
+                )
+                .detach();
+                check.refresh(None, cx);
+                check
+            })
+        });
+        if let Some(probe) = &probe {
+            let state = probe.read(cx);
+            let status = if state.busy {
+                settings_text(
+                    language,
+                    "remote.desktop.tailChecking",
+                    "Checking permissions…",
+                )
+            } else if state.result.is_none() {
+                settings_text(
+                    language,
+                    "remote.desktop.invalidPackage",
+                    "The desktop component failed verification. Reinstall Codux on the host.",
+                )
+            } else if remote.device_list.iter().any(|d| d.active_desktops > 0) {
+                settings_text(
+                    language,
+                    "remote.desktop.tailRunning",
+                    "Desktop session active",
+                )
+            } else {
+                settings_text(language, "remote.desktop.tailIdle", "Starts on demand")
+            };
+            let probe = probe.clone();
+            rows.push(
+                settings_row(
+                    "TailRemote",
+                    Some(status),
+                    settings_small_button_state(
+                        "desktop-refresh-permissions",
+                        settings_text(language, "remote.desktop.tailRefresh", "Check permissions"),
+                        false,
+                        state.busy,
+                        cx,
+                        move |_, _, _, cx| {
+                            probe.update(cx, |check, cx| check.refresh(None, cx));
+                        },
+                    ),
+                )
+                .into_any_element(),
+            );
+        }
+        for (input, key, title) in [
+            (false, "remote.desktop.macScreen", "Screen Recording"),
+            (true, "remote.desktop.macInput", "Accessibility"),
+        ] {
+            let probe = probe.clone();
+            let busy = probe.as_ref().is_some_and(|p| p.read(cx).busy);
+            let granted = if let Some(probe) = &probe {
+                probe
+                    .read(cx)
+                    .result
+                    .is_some_and(|p| if input { p.control } else { p.screen })
+            } else {
+                mac_desktop::permission_granted(input)
+            };
+            let action = if granted {
+                settings_text(language, "remote.desktop.macAllowed", "Allowed")
+            } else if busy {
+                "…".to_owned()
+            } else {
+                settings_text(language, "remote.desktop.macAllow", "Allow…")
+            };
+            let description = (!input && !granted && !busy).then(|| {
+                settings_text(
+                    language,
+                    "remote.desktop.macScreenRefresh",
+                    "Allow the app named by macOS, then return here to check access again.",
+                )
+            });
+            let button = settings_small_button_state(
+                key,
+                action,
+                false,
+                granted || busy,
+                cx,
+                move |app, _, _, cx| {
+                    if let Some(probe) = &probe {
+                        probe.update(cx, |check, cx| check.refresh(Some(input), cx));
+                    } else {
                         mac_desktop::request_permission(input);
                         app.invalidate_remote_panel(cx);
-                    },
-                ),
-            )
-            .into_any_element(),
-        );
+                    }
+                },
+            );
+            rows.push(
+                settings_row(settings_text(language, key, title), description, button)
+                    .into_any_element(),
+            );
+        }
     }
     if !remote.desktop_provider_installed {
         rows.push(
@@ -198,18 +317,28 @@ pub(super) fn desktop_settings_card(
                 .child(settings_text(
                     language,
                     "remote.desktop.notInstalled",
-                    "Place the tailremote LAN desktop component next to Codux on this host.",
+                    "The desktop component is missing. Reinstall the latest Codux on the host.",
                 ))
                 .into_any_element(),
         );
     }
+    #[cfg(target_os = "macos")]
+    let bundled = tailremote::installed();
+    #[cfg(not(target_os = "macos"))]
+    let bundled = false;
     settings_card(
         Some(settings_text(
             language,
             "remote.desktop.managed",
             "LAN desktop control",
         )),
-        Some(if cfg!(target_os = "macos") {
+        Some(if bundled {
+            settings_text(
+                language,
+                "remote.desktop.tailHelp",
+                "Codux starts the bundled TailRemote for authorized sessions and stops it on disconnect. Use a trusted LAN. Allow Accessibility for keyboard and mouse control.",
+            )
+        } else if cfg!(target_os = "macos") {
             settings_text(
                 language,
                 "remote.desktop.macHelp",

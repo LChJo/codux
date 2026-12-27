@@ -202,6 +202,12 @@ fn authenticated_workspace_routes_files_metadata_and_rejects_stale_handles() {
     assert_eq!(stored.name, "Changed");
     assert_eq!(stored.badge_text.as_deref(), Some("Old"));
     assert_eq!(stored.environment_variables["HOST_ONLY"], "fixture");
+    // Editing a local project canonicalizes its path on the host (on macOS
+    // /var may become /private/var). Both views must use that same valid
+    // path, so a stale view cannot pass the rejection test by path mismatch.
+    let updated = remote.project_list().projects.remove(0);
+    assert_eq!(updated.id, b.id);
+    assert_eq!(updated.path, stored.path);
     let extra = pair.base.join("server/extra");
     fs::create_dir_all(&extra).unwrap();
     let id = remote
@@ -220,11 +226,11 @@ fn authenticated_workspace_routes_files_metadata_and_rejects_stale_handles() {
     remote.detach_machine();
     assert!(
         remote
-            .write_project_file(&b.path, "marker.txt", "late")
+            .write_project_file(&updated.path, "marker.txt", "late")
             .is_err()
     );
     fresh
-        .write_project_file(&b.path, "marker.txt", "new window")
+        .write_project_file(&updated.path, "marker.txt", "new window")
         .unwrap();
     assert_eq!(
         fs::read_to_string(Path::new(&b.path).join("marker.txt")).unwrap(),
@@ -343,6 +349,138 @@ fn desktop_access_works_without_any_project_and_revocation_preserves_workspace()
     );
     assert!(remote.machine_connected());
     assert!(pair.enter().project_list().projects.is_empty());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn desktop_bundled_tailremote_is_owned_by_each_authenticated_launch() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let pair = Pair::new();
+    let helper = pair.base.join("mock-mac-host");
+    let trace = pair.base.join("mock-mac-host.trace");
+    // An isolated pipe peer, never the real desktop helper or a network server.
+    fs::write(
+        &helper,
+        r#"#!/bin/sh
+[ "$#" = 1 ] && [ "$1" = --codux ] || exit 12
+IFS= read -r request || exit 13
+case "$request" in *desktopPassword*|*secret*|*viewerKey*) exit 14;; esac
+case "$request" in *192.168.1.75*) ;; *) exit 15;; esac
+case "$request" in *launchId*) ;; *) exit 16;; esac
+case "$request" in *ticket*) ;; *) exit 17;; esac
+echo start >> "$0.trace"
+if [ -f "$0.denied" ]; then echo permission; exit 0; fi
+if [ -f "$0.crash" ]; then echo ready 49328; exit 18; fi
+echo ready 49328
+IFS= read -r until_eof
+echo stop >> "$0.trace"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&helper, fs::Permissions::from_mode(0o700)).unwrap();
+    pair.host.use_tailremote_fixture(helper);
+    let remote = pair.enter();
+    let change = |setting| pair.host.change_desktop(setting).unwrap();
+    let allow = |allowed| DesktopChange::Device {
+        device_id: "client".into(),
+        allowed,
+    };
+    let open = |password| remote.open_machine_desktop_with_password(uuid::Uuid::new_v4(), password);
+    assert!(matches!(open(None), Err(DesktopState::Disabled)));
+    change(DesktopChange::Enabled(true));
+    assert!(matches!(open(None), Err(DesktopState::Unauthorized)));
+    change(allow(true));
+    change(DesktopChange::Password(Some("test secret".into())));
+    assert!(matches!(open(None), Err(DesktopState::PasswordRequired)));
+    assert!(matches!(
+        open(Some("wrong")),
+        Err(DesktopState::InvalidPassword)
+    ));
+    assert!(!trace.exists());
+    let session = || open(Some("test secret")).unwrap();
+    let mut first = session();
+    assert!(first.mac_tailremote() && first.mac().is_none() && first.password_verified);
+    assert_eq!(first.launch().mode, crate::remote::DesktopMode::Managed);
+    assert_eq!(first.address(), "http://192.168.1.75:49328");
+    let ticket = first.take_ticket().unwrap();
+    assert_eq!(ticket.len(), 64);
+    assert!(first.take_ticket().is_none());
+    let mut second = session();
+    assert_ne!(second.take_ticket().unwrap(), ticket);
+    first.close().unwrap();
+    assert_eq!(fs::read_to_string(&trace).unwrap(), "start\nstart\nstop\n");
+    change(allow(false));
+    assert_eq!(
+        fs::read_to_string(&trace).unwrap(),
+        "start\nstart\nstop\nstop\n"
+    );
+    second.close().unwrap();
+    change(allow(true));
+    let third = session();
+    change(DesktopChange::Password(None));
+    assert!(
+        fs::read_to_string(&trace)
+            .unwrap()
+            .ends_with("start\nstop\n")
+    );
+    third.close().unwrap();
+    let fourth = open(None).unwrap();
+    pair.host.disconnect_desktops("client");
+    assert_eq!(
+        fs::read_to_string(&trace).unwrap().matches("stop").count(),
+        4
+    );
+    fourth.close().unwrap();
+    // A failed preflight does not open a session or tear down the workspace.
+    let denied = pair.base.join("mock-mac-host.denied");
+    fs::write(&denied, []).unwrap();
+    assert!(matches!(open(None), Err(DesktopState::ScreenPermission)));
+    fs::remove_file(denied).unwrap();
+    assert!(remote.machine_connected());
+    let survivor = open(None).unwrap();
+    let crash = pair.base.join("mock-mac-host.crash");
+    fs::write(&crash, []).unwrap();
+    let lost = open(None).unwrap();
+    fs::remove_file(crash).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        pair.host.drain_events();
+        if remote
+            .poll_machine_updates()
+            .events
+            .iter()
+            .any(|(kind, event)| {
+                kind == "desktop.revoked"
+                    && event["launchId"] == lost.launch().launch_id
+                    && event["reason"] == "providerExited"
+            })
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "helper exit was not reported");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(pair.host.snapshot().device_list[0].active_desktops, 1);
+    assert!(remote.machine_connected());
+    drop(lost);
+    pair.local.connect_machine_fixture(&pair.target).unwrap();
+    assert!(!remote.machine_connected());
+    let next = pair.enter();
+    let last = next.open_machine_desktop().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while fs::read_to_string(&trace).unwrap().matches("stop").count() != 5 {
+        assert!(Instant::now() < deadline, "old route retained its helper");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    drop(survivor);
+    assert_eq!(pair.host.snapshot().device_list[0].active_desktops, 1);
+    pair.host.stop_with_message("test");
+    assert_eq!(
+        fs::read_to_string(&trace).unwrap().matches("stop").count(),
+        6
+    );
+    drop(last);
 }
 
 #[test]

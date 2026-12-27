@@ -41,7 +41,22 @@ impl CoduxApp {
                 app
             },
             |view, _window, cx| {
-                view.update(cx, |app, cx| app.start_settings_remote_snapshot_loop(cx));
+                view.update(cx, |app, cx| {
+                    // Returning from Privacy settings
+                    // need not change the stored remote settings snapshot.
+                    #[cfg(target_os = "macos")]
+                    {
+                        app._observe_window_activation =
+                            Some(cx.observe_window_activation(_window, |app, window, cx| {
+                                if window.is_window_active()
+                                    && app.active_settings_pane == SettingsPane::Remote
+                                {
+                                    app.invalidate_remote_panel(cx);
+                                }
+                            }));
+                    }
+                    app.start_settings_remote_snapshot_loop(cx);
+                });
             },
         );
 

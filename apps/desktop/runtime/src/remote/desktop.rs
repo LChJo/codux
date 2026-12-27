@@ -204,6 +204,18 @@ impl RemoteService {
 mod tests {
     use super::*;
     #[test]
+    fn legacy_external_tailremote_does_not_select_a_standalone_server() {
+        let old = serde_json::json!({"remote": {"desktop": {
+            "enabled": true, "mode": "external", "tailRemoteApp": true,
+            "origin": "http://192.168.1.20:7444"
+        }}});
+        let settings = remote_settings_from_raw(old.as_object().unwrap());
+        assert!(settings.desktop.enabled);
+        assert_eq!(settings.desktop.mode, DesktopMode::Managed);
+        assert!(settings.desktop.origin.is_empty());
+    }
+
+    #[test]
     fn password_survives_settings_rewrite_without_persisting_plaintext() {
         let root = std::env::temp_dir().join(format!("desktop-password-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();

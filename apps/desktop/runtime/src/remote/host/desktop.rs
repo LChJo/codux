@@ -202,6 +202,12 @@ impl RemoteHostRuntime {
         self.managed_desktop.lock().unwrap().fixture = Some(path)
     }
 
+    #[cfg(all(test, feature = "smoke-loopback", target_os = "macos"))]
+    pub(crate) fn use_tailremote_fixture(&self, path: std::path::PathBuf) {
+        assert!(self.smoke_loopback);
+        self.managed_desktop.lock().unwrap().tailremote_fixture = Some(path);
+    }
+
     pub(super) fn handle_desktop(&self, envelope: &RemoteEnvelope) {
         // Only the transport creates a connection key. Recheck it after any
         // wait for a previous launch/close or a change to desktop permissions.
@@ -293,17 +299,19 @@ impl RemoteHostRuntime {
             mode,
             ticket: None,
         };
+        let tailremote = envelope.payload["tailRemote"] == 1;
         if mode == DesktopMode::Managed
             && let Err(code) = registry.open(
                 device,
                 route,
                 &mut launch,
                 envelope.payload["viewerKey"].as_str(),
+                tailremote,
             )
         {
             return self.send_error(envelope, code);
         }
-        if !registry.mac() && desktop_origin(&launch.origin).is_err() {
+        if (tailremote || !registry.mac()) && desktop_origin(&launch.origin).is_err() {
             if mode == DesktopMode::Managed {
                 registry.close(device, route, id);
                 self.publish_desktop_counts(&registry);

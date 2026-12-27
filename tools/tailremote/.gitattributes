@@ -1,2 +1,4 @@
 # The patch digest is shared by Git, the offline packager and the native host.
 upstream.patch text eol=lf
+# Unified diffs mark blank context lines with one space.
+macos/managed.patch text eol=lf whitespace=-blank-at-eol

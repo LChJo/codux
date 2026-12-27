@@ -33,9 +33,12 @@ pub(super) struct Controls {
 
 impl Controls {
     // A frame, focus or a reconnected session is never a control grant.
-    pub(super) fn apply(&mut self, event: ViewerEvent) -> Result<(), ()> {
+    pub(super) fn apply(&mut self, event: ViewerEvent) -> Result<(), Option<DesktopState>> {
         match event.kind.as_str() {
-            "unconfirmed" => return Err(()),
+            "captureFailed" => return Err(Some(DesktopState::MacCapture)),
+            "decodeFailed" => return Err(Some(DesktopState::MacDecode)),
+            "networkFailed" => return Err(Some(DesktopState::MacNetwork)),
+            "unconfirmed" => return Err(None),
             "connecting" if self.pending.is_none() => {
                 self.ready = false;
                 self.frame = false;
@@ -55,7 +58,7 @@ impl Controls {
                         || self.epoch.checked_add(1) != Some(event.epoch)
                         || self.controlling == event.controlling
                     {
-                        return Err(());
+                        return Err(None);
                     }
                     self.pending = None;
                 } else {
@@ -70,7 +73,7 @@ impl Controls {
                                     && (self.epoch != event.epoch
                                         || self.session != event.session_id))))
                     {
-                        return Err(());
+                        return Err(None);
                     }
                 }
                 self.ready = true;
@@ -79,7 +82,7 @@ impl Controls {
                 self.session = event.session_id;
                 self.epoch = event.epoch;
             }
-            _ => return Err(()),
+            _ => return Err(None),
         }
         Ok(())
     }
@@ -135,6 +138,25 @@ mod tests {
             view_only: false,
         }
     }
+    #[test]
+    fn mac_failure_is_independent_of_first_frame_timing() {
+        for frame in [false, true] {
+            let mut c = Controls {
+                authorized: true,
+                frame,
+                ..Controls::default()
+            };
+            for (kind, expected) in [
+                ("captureFailed", DesktopState::MacCapture),
+                ("decodeFailed", DesktopState::MacDecode),
+                ("networkFailed", DesktopState::MacNetwork),
+            ] {
+                assert_eq!(c.apply(event(kind, 0, false, "")), Err(Some(expected)));
+            }
+            assert_eq!(c.apply(event("unconfirmed", 0, false, "")), Err(None));
+        }
+    }
+
     #[test]
     fn viewer_requires_frame_and_matching_release_confirmation() {
         let mut c = Controls::default();

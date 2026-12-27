@@ -6,7 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-import { stageRuntimeAssets, stageWindowsRuntime } from "./stage-runtime.mjs";
+import { stageRuntimeAssets, stageWindowsRuntime, stageWindowsTailRemote } from "./stage-runtime.mjs";
 
 const root = process.cwd();
 const desktopRoot = path.join(root, "apps", "desktop");
@@ -40,6 +40,13 @@ if (process.env.CODUX_PACKAGE_GPUI_TEST_MODE !== "true") {
   }
 }
 
+// The pinned upstream build tools do not need release signing credentials.
+function providerBuildEnv() {
+  return Object.fromEntries(Object.entries(process.env).filter(([key]) =>
+    !/^(?:TAURI_|APPLE_|MACOS_SIGNING_|GITHUB_TOKEN$|GH_TOKEN$)/i.test(key),
+  ));
+}
+
 function packageMacos() {
   const binaryPath = releaseBinaryPath("");
   const appDir = path.join(outputDir, `${appName}.app`);
@@ -53,9 +60,18 @@ function packageMacos() {
   stageRuntimeAssets(desktopAssetsRoot, path.join(resourcesDir, "runtime-root"));
   fs.writeFileSync(path.join(contentsDir, "Info.plist"), macosInfoPlist(), "utf8");
 
+  // Both the DMG and the updater contain this exact signed application.
+  const arch = targetArchLabel();
+  run("python3", [
+    path.join(root, "tools", "tailremote", "macos", "build.py"),
+    "--contents", contentsDir, "--arch", arch === "aarch64" ? "arm64" : arch,
+  ], { env: providerBuildEnv() });
+  const helper = path.join(contentsDir, "Helpers", "CoduxTailRemote.app");
   const signingIdentity = macosSigningIdentity();
+  codesignMacos(helper, signingIdentity || "-");
   if (signingIdentity) {
     codesignMacos(appDir, signingIdentity);
+    run("codesign", ["--verify", "--deep", "--strict", appDir]);
     if (signingIdentity !== "-") {
       notarizeMacosApp(appDir);
     }
@@ -122,7 +138,7 @@ function macosSigningIdentity() {
 }
 
 function codesignMacos(appDir, signingIdentity) {
-  const args = ["--force", "--deep"];
+  const args = ["--force"];
   if (signingIdentity !== "-") {
     args.push("--options", "runtime", "--timestamp");
   }
@@ -162,6 +178,13 @@ function packageWindows(testMetadata) {
     const packageDir = path.join(tempDir, appName);
     const windowsTarget = target || (targetArchLabel() === "aarch64" ? "aarch64-pc-windows-msvc" : "x86_64-pc-windows-msvc");
     stageWindowsRuntime({ root, packageDir, appName, windowsTarget, exePath, helperPath, testMetadata });
+    if (windowsTarget === "x86_64-pc-windows-msvc" && !testMetadata) {
+      const out = path.join(tempDir, "provider");
+      run("python", [path.join(root, "tools", "tailremote", "build.py"), "--out", out], {
+        env: providerBuildEnv(),
+      });
+      stageWindowsTailRemote({ root, packageDir, provider: path.join(out, "tailremote") });
+    }
     if (process.env.CODUX_TEST_PACKAGE_DIR) {
       fs.rmSync(process.env.CODUX_TEST_PACKAGE_DIR, { recursive: true, force: true });
       fs.cpSync(packageDir, process.env.CODUX_TEST_PACKAGE_DIR, {
@@ -440,9 +463,15 @@ FunctionEnd
 Function EnsureCoduxCanBeUpdated
   StrCpy $1 0
   check:
-  IfFileExists "$INSTDIR\\${escapeNsis(appName)}.exe" 0 done
+  IfFileExists "$INSTDIR\\${escapeNsis(appName)}.exe" 0 checkDesktop
   ClearErrors
   FileOpen $0 "$INSTDIR\\${escapeNsis(appName)}.exe" a
+  IfErrors locked
+  FileClose $0
+  checkDesktop:
+  IfFileExists "$INSTDIR\\tailremote\\CoduxTailRemote.exe" 0 done
+  ClearErrors
+  FileOpen $0 "$INSTDIR\\tailremote\\CoduxTailRemote.exe" a
   IfErrors locked
   FileClose $0
   Goto done
@@ -465,6 +494,10 @@ Section "Install"
   Call EnsureCoduxCanBeUpdated
   SetOutPath "$INSTDIR"
 ${fs.existsSync(path.join(packageDir, "ghostty-vt.dll")) ? "" : '  Delete "$INSTDIR\\ghostty-vt.dll"\n  Delete "$INSTDIR\\ghostty-LICENSE"\n  RMDir /r "$INSTDIR\\ghostty-third-party"'}
+  ; Stale assets invalidate the provider's exact file manifest.
+  IfFileExists "$INSTDIR\\tailremote\\CoduxTailRemote.exe" 0 +3
+  IfFileExists "$INSTDIR\\tailremote\\manifest.json" 0 +2
+  RMDir /r "$INSTDIR\\tailremote"
   File /r "${escapeNsis(packageDir)}\\*"
   CreateDirectory "$SMPROGRAMS\\${escapeNsis(appName)}"
   CreateShortcut "$SMPROGRAMS\\${escapeNsis(appName)}\\${escapeNsis(appName)}.lnk" "$INSTDIR\\${escapeNsis(appName)}.exe"
@@ -489,6 +522,9 @@ Section "Uninstall"
   Delete "$SMPROGRAMS\\${escapeNsis(appName)}\\${escapeNsis(appName)}.lnk"
   RMDir "$SMPROGRAMS\\${escapeNsis(appName)}"
   Delete "$DESKTOP\\${escapeNsis(appName)}.lnk"
+  IfFileExists "$INSTDIR\\tailremote\\CoduxTailRemote.exe" 0 +3
+  IfFileExists "$INSTDIR\\tailremote\\manifest.json" 0 +2
+  RMDir /r "$INSTDIR\\tailremote"
   Delete "$INSTDIR\\${escapeNsis(appName)}.exe"
   Delete "$INSTDIR\\icon.ico"
   Delete "$INSTDIR\\conpty.dll"

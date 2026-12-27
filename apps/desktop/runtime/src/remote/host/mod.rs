@@ -700,14 +700,18 @@ impl RemoteHostRuntime {
             "version": codux_protocol::workspace::WORKSPACE_VERSION,
             "domains": self.workspace_domains(),
         });
-        let provider = if self.managed_desktop.lock().unwrap().mac() {
-            codux_protocol::desktop::MAC_PROVIDER
-        } else {
-            "tailremote"
-        };
-        payload["capabilities"]["desktopControl"] = json!({
-            "version": 1, "provider": provider, "mode": self.snapshot().desktop.mode
+        let registry = self.managed_desktop.lock().unwrap();
+        let mut desktop = json!({
+            "version": 1,
+            "provider": if registry.mac() { codux_protocol::desktop::MAC_PROVIDER } else { "tailremote" },
+            "mode": self.snapshot().desktop.mode
         });
+        // Older viewers still send viewerKey and get the native QUIC server.
+        if registry.bundled_tailremote() {
+            desktop["tailRemote"] = json!(1);
+        }
+        drop(registry);
+        payload["capabilities"]["desktopControl"] = desktop;
         self.reply(envelope, REMOTE_HOST_INFO, payload);
     }
 

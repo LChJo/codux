@@ -7,8 +7,24 @@
 
 bool codux_mac_allowed(bool input, bool prompt) {
     @autoreleasepool {
-        if (!input) return prompt ? CGRequestScreenCaptureAccess() : CGPreflightScreenCaptureAccess();
-        if (!prompt) return AXIsProcessTrusted();
+        bool granted = input ? AXIsProcessTrusted() : CGPreflightScreenCaptureAccess();
+        if (granted || !prompt) return granted;
+        // Match TailRemote v2.5.1 PlatformPermissions.request. Only a local
+        // click registers with ScreenCaptureKit. Never enumerate content on
+        // a remote permission check, and never use a cached authorization.
+        if (!input) {
+            [SCShareableContent getShareableContentExcludingDesktopWindows:NO onScreenWindowsOnly:YES
+                completionHandler:^(SCShareableContent *content, NSError *error) {
+                    (void)content;
+                    (void)error;
+                }];
+        }
+        NSUserDefaults *prefs = NSUserDefaults.standardUserDefaults;
+        NSString *key = input ? @"Codux.controlPermissionPrompted" : @"Codux.screenPermissionPrompted";
+        // Returning false sends the user directly to the relevant privacy pane.
+        if ([prefs boolForKey:key]) return false;
+        [prefs setBool:YES forKey:key];
+        if (!input) return CGRequestScreenCaptureAccess();
         return AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)@{
             (__bridge NSString *)kAXTrustedCheckOptionPrompt: @YES
         });
@@ -55,12 +71,16 @@ static NSData *accessUnit(CMSampleBufferRef sample) {
 }
 
 typedef void (^FrameReply)(NSData *);
+static const int kCaptureFPS = 30;
+static const unsigned kMaxConsecutiveDrops = 2 * kCaptureFPS;
+
 @interface CoduxCapture : NSObject <SCStreamDelegate, SCStreamOutput> {
     SCStream *_stream;
     VTCompressionSessionRef _encoder;
     CMSampleBufferRef _latest;
     FrameReply _pending;
-    BOOL _started, _stopped;
+    BOOL _started, _stopped, _retryScheduled;
+    unsigned _consecutiveDrops, _totalDrops;
 }
 @property(nonatomic, strong, readonly) dispatch_queue_t queue;
 - (void)next:(FrameReply)reply width:(uint32_t)width height:(uint32_t)height;
@@ -76,6 +96,7 @@ typedef void (^FrameReply)(NSData *);
 - (void)stop {
     if (_stopped) return;
     _stopped = YES;
+    if (_totalDrops) NSLog(@"[mac-desktop] capture stopped dropped=%u", _totalDrops);
     if (_pending) _pending(nil);
     _pending = nil;
     if (_latest) { CFRelease(_latest); _latest = NULL; }
@@ -104,8 +125,16 @@ typedef void (^FrameReply)(NSData *);
             (__bridge CFDictionaryRef)attrs, NULL, NULL, NULL, &_encoder)) return NO;
     }
     VTSessionSetProperty(_encoder, kVTCompressionPropertyKey_RealTime, kCFBooleanTrue);
-    // Low-latency rate control drops every frame after the first when no bitrate is set.
-    VTSessionSetProperty(_encoder, kVTCompressionPropertyKey_AverageBitRate, (__bridge CFNumberRef)@4000000);
+    // Keep the existing 4 Mbps floor and scale with the captured pixel count
+    // up to 16 Mbps for high-density displays.
+    NSNumber *bitrate = @(MIN(16000000LL, MAX(4000000LL, 2LL * width * height)));
+    OSStatus status = VTSessionSetProperty(_encoder, kVTCompressionPropertyKey_AverageBitRate,
+                                          (__bridge CFNumberRef)bitrate);
+    if (status) {
+        NSLog(@"[mac-desktop] bitrate setup failed status=%d", (int)status);
+        return NO;
+    }
+    VTSessionSetProperty(_encoder, kVTCompressionPropertyKey_ExpectedFrameRate, (__bridge CFNumberRef)@(kCaptureFPS));
     VTSessionSetProperty(_encoder, kVTCompressionPropertyKey_AllowFrameReordering, kCFBooleanFalse);
     VTSessionSetProperty(_encoder, kVTCompressionPropertyKey_ProfileLevel, kVTProfileLevel_H264_High_AutoLevel);
     VTSessionSetProperty(_encoder, kVTCompressionPropertyKey_MaxFrameDelayCount, (__bridge CFNumberRef)@0);
@@ -129,6 +158,7 @@ typedef void (^FrameReply)(NSData *);
     SCStreamConfiguration *config = [SCStreamConfiguration new];
     config.width = MAX(2, (int)(w * scale) & ~1);
     config.height = MAX(2, (int)(h * scale) & ~1);
+    config.minimumFrameInterval = CMTimeMake(1, kCaptureFPS);
     config.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
     config.colorSpaceName = kCGColorSpaceSRGB;
     config.colorMatrix = kCGDisplayStreamYCbCrMatrix_ITU_R_709_2;
@@ -147,30 +177,58 @@ typedef void (^FrameReply)(NSData *);
     }];
 }
 
-- (NSData *)encode:(CVPixelBufferRef)image time:(CMTime)time {
+- (NSData *)encode:(CVPixelBufferRef)image time:(CMTime)time dropped:(BOOL *)dropped {
     __block NSData *unit = nil;
+    __block OSStatus outputStatus = noErr;
+    __block VTEncodeInfoFlags outputFlags = 0;
+    VTEncodeInfoFlags syncFlags = 0;
     OSStatus status = VTCompressionSessionEncodeFrameWithOutputHandler(_encoder,
-        image, time, kCMTimeInvalid, NULL, NULL,
+        image, time, kCMTimeInvalid, NULL, &syncFlags,
         ^(OSStatus result, VTEncodeInfoFlags flags, CMSampleBufferRef compressed) {
             @autoreleasepool {
+                outputStatus = result;
+                outputFlags = flags;
                 if (result == noErr && compressed) unit = accessUnit(compressed);
             }
         });
-    if (status || VTCompressionSessionCompleteFrames(_encoder, kCMTimeInvalid)) return nil;
+    if (!status) status = VTCompressionSessionCompleteFrames(_encoder, kCMTimeInvalid);
+    *dropped = !status && !outputStatus && !unit && ((syncFlags | outputFlags) & kVTEncodeInfo_FrameDropped);
+    if (status || outputStatus || (!unit.length && !*dropped)) {
+        NSLog(@"[mac-desktop] encode failed status=%d output=%d flags=%u",
+              (int)status, (int)outputStatus, (unsigned)(syncFlags | outputFlags));
+        return nil;
+    }
     return unit;
 }
 
 // Keep only the most recent raw sample. Never discard an encoded reference
 // frame while the viewer waits for the previous access unit to arrive.
 - (void)encodeIfNeeded {
-    if (!_latest || !_pending) return;
-    CMSampleBufferRef sample = _latest;
+    if (!_latest || !_pending || _retryScheduled) return;
+    BOOL dropped = NO;
+    // Timestamp each attempt independently. An idle desktop may have no new
+    // sample after a drop, so a retry can use the same raw image again.
+    NSData *unit = [self encode:CMSampleBufferGetImageBuffer(_latest)
+                          time:CMClockGetTime(CMClockGetHostTimeClock()) dropped:&dropped];
+    if (dropped) {
+        if (++_totalDrops == 1) NSLog(@"[mac-desktop] encoder dropped frame, retrying");
+        if (++_consecutiveDrops < kMaxConsecutiveDrops) {
+            // Keep the one outstanding reply. New samples can replace _latest
+            // during backoff, and stop still cancels the reply exactly once.
+            _retryScheduled = YES;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / kCaptureFPS), _queue, ^{
+                self->_retryScheduled = NO;
+                [self encodeIfNeeded];
+            });
+            return;
+        }
+        NSLog(@"[mac-desktop] consecutive drop limit reached");
+    }
+    _consecutiveDrops = 0;
+    CFRelease(_latest);
     _latest = NULL;
     FrameReply reply = _pending;
     _pending = nil;
-    NSData *unit = [self encode:CMSampleBufferGetImageBuffer(sample)
-                          time:CMSampleBufferGetPresentationTimeStamp(sample)];
-    CFRelease(sample);
     // Exactly one completion owns the Rust context, even on encoder failure.
     reply(unit);
 }
@@ -182,6 +240,7 @@ typedef void (^FrameReply)(NSData *);
     _started = YES;
     [SCShareableContent getShareableContentExcludingDesktopWindows:NO onScreenWindowsOnly:YES
         completionHandler:^(SCShareableContent *content, NSError *error) {
+            if (error) NSLog(@"[mac-desktop] display enumeration failed code=%ld", (long)error.code);
             dispatch_async(self.queue, ^{ [self prepare:content width:width height:height]; });
         }];
 }

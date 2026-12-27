@@ -11,6 +11,7 @@ enum DesktopBackend {
 }
 
 pub struct DesktopViewer {
+    mac_tailremote: bool,
     mac: Option<Arc<mac_desktop::Viewer>>,
     launch: DesktopLaunch,
     backend: DesktopBackend,
@@ -19,6 +20,10 @@ pub struct DesktopViewer {
 }
 
 impl DesktopViewer {
+    pub fn mac_tailremote(&self) -> bool {
+        self.mac_tailremote
+    }
+
     pub fn mac(&self) -> Option<Arc<mac_desktop::Viewer>> {
         self.mac.clone()
     }
@@ -125,6 +130,7 @@ impl RuntimeService {
             }
             return Ok(DesktopViewer {
                 mac: None,
+                mac_tailremote: false,
                 launch,
                 backend: DesktopBackend::Local(self.remote_host.clone()),
                 password_verified: false,
@@ -154,7 +160,11 @@ impl RuntimeService {
         // Only the authenticated paired control channel receives the password.
         // Keep it out of close requests, the LAN viewer, and the provider pipe.
         let mut request = target.clone();
-        let key = mac.then(mac_desktop::ClientKey::new);
+        let mac_tailremote = mac && api["tailRemote"] == 1 && status.mode == DesktopMode::Managed;
+        if mac_tailremote {
+            request["tailRemote"] = 1.into();
+        }
+        let key = (mac && !mac_tailremote).then(mac_desktop::ClientKey::new);
         if let Some(key) = &key {
             request["viewerKey"] = key.id().into();
         }
@@ -187,7 +197,9 @@ impl RuntimeService {
                 .is_some_and(|t| t.len() == 64 && t.bytes().all(|b| b.is_ascii_hexdigit())),
         };
         let native = key.and_then(|key| key.viewer(&launch)).map(Arc::new);
-        let valid_origin = if mac {
+        let valid_origin = if mac_tailremote {
+            mac_desktop::tailremote::direct_address(&launch.origin).is_some()
+        } else if mac {
             status.mode == DesktopMode::Managed && native.is_some()
         } else {
             desktop_origin(&launch.origin).as_ref() == Ok(&launch.origin)
@@ -204,6 +216,7 @@ impl RuntimeService {
         }
         let viewer = DesktopViewer {
             mac: native,
+            mac_tailremote,
             launch,
             backend: DesktopBackend::Remote(controller),
             password_verified: status.password_required,
