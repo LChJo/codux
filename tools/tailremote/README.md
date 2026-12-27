@@ -59,7 +59,9 @@ macOS 构建采用 [TailRemote v2.5.1](https://github.com/LewisOrton/tailremote/
 
 正式 Windows x64 打包会调用现有构建脚本，安装器包含受管组件、运行时清单、许可证和对应源码。下列命令用于独立验证该构建步骤。
 
-准备 Git、Python 3.11 或以上、Node.js 22.7 或以上、CMake、Visual Studio 2022 的 C++ 桌面工具和 Windows SDK。从 Codux 仓库根目录运行以下命令。输出目录应为新目录，已有工作树和安装目录都不会被覆盖。
+准备 Git、Python 3.11 或以上、Node.js 22.7 或以上、Visual Studio 的 C++ 桌面开发工具、Windows SDK 和支持该 Visual Studio 版本的 CMake。脚本通过 `vswhere` 选择本机已安装且 CMake 支持的最新 Visual Studio，也可用环境变量 `CMAKE_GENERATOR` 指定 Visual Studio 生成器。
+
+从 Codux 仓库根目录运行以下命令。输出目录应为新目录，已有工作树和安装目录都不会被覆盖。
 
 ```powershell
 python tools/tailremote/build.py --out target/desktop-provider

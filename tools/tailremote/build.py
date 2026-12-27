@@ -85,12 +85,27 @@ def prepare(out: Path, source: str):
     return src
 
 
+def visual_studio_generator() -> str:
+    # Both builds use -A x64, even when the local CMake defaults to Ninja.
+    vswhere = Path(os.environ["ProgramFiles(x86)"]) / "Microsoft Visual Studio/Installer/vswhere.exe"
+    versions = run(vswhere, "-products", "*", "-requires", "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
+                   "-property", "installationVersion", capture=True)
+    installed = {version.split(".")[0] for version in versions.splitlines()}
+    generators = json.loads(run("cmake", "-E", "capabilities", capture=True))["generators"]
+    matches = [g["name"] for g in generators
+               if g["name"].startswith("Visual Studio ") and g["name"].split()[2] in installed]
+    if not matches:
+        raise RuntimeError("No matching Visual Studio generator. Check the C++ desktop workload and CMake version.")
+    return max(matches, key=lambda name: int(name.split()[2]))
+
+
 def compile_native(src: Path, build: Path, cache: Path | None):
     if os.name != "nt":
         raise OSError("Windows x64 and MSVC are needed to compile the user-session host")
     env = dict(os.environ)
     env["TAILRTC_MBEDTLS_PREFIX"] = str(src / "tailrtc/.deps/mbedtls-min")
-    env.setdefault("CMAKE_GENERATOR", "Visual Studio 17 2022")
+    if not env.get("CMAKE_GENERATOR"):
+        env["CMAKE_GENERATOR"] = visual_studio_generator()
     arc = src / "tailrtc/.deps/cache" / MBED_FILE
     if cache:
         verify_mbed(cache)
