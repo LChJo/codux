@@ -96,9 +96,14 @@ def compile_native(src: Path, build: Path, cache: Path | None):
         verify_mbed(cache)
         arc.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(cache, arc)
+    # Git Bash puts its GNU tar first on PATH. It interprets the drive letter
+    # in the archive's absolute Windows path as a remote host. Prefer Windows
+    # tar for the upstream PowerShell build without changing the caller's PATH.
+    system32 = Path(os.environ["SystemRoot"]) / "System32"
+    mbed_env = dict(env, PATH=str(system32) + os.pathsep + env["PATH"])
     run("powershell.exe", "-NoProfile", "-NonInteractive", "-File",
         src / "tailrtc/scripts/build_mbedtls_min.ps1", "-Architecture", "x64",
-        "-CacheDir", arc.parent, "-InstallDir", env["TAILRTC_MBEDTLS_PREFIX"], env=env)
+        "-CacheDir", arc.parent, "-InstallDir", env["TAILRTC_MBEDTLS_PREFIX"], env=mbed_env)
     verify_mbed(arc)
     run("cmake", "-S", src / "windows", "-B", build, "-A", "x64",
         "-DTAILREMOTE_BUILD_TESTS=OFF", "-DTAILREMOTE_HTTP_TESTS=OFF", env=env)
